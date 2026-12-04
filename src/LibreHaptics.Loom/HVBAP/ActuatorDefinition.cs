@@ -1,0 +1,54 @@
+using System;
+using System.Numerics;
+using LibreHaptics.Common.ABI;
+
+namespace LibreHaptics.Loom.HVBAP
+{
+    /// <summary>
+    /// Definicja pojedynczego fizycznego lub wirtualnego aktuatora w przestrzeni TCS.
+    /// </summary>
+    public sealed class ActuatorDefinition
+    {
+        public int Index { get; set; }
+        public string HardwareId { get; set; } = string.Empty; // np. "bhaptics_x40", "owo_skin"
+        public string Name { get; set; } = string.Empty;
+        public Vector3 PositionTcs { get; set; }
+        public Vector3 NormalTcs { get; set; } = Vector3.UnitZ;
+        public LH_ZoneHint Zone { get; set; } = LH_ZoneHint.Torso;
+        public bool IsFront { get; set; } = true;
+
+        /// <summary>
+        /// Kanał elektrostymulacji (EMS) zamiast silnika wibracyjnego.
+        /// Viewport wizualizuje go innym markerem (kwadrat/romb, inny odcień).
+        /// </summary>
+        public bool IsEms { get; set; } = false;
+
+        public ActuatorDefinition() { }
+
+        public ActuatorDefinition(int index, string hwId, string name, Vector3 pos, LH_ZoneHint zone = LH_ZoneHint.Torso, bool isFront = true, bool isEms = false)
+        {
+            Index = index;
+            HardwareId = hwId;
+            Name = name;
+            PositionTcs = pos;
+            Zone = zone;
+            IsFront = isFront;
+            IsEms = isEms;
+            NormalTcs = isFront ? Vector3.UnitZ : -Vector3.UnitZ;
+        }
+    }
+
+    public readonly struct ActuatorGain
+    {
+        public readonly int ActuatorIndex;
+        public readonly float Gain; // 0.0 .. 1.0+
+        public readonly float DistanceM;
+
+        public ActuatorGain(int index, float gain, float dist)
+        {
+            ActuatorIndex = index;
+            Gain = gain;
+            DistanceM = dist;
+        }
+    }
+}

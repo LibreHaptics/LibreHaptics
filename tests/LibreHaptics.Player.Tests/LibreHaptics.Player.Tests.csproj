@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Bezpośrednie testowanie czystych enkoderów BLE i modeli/ekstraktora instalatora na net8.0 -->
+    <Compile Include="..\..\src\LibreHaptics.HAL.Android\BhapticsBlePacketEncoder.cs"
+             Link="Linked\BhapticsBlePacketEncoder.cs" />
+    <Compile Include="..\..\src\LibreHaptics.HAL.Android\TrueGearBlePacketEncoder.cs"
+             Link="Linked\TrueGearBlePacketEncoder.cs" />
+    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Models\GameCatalogModels.cs"
+             Link="Linked\GameCatalogModels.cs" />
+    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\ModArchiveExtractor.cs"
+             Link="Linked\ModArchiveExtractor.cs" />
+    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\GameVersionComparer.cs"
+             Link="Linked\GameVersionComparer.cs" />
+    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\GameInstallEvaluator.cs"
+             Link="Linked\GameInstallEvaluator.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Ingress.Lite\LibreHaptics.Ingress.Lite.csproj" />
+  </ItemGroup>
+
+</Project>

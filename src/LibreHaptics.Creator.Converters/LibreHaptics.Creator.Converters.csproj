@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

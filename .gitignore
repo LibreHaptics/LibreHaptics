@@ -1,0 +1,32 @@
+# .NET / C# build outputs
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+.vscode/
+*.DotSettings.user
+TestResults/
+coverage/
+
+# Android / APK build & signing artifacts (NEVER commit keystores or APKs)
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+*.p12
+*.pfx
+local.properties
+dist/
+
+# Temporary / OS files
+*.tmp
+*.bak
+*.corrupt
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,248 @@
+name: Build, Test & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a signed GitHub Release (requires tag or uses csproj ApplicationDisplayVersion)"
+        required: false
+        default: false
+        type: boolean
+      tag:
+        description: "Optional explicit release tag (e.g. v0.5.0); defaults to v<ApplicationDisplayVersion>"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify no forbidden binary artifacts are committed
+        run: |
+          if find . -maxdepth 6 \( -name "*.apk" -o -name "*.aab" -o -name "*.dll" -o -name "*.keystore" -o -name "*.jks" \) \
+              -not -path "./.git/*" | grep -q .; then
+            echo "::error::Found forbidden binary or keystore files committed in repository!"
+            exit 1
+          fi
+
+      - name: Resolve and validate version
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish_release }}
+        run: |
+          CSPROJ="src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
+          CSPROJ_VER="$(python3 -c '
+          import xml.etree.ElementTree as ET
+          root = ET.parse("src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj").getroot()
+          el = root.find(".//ApplicationDisplayVersion")
+          print(el.text.strip() if el is not None and el.text else "")
+          ')"
+
+          if [[ -z "${CSPROJ_VER}" ]]; then
+            echo "::error::Missing <ApplicationDisplayVersion> in ${CSPROJ}"
+            exit 1
+          fi
+
+          SHOULD_PUBLISH="false"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          elif [[ "${INPUT_PUBLISH}" == "true" ]]; then
+            TAG="${INPUT_TAG:-v${CSPROJ_VER}}"
+            SHOULD_PUBLISH="true"
+          else
+            TAG="v${CSPROJ_VER}"
+          fi
+
+          VERSION="${TAG#v}"
+          VERSION="${VERSION#V}"
+
+          if [[ "${SHOULD_PUBLISH}" == "true" && "${VERSION}" != "${CSPROJ_VER}" ]]; then
+            echo "::error::Release tag version ('${VERSION}') does not match ApplicationDisplayVersion ('${CSPROJ_VER}') in ${CSPROJ}."
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${VERSION}" == 0.* || "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=${TAG}, version=${VERSION}, prerelease=${IS_PRERELEASE}, publish=${SHOULD_PUBLISH}"
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run unit tests
+        run: |
+          dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj \
+            -c Release \
+            -p:ProduceReferenceAssembly=false \
+            --verbosity normal
+
+  build-apk:
+    needs: test-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Android signing secrets
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SHOULD_PUBLISH: ${{ needs.test-and-validate.outputs.should_publish }}
+        run: |
+          if [[ -n "${KEYSTORE_B64}" && -n "${KEYSTORE_PASS}" && -n "${KEY_ALIAS}" && -n "${KEY_PASS}" ]]; then
+            echo "has_secrets=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected."
+          else
+            echo "has_secrets=false" >> "$GITHUB_OUTPUT"
+            if [[ "${SHOULD_PUBLISH}" == "true" ]]; then
+              echo "::error::Missing Android signing Organization Secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Grant this repository access in Organization Settings -> Secrets -> Actions."
+              exit 1
+            fi
+            echo "::notice::Signing secrets not available on this event; building unsigned/debug-signed CI verification APK."
+          fi
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install .NET Android workload
+        run: dotnet workload install android
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android SDK components (API 34 + build-tools 34.0.0)
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "${SDKMANAGER}" --licenses > /dev/null || true
+          "${SDKMANAGER}" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Decode release keystore
+        if: ${{ steps.signing.outputs.has_secrets == 'true' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/librehaptics-release.keystore"
+          chmod 600 "${RUNNER_TEMP}/librehaptics-release.keystore"
+
+      - name: Build Release ARM64 APK
+        env:
+          HAS_SECRETS: ${{ steps.signing.outputs.has_secrets }}
+          LH_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LH_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${HAS_SECRETS}" == "true" ]]; then
+            export LH_KEYSTORE_PATH="${RUNNER_TEMP}/librehaptics-release.keystore"
+          fi
+          dotnet build src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj \
+            -c Release \
+            -p:ProduceReferenceAssembly=false \
+            -p:AndroidPackageFormat=apk \
+            -p:AndroidSdkDirectory="${ANDROID_HOME}" \
+            -p:JavaSdkDirectory="${JAVA_HOME}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Stage APK, verify manifest & signature, generate SHA-256
+        id: stage
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+          HAS_SECRETS: ${{ steps.signing.outputs.has_secrets }}
+        run: |
+          SRC_APK="$(find src/LibreHaptics.Player.Quest/bin/Release/net8.0-android -maxdepth 2 -name '*-Signed.apk' | head -n 1)"
+          if [[ -z "${SRC_APK}" || ! -f "${SRC_APK}" ]]; then
+            echo "::error::Built *-Signed.apk not found!"
+            exit 1
+          fi
+          echo "Found APK: ${SRC_APK}"
+
+          AAPT2="${ANDROID_HOME}/build-tools/34.0.0/aapt2"
+          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+
+          APK_VER="$("${AAPT2}" dump badging "${SRC_APK}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+          echo "APK versionName=${APK_VER}, expected=${VERSION}"
+          if [[ "${APK_VER}" != "${VERSION}" ]]; then
+            echo "::error::APK versionName ('${APK_VER}') does not match expected version ('${VERSION}')."
+            exit 1
+          fi
+
+          "${APKSIGNER}" verify --print-certs "${SRC_APK}"
+          if [[ "${HAS_SECRETS}" == "true" ]]; then
+            if "${APKSIGNER}" verify --print-certs "${SRC_APK}" | grep -qi "Android Debug"; then
+              echo "::error::APK is signed with Android Debug certificate instead of release keystore!"
+              exit 1
+            fi
+          fi
+
+          OUT_DIR="${RUNNER_TEMP}/release_assets"
+          mkdir -p "${OUT_DIR}"
+          OUT_APK="${OUT_DIR}/LibreHapticsPlayerLite-${VERSION}-arm64.apk"
+          cp -f "${SRC_APK}" "${OUT_APK}"
+          (cd "${OUT_DIR}" && sha256sum "$(basename "${OUT_APK}")" > "$(basename "${OUT_APK}").sha256")
+
+          ls -lh "${OUT_DIR}"
+          cat "${OUT_APK}.sha256"
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/librehaptics-release.keystore"
+
+      - name: Upload APK & SHA-256 workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LibreHapticsPlayerLite-${{ needs.test-and-validate.outputs.version }}-arm64
+          path: ${{ steps.stage.outputs.out_dir }}/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ needs.test-and-validate.outputs.should_publish == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.test-and-validate.outputs.tag }}
+          name: "LibreHaptics Player Lite ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && ' (Beta)' || '' }}"
+          prerelease: ${{ needs.test-and-validate.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.stage.outputs.out_dir }}/*

@@ -1,0 +1,251 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.Quest.ViewModels"
+             xmlns:hal="using:LibreHaptics.HAL.Android"
+             x:Class="LibreHaptics.Player.Quest.Views.DeviceSidebarView"
+             x:DataType="vm:MainViewModel">
+
+  <Border Classes="panel" Padding="12">
+    <DockPanel LastChildFill="True">
+
+      <!-- Sidebar Header -->
+      <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+        <TextBlock Grid.Column="0" Text="HARDWARE" Classes="section" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="1"
+                   Text="{Binding InstalledDevices.Count, StringFormat='ACTIVE: {0}'}"
+                   FontSize="11"
+                   FontFamily="monospace"
+                   Foreground="{StaticResource LhTextMuted}"
+                   VerticalAlignment="Center" />
+      </Grid>
+
+      <!-- Bottom-left Version Footer -->
+      <TextBlock DockPanel.Dock="Bottom"
+                 Text="{Binding AppVersionText}"
+                 FontSize="10"
+                 FontFamily="monospace"
+                 Foreground="{StaticResource LhTextMuted}"
+                 HorizontalAlignment="Left"
+                 Margin="0,8,0,0" />
+
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="10">
+
+          <!-- Installed Haptic Device Modules -->
+          <ItemsControl ItemsSource="{Binding InstalledDevices}">
+            <ItemsControl.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel Spacing="10" />
+              </ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+
+            <ItemsControl.DataTemplates>
+
+              <!-- TrueGear Vest BLE -->
+              <DataTemplate DataType="vm:TrueGearDeviceViewModel">
+                <Border Classes="card">
+                  <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Rectangle Grid.Column="0" Width="7" Height="7" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                      <Button Grid.Column="2"
+                              Classes="lh-btn"
+                              Padding="8,3"
+                              Content="X"
+                              ToolTip.Tip="Remove module"
+                              Command="{Binding RemoveModuleCommand}" />
+                    </Grid>
+
+                    <Border Classes="subcard">
+                      <StackPanel Spacing="4">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0" Text="{Binding ConnectionLabel}" FontSize="11" FontWeight="Medium" Foreground="{StaticResource LhTextPrimary}" />
+                          <TextBlock Grid.Column="1" Text="{Binding BatteryText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhAccent}" />
+                        </Grid>
+                        <TextBlock Text="{Binding EmsBandsText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                    </Border>
+
+                    <!-- Aligned Console Faders -->
+                    <StackPanel Spacing="6">
+                      <Grid ColumnDefinitions="92,*,38" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="VIBRATION" Classes="fader-label" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding VestIntensityPct}" />
+                        <TextBlock Grid.Column="2" Text="{Binding VestIntensityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                      </Grid>
+
+                      <Grid ColumnDefinitions="92,*,38" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="ARM EMS" Classes="fader-label" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding EmsIntensityPct}" />
+                        <TextBlock Grid.Column="2" Text="{Binding EmsIntensityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                      </Grid>
+                    </StackPanel>
+
+                    <Button Classes="lh-btn-primary"
+                            Content="{Binding ScanButtonText}"
+                            Command="{Binding ConnectCommand}"
+                            IsVisible="{Binding IsNotConnected}"
+                            HorizontalAlignment="Stretch" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                      <Button Grid.Column="0" Classes="lh-btn" Content="TEST VIBRO" Command="{Binding TestVibroCommand}" HorizontalAlignment="Stretch" />
+                      <Button Grid.Column="1" Classes="lh-btn" Content="TEST EMS L/R" Command="{Binding TestEmsCommand}" HorizontalAlignment="Stretch" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+              <!-- bHaptics TactSuit BLE -->
+              <DataTemplate DataType="vm:BhapticsDeviceViewModel">
+                <Border Classes="card">
+                  <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Rectangle Grid.Column="0" Width="7" Height="7" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                      <Button Grid.Column="2" Classes="lh-btn" Padding="8,3" Content="X" Command="{Binding RemoveModuleCommand}" />
+                    </Grid>
+
+                    <Border Classes="subcard">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding ConnectionLabel}" FontSize="11" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Grid.Column="1" Text="{Binding BatteryText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhAccent}" />
+                      </Grid>
+                    </Border>
+
+                    <ListBox ItemsSource="{Binding DiscoveredDevices}"
+                             SelectedItem="{Binding SelectedDevice}"
+                             Background="#000000"
+                             BorderBrush="{StaticResource LhBorderSubtle}"
+                             BorderThickness="1"
+                             CornerRadius="0"
+                             MaxHeight="120">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="hal:DiscoveredBleDevice">
+                          <StackPanel Spacing="1" Margin="2,2">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                              <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Grid.Column="1" Text="{Binding SignalLabel}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhAccent}" VerticalAlignment="Center" />
+                            </Grid>
+                            <TextBlock Text="{Binding Address}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                      <Button Grid.Column="0" Classes="lh-btn-primary" Content="{Binding ScanButtonText}" Command="{Binding ScanBleCommand}" HorizontalAlignment="Stretch" />
+                      <Button Grid.Column="1" Classes="lh-btn" Content="CONNECT" Command="{Binding ConnectSelectedCommand}" HorizontalAlignment="Stretch" />
+                    </Grid>
+                    <Button Classes="lh-btn" Content="TEST PULSE" Command="{Binding TestPulseCommand}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+              <!-- bHaptics Tactosy / TactSleeve BLE (Arms L / R) -->
+              <DataTemplate DataType="vm:BhapticsTactosyDeviceViewModel">
+                <Border Classes="card">
+                  <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Rectangle Grid.Column="0" Width="7" Height="7" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                      <Button Grid.Column="2" Classes="lh-btn" Padding="8,3" Content="X" Command="{Binding RemoveModuleCommand}" />
+                    </Grid>
+
+                    <Border Classes="subcard">
+                      <StackPanel Spacing="3">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0" Text="{Binding ConnectionLabel}" FontSize="11" Foreground="{StaticResource LhTextPrimary}" />
+                          <TextBlock Grid.Column="1" Text="{Binding BatteryText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhAccent}" />
+                        </Grid>
+                        <TextBlock Text="{Binding ArmsStatusText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                    </Border>
+
+                    <ListBox ItemsSource="{Binding DiscoveredDevices}"
+                             SelectedItem="{Binding SelectedDevice}"
+                             Background="#000000"
+                             BorderBrush="{StaticResource LhBorderSubtle}"
+                             BorderThickness="1"
+                             CornerRadius="0"
+                             MaxHeight="120">
+                      <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="hal:DiscoveredBleDevice">
+                          <StackPanel Spacing="1" Margin="2,2">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                              <TextBlock Grid.Column="0" Text="{Binding Name}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Grid.Column="1" Text="{Binding SignalLabel}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhAccent}" VerticalAlignment="Center" />
+                            </Grid>
+                            <TextBlock Text="{Binding Address}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ListBox.ItemTemplate>
+                    </ListBox>
+
+                    <Button Classes="lh-btn-primary" Content="{Binding ScanButtonText}" Command="{Binding ScanBleCommand}" HorizontalAlignment="Stretch" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                      <Button Grid.Column="0" Classes="lh-btn" Content="CONNECT L" Command="{Binding ConnectLeftCommand}" HorizontalAlignment="Stretch" />
+                      <Button Grid.Column="1" Classes="lh-btn" Content="CONNECT R" Command="{Binding ConnectRightCommand}" HorizontalAlignment="Stretch" />
+                    </Grid>
+                    <Button Classes="lh-btn" Content="TEST L / R" Command="{Binding TestArmsCommand}" HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+              <!-- OWO Skin Wi-Fi UDP -->
+              <DataTemplate DataType="vm:OwoDeviceViewModel">
+                <Border Classes="card">
+                  <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                      <Rectangle Grid.Column="0" Width="7" Height="7" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                      <StackPanel Grid.Column="1" Spacing="1">
+                        <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Text="{Binding Subtitle}" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                      </StackPanel>
+                      <Button Grid.Column="2" Classes="lh-btn" Padding="8,3" Content="X" Command="{Binding RemoveModuleCommand}" />
+                    </Grid>
+
+                    <Border Classes="subcard">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding ConnectionLabel}" FontSize="11" Foreground="{StaticResource LhTextPrimary}" />
+                        <TextBlock Grid.Column="1" Text="{Binding BatteryText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhAccent}" />
+                      </Grid>
+                    </Border>
+
+                    <Grid ColumnDefinitions="2*,*" ColumnSpacing="8">
+                      <TextBox Grid.Column="0" Classes="lh-input" Watermark="IP (192.168.1.50)" Text="{Binding TargetIp}" />
+                      <TextBox Grid.Column="1" Classes="lh-input" Watermark="54020" Text="{Binding TargetPort}" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                      <Button Grid.Column="0" Classes="lh-btn-primary" Content="CONNECT UDP" Command="{Binding ConnectAndSaveCommand}" HorizontalAlignment="Stretch" />
+                      <Button Grid.Column="1" Classes="lh-btn" Content="TEST PULSE" Command="{Binding TestPulseCommand}" HorizontalAlignment="Stretch" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+            </ItemsControl.DataTemplates>
+          </ItemsControl>
+
+          <!-- Add Hardware Tile -->
+          <Button Classes="lh-add-tile"
+                  MinHeight="52"
+                  Content="+"
+                  FontSize="24"
+                  FontWeight="Light"
+                  ToolTip.Tip="Add hardware"
+                  Command="{Binding OpenAddDeviceCommand}" />
+
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+  </Border>
+</UserControl>

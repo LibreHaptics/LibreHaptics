@@ -1,0 +1,617 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.Quest.ViewModels"
+             xmlns:controls="using:LibreHaptics.Player.Quest.Controls"
+             x:Class="LibreHaptics.Player.Quest.Views.GameLibraryView"
+             x:DataType="vm:MainViewModel">
+
+  <Border Classes="panel" Padding="12">
+    <DockPanel LastChildFill="True">
+
+      <!-- Top Filter, Sort & Search Bar -->
+      <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+          <ComboBox Grid.Column="0"
+                    Classes="lh-combo"
+                    MinWidth="112"
+                    ItemsSource="{Binding FilterOptions}"
+                    SelectedIndex="{Binding SelectedFilterIndex}" />
+
+          <ComboBox Grid.Column="1"
+                    Classes="lh-combo"
+                    MinWidth="104"
+                    ItemsSource="{Binding SortOptions}"
+                    SelectedIndex="{Binding SelectedSortIndex}" />
+
+          <TextBox Grid.Column="2"
+                   Classes="lh-input"
+                   Watermark="Search games..."
+                   Text="{Binding SearchQuery}" />
+
+          <Button Grid.Column="3"
+                  Classes="lh-btn"
+                  Command="{Binding RefreshCatalogCommand}"
+                  Content="SYNC GITHUB" />
+        </Grid>
+
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock Grid.Column="0"
+                     Text="{Binding CatalogSourceText}"
+                     FontSize="11"
+                     FontFamily="monospace"
+                     Foreground="{StaticResource LhTextMuted}"
+                     VerticalAlignment="Center" />
+          <TextBlock Grid.Column="1"
+                     Text="{Binding FilteredGames.Count, StringFormat='VISIBLE: {0}'}"
+                     FontSize="11"
+                     FontFamily="monospace"
+                     Foreground="{StaticResource LhTextMuted}"
+                     VerticalAlignment="Center" />
+        </Grid>
+      </StackPanel>
+
+      <!-- Scrollable Workspace: Audio to Haptics (Console Layout + Live Vest Matrix) + Diagnostics + Game Library -->
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="10">
+
+          <!-- Expandable Section: Audio to Haptics -->
+          <Expander Classes="lh-expander" IsExpanded="False">
+            <Expander.Header>
+              <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Stretch">
+                <StackPanel Grid.Column="0" Spacing="1">
+                  <TextBlock Text="AUDIO TO HAPTICS" FontSize="12" FontWeight="Bold" LetterSpacing="1.0" Foreground="{StaticResource LhTextPrimary}" />
+                  <TextBlock Text="System audio fallback" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                </StackPanel>
+                <Border Grid.Column="1"
+                        Classes="badge"
+                        Background="{StaticResource LhBgElevated}"
+                        VerticalAlignment="Center"
+                        Margin="10,0,0,0">
+                  <TextBlock Text="{Binding AudioToHaptics.StatusBadgeText}" FontSize="10" FontFamily="monospace" FontWeight="SemiBold" Foreground="{StaticResource LhAccent}" />
+                </Border>
+              </Grid>
+            </Expander.Header>
+
+            <StackPanel Spacing="10" Margin="0,10,0,0">
+
+              <!-- Enable + DSP Mode Selector -->
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <CheckBox Grid.Column="0"
+                          Content="Enable Audio to Haptics"
+                          IsChecked="{Binding AudioToHaptics.IsEnabled}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+                <ComboBox Grid.Column="1"
+                          Classes="lh-combo"
+                          MinWidth="190"
+                          ItemsSource="{Binding AudioToHaptics.AvailableModes}"
+                          SelectedIndex="{Binding AudioToHaptics.SelectedModeIndex}" />
+              </Grid>
+
+              <TextBlock Text="{Binding AudioToHaptics.SelectedModeDescription}"
+                         Classes="muted"
+                         FontSize="11"
+                         TextWrapping="Wrap" />
+
+              <!-- Main Console Deck: Aligned Faders (Left) + Live Vest Matrix 2D (Right) -->
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+
+                <!-- Left: Primary Mix Console Faders & Switches -->
+                <Border Grid.Column="0" Classes="subcard" Background="#000000" Padding="10">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="MIX &amp; BALANCE" Classes="section" />
+
+                    <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                      <TextBlock Grid.Column="0" Text="SENSITIVITY" Classes="fader-label" />
+                      <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.SensitivityPct}" />
+                      <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.SensitivityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                      <TextBlock Grid.Column="0" Text="BASS BOOST" Classes="fader-label" />
+                      <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.BassGainPct}" />
+                      <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BassGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                      <TextBlock Grid.Column="0" Text="REAR 360°" Classes="fader-label" />
+                      <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.BackGainPct}" />
+                      <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BackGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                    </Grid>
+
+                    <Border Height="1" Background="{StaticResource LhBorderSubtle}" Margin="0,2" />
+
+                    <WrapPanel Orientation="Horizontal">
+                      <CheckBox Content="EMS"
+                                Margin="0,0,14,4"
+                                IsChecked="{Binding AudioToHaptics.AllowImpactEms}"
+                                Foreground="{StaticResource LhTextPrimary}" />
+                      <CheckBox Content="Auto-pause on mod"
+                                Margin="0,0,14,4"
+                                IsChecked="{Binding AudioToHaptics.AutoPauseOnMod}"
+                                Foreground="{StaticResource LhTextPrimary}" />
+                      <CheckBox Content="Auto-AGC"
+                                Margin="0,0,0,4"
+                                IsChecked="{Binding AudioToHaptics.AutoGainControl}"
+                                Foreground="{StaticResource LhTextPrimary}" />
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
+
+                <!-- Right: Live 2D Vest Matrix (Front 5x4, Back 5x4, L/R EMS) -->
+                <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Stretch">
+                  <controls:VestMatrixControl Width="178"
+                                              Height="132"
+                                              VestLevels="{Binding LiveVestLevels}" />
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding ActiveVestChannelsText}"
+                               FontSize="10"
+                               FontFamily="monospace"
+                               Foreground="{StaticResource LhTextMuted}" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding AudioToHaptics.FrontBackTelemetryText}"
+                               FontSize="10"
+                               FontFamily="monospace"
+                               Foreground="{StaticResource LhAccent}" />
+                  </Grid>
+                </StackPanel>
+              </Grid>
+
+              <!-- Signal Meter + Live Band Telemetry -->
+              <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+                <TextBlock Grid.Column="0"
+                           Text="SIGNAL"
+                           FontSize="10"
+                           FontFamily="monospace"
+                           FontWeight="Bold"
+                           Foreground="{StaticResource LhTextSecondary}"
+                           VerticalAlignment="Center" />
+                <ProgressBar Grid.Column="1"
+                             Minimum="0"
+                             Maximum="100"
+                             Value="{Binding AudioToHaptics.LivePeakLevelPct}"
+                             Height="6"
+                             VerticalAlignment="Center" />
+                <Button Grid.Column="2"
+                        Classes="lh-btn"
+                        Content="RESET MIX"
+                        Padding="10,4"
+                        Command="{Binding AudioToHaptics.ResetMixCommand}" />
+              </Grid>
+
+              <TextBlock Text="{Binding AudioToHaptics.BandTelemetryText}"
+                         FontSize="10"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhTextMuted}"
+                         TextWrapping="Wrap" />
+
+              <!-- Manual Tuning & 4-Band EQ (2-Column Console Sub-Deck) -->
+              <Expander Background="#000000"
+                        BorderBrush="{StaticResource LhBorderSubtle}"
+                        BorderThickness="1"
+                        CornerRadius="0"
+                        HorizontalAlignment="Stretch"
+                        Padding="10"
+                        IsExpanded="False">
+                <Expander.Header>
+                  <TextBlock Text="MANUAL TUNING / 4-BAND EQ"
+                             FontSize="11"
+                             FontWeight="Bold"
+                             LetterSpacing="0.8"
+                             Foreground="{StaticResource LhTextPrimary}" />
+                </Expander.Header>
+
+                <StackPanel Spacing="10" Margin="0,8,0,0">
+                  <TextBlock Text="Disable Auto-AGC to adjust Gain &amp; Noise Gate."
+                             Classes="muted"
+                             FontSize="11"
+                             TextWrapping="Wrap" />
+
+                  <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+
+                    <!-- Left Block: Dynamics -->
+                    <Border Grid.Column="0" Classes="subcard" Background="#070707" Padding="10">
+                      <StackPanel Spacing="8">
+                        <TextBlock Text="DYNAMICS" Classes="section" />
+
+                        <Grid ColumnDefinitions="78,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+                          <TextBlock Grid.Column="0" Text="GAIN" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="50" Maximum="400" Value="{Binding AudioToHaptics.ManualGainPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="78,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+                          <TextBlock Grid.Column="0" Text="NOISE GATE" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="0" Maximum="45" Value="{Binding AudioToHaptics.ManualGatePct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGatePct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="78,*,44" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="PULSE HOLD" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding AudioToHaptics.PulseHoldPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.PulseHoldPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+                      </StackPanel>
+                    </Border>
+
+                    <!-- Right Block: 4-Band EQ -->
+                    <Border Grid.Column="1" Classes="subcard" Background="#070707" Padding="10">
+                      <StackPanel Spacing="8">
+                        <TextBlock Text="4-BAND EQ" Classes="section" />
+
+                        <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="SUB 20-70" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.SubEqPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.SubEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="BASS 70-185" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.BassEqPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BassEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="MID 185-950" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.MidEqPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.MidEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+
+                        <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0" Text="HI 1.2k-4.8k" Classes="fader-label" />
+                          <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.HiEqPct}" />
+                          <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.HiEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                        </Grid>
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="Logs to ath_telemetry.jsonl"
+                               Classes="muted"
+                               FontSize="10"
+                               FontFamily="monospace"
+                               VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Classes="lh-btn"
+                            Content="RESET TUNING"
+                            Command="{Binding AudioToHaptics.ResetManualTuningCommand}" />
+                  </Grid>
+                </StackPanel>
+              </Expander>
+            </StackPanel>
+          </Expander>
+
+          <!-- Expandable Section: Packet History & Live Vest Diagnostics -->
+          <Expander Classes="lh-expander" IsExpanded="False">
+            <Expander.Header>
+              <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Stretch">
+                <StackPanel Grid.Column="0" Spacing="1">
+                  <TextBlock Text="PACKET HISTORY &amp; LIVE MATRIX" FontSize="12" FontWeight="Bold" LetterSpacing="1.0" Foreground="{StaticResource LhTextPrimary}" />
+                  <TextBlock Text="{Binding PacketHistoryFilePath, StringFormat='Log: {0}'}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
+                </StackPanel>
+                <Border Grid.Column="1"
+                        Classes="badge"
+                        Background="{StaticResource LhBgElevated}"
+                        VerticalAlignment="Center"
+                        Margin="10,0,0,0">
+                  <TextBlock Text="{Binding ReceivedPackets, StringFormat='{}{0} PKT'}" FontSize="10" FontFamily="monospace" Foreground="{StaticResource LhAccent}" />
+                </Border>
+              </Grid>
+            </Expander.Header>
+
+            <StackPanel Spacing="8" Margin="0,10,0,0">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0"
+                           Text="Recent packets (last 25)"
+                           Classes="muted"
+                           FontSize="11"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="lh-btn"
+                        Content="CLEAR HISTORY"
+                        Command="{Binding ClearPacketHistoryCommand}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Top">
+                  <controls:VestMatrixControl Width="168"
+                                              Height="126"
+                                              VestLevels="{Binding LiveVestLevels}" />
+                  <TextBlock Text="{Binding ActiveVestChannelsText}"
+                             FontSize="10"
+                             FontFamily="monospace"
+                             Foreground="{StaticResource LhAccent}"
+                             HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <Border Grid.Column="1"
+                        Background="#000000"
+                        BorderBrush="{StaticResource LhBorderSubtle}"
+                        BorderThickness="1"
+                        CornerRadius="0"
+                        Padding="10"
+                        MinHeight="126"
+                        MaxHeight="190">
+                  <Grid>
+                    <TextBlock Text="No packets yet."
+                               Classes="muted"
+                               FontFamily="monospace"
+                               FontSize="11"
+                               IsVisible="{Binding HasNoPacketLogs}"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Center" />
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding !HasNoPacketLogs}">
+                      <ItemsControl ItemsSource="{Binding RecentPacketLogs}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <TextBlock Text="{Binding}"
+                                       FontSize="10"
+                                       FontFamily="monospace"
+                                       Foreground="{StaticResource LhTextSecondary}"
+                                       Margin="0,2" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </Grid>
+                </Border>
+              </Grid>
+            </StackPanel>
+          </Expander>
+
+          <!-- Expandable Section: GitHub Game Library (No Hardcoded Sample Fallback) -->
+          <Expander Classes="lh-expander" IsExpanded="True">
+            <Expander.Header>
+              <Grid ColumnDefinitions="*,Auto" HorizontalAlignment="Stretch">
+                <StackPanel Grid.Column="0" Spacing="1">
+                  <TextBlock Text="GAME LIBRARY" FontSize="12" FontWeight="Bold" LetterSpacing="1.0" Foreground="{StaticResource LhTextPrimary}" />
+                  <TextBlock Text="Mods, APKs &amp; .lhfxpack profiles" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+                </StackPanel>
+                <Border Grid.Column="1"
+                        Classes="badge"
+                        Background="{StaticResource LhAccentSoft}"
+                        BorderBrush="{StaticResource LhAccent}"
+                        VerticalAlignment="Center"
+                        Margin="10,0,0,0">
+                  <TextBlock Text="{Binding FilteredGames.Count, StringFormat='{}{0} ITEMS'}" FontSize="10" FontFamily="monospace" FontWeight="SemiBold" Foreground="{StaticResource LhAccent}" />
+                </Border>
+              </Grid>
+            </Expander.Header>
+
+            <StackPanel Spacing="8" Margin="0,10,0,0">
+
+              <!-- Honest Empty State when GitHub repository is unreachable / not configured -->
+              <Border Background="#000000"
+                      BorderBrush="{StaticResource LhBorderStrong}"
+                      BorderThickness="1"
+                      CornerRadius="0"
+                      Padding="18"
+                      IsVisible="{Binding IsCatalogUnavailable}">
+                <StackPanel Spacing="8" HorizontalAlignment="Center">
+                  <TextBlock Text="REPOSITORY UNAVAILABLE"
+                             FontSize="13"
+                             FontWeight="Bold"
+                             LetterSpacing="1.1"
+                             Foreground="{StaticResource LhAccent}"
+                             HorizontalAlignment="Center" />
+                  <TextBlock Text="{Binding CatalogErrorDetail}"
+                             FontSize="12"
+                             Foreground="{StaticResource LhTextSecondary}"
+                             TextWrapping="Wrap"
+                             TextAlignment="Center"
+                             MaxWidth="520"
+                             HorizontalAlignment="Center" />
+                  <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
+                    <Button Classes="lh-btn-primary"
+                            Content="RETRY SYNC"
+                            Command="{Binding RefreshCatalogCommand}" />
+                    <Button Classes="lh-btn"
+                            Content="OPEN SETTINGS"
+                            Command="{Binding OpenSettingsCommand}" />
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
+              <!-- Filter / Search Empty State -->
+              <TextBlock Text="No matching games."
+                         Classes="muted"
+                         IsVisible="{Binding HasNoMatchingFilteredGames}"
+                         HorizontalAlignment="Center"
+                         Margin="0,16" />
+
+              <!-- Games List -->
+              <ItemsControl ItemsSource="{Binding FilteredGames}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Spacing="8" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="vm:GameItemViewModel">
+                    <Expander Background="#000000"
+                              BorderBrush="{StaticResource LhBorderSubtle}"
+                              BorderThickness="1"
+                              CornerRadius="0"
+                              HorizontalAlignment="Stretch"
+                              Padding="10">
+                      <Expander.Header>
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+                          <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding ProtocolsLabel}" FontSize="11" Foreground="{StaticResource LhTextMuted}" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+
+                          <Border Grid.Column="1"
+                                  Classes="badge"
+                                  Background="{StaticResource LhBgCard}"
+                                  VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ArtifactsBadgeText}"
+                                       FontSize="10"
+                                       FontFamily="monospace"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource LhAccent}" />
+                          </Border>
+
+                          <TextBlock Grid.Column="2"
+                                     Text="{Binding VersionSummary}"
+                                     FontSize="11"
+                                     FontFamily="monospace"
+                                     Foreground="{StaticResource LhTextSecondary}"
+                                     VerticalAlignment="Center" />
+
+                          <Border Grid.Column="3"
+                                  Classes="badge"
+                                  Background="{Binding StatusBadgeBg}"
+                                  VerticalAlignment="Center">
+                            <TextBlock Text="{Binding StatusBadgeText}"
+                                       FontSize="10"
+                                       FontFamily="monospace"
+                                       FontWeight="SemiBold"
+                                       Foreground="{Binding StatusBadgeFg}" />
+                          </Border>
+                        </Grid>
+                      </Expander.Header>
+
+                      <StackPanel Spacing="8" Margin="0,8,0,0">
+                        <TextBlock Text="{Binding Description}"
+                                   TextWrapping="Wrap"
+                                   FontSize="12"
+                                   Foreground="{StaticResource LhTextSecondary}" />
+
+                        <Border Background="{StaticResource LhAccentSoft}"
+                                BorderBrush="{StaticResource LhAccent}"
+                                BorderThickness="1"
+                                CornerRadius="0"
+                                Padding="10,8"
+                                IsVisible="{Binding HasInstallInstructions}">
+                          <StackPanel Spacing="3">
+                            <TextBlock Text="HOW TO INSTALL"
+                                       FontSize="10"
+                                       FontFamily="monospace"
+                                       FontWeight="Bold"
+                                       LetterSpacing="0.8"
+                                       Foreground="{StaticResource LhAccent}" />
+                            <TextBlock Text="{Binding InstallInstructions}"
+                                       FontSize="12"
+                                       Foreground="{StaticResource LhTextPrimary}"
+                                       TextWrapping="Wrap" />
+                          </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="{Binding ApkStatusText}"
+                                   IsVisible="{Binding HasApkPackage}"
+                                   FontSize="11"
+                                   FontFamily="monospace"
+                                   Foreground="{StaticResource LhAccent}"
+                                   TextWrapping="Wrap" />
+
+                        <TextBlock Text="{Binding DetectionSummary}"
+                                   IsVisible="{Binding HasDetectionSummary}"
+                                   FontSize="11"
+                                   FontFamily="monospace"
+                                   Foreground="{StaticResource LhSuccess}"
+                                   TextWrapping="Wrap" />
+
+                        <TextBlock Text="{Binding MissingGameDataWarning}"
+                                   IsVisible="{Binding HasMissingGameData}"
+                                   FontSize="11"
+                                   FontFamily="monospace"
+                                   Foreground="{StaticResource LhWarning}"
+                                   TextWrapping="Wrap" />
+
+                        <TextBlock Text="{Binding TargetFolderSummary}"
+                                   IsVisible="{Binding HasModArtifacts}"
+                                   FontSize="11"
+                                   FontFamily="monospace"
+                                   Foreground="{StaticResource LhTextMuted}"
+                                   TextWrapping="Wrap" />
+
+                        <StackPanel Spacing="4" IsVisible="{Binding ShowProgressSection}">
+                          <TextBlock Text="{Binding ProgressStepText}"
+                                     FontSize="11"
+                                     FontFamily="monospace"
+                                     Foreground="{StaticResource LhAccent}"
+                                     TextWrapping="Wrap" />
+                          <ProgressBar Minimum="0"
+                                       Maximum="100"
+                                       Value="{Binding DownloadProgressPct}"
+                                       IsVisible="{Binding IsBusy}"
+                                       Height="6" />
+                        </StackPanel>
+
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                          <TextBlock Grid.Column="0"
+                                     Text="{Binding Author, StringFormat='Author: {0}'}"
+                                     Classes="muted"
+                                     TextTrimming="CharacterEllipsis"
+                                     VerticalAlignment="Center" />
+
+                          <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Classes="lh-btn"
+                                    Content="FOLDER"
+                                    Margin="6,4,0,0"
+                                    IsVisible="{Binding HasModArtifacts}"
+                                    Command="{Binding PickTargetFolderCommand}" />
+
+                            <Button Classes="lh-btn"
+                                    Content="LAUNCH"
+                                    Margin="6,4,0,0"
+                                    IsVisible="{Binding CanLaunchGame}"
+                                    Command="{Binding LaunchGameCommand}" />
+
+                            <Button Classes="lh-btn"
+                                    Content="ACTIVATE"
+                                    Margin="6,4,0,0"
+                                    IsVisible="{Binding CanActivatePack}"
+                                    Command="{Binding ActivatePackCommand}" />
+
+                            <Button Classes="lh-btn-danger"
+                                    Content="UNINSTALL"
+                                    Margin="6,4,0,0"
+                                    IsVisible="{Binding CanUninstall}"
+                                    Command="{Binding UninstallCommand}" />
+
+                            <Button Classes="lh-btn-primary"
+                                    Classes.lh-btn-warning="{Binding IsUpdateAvailable}"
+                                    Content="{Binding PrimaryActionLabel}"
+                                    Margin="6,4,0,0"
+                                    IsVisible="{Binding CanPrimaryAction}"
+                                    Command="{Binding PrimaryActionCommand}"
+                                    MinWidth="112" />
+
+                            <Border Background="{StaticResource LhAccentSoft}"
+                                    BorderBrush="{StaticResource LhAccent}"
+                                    BorderThickness="1"
+                                    CornerRadius="0"
+                                    Padding="12,6"
+                                    Margin="6,4,0,0"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsExternalInstall}"
+                                    IsHitTestVisible="False">
+                              <TextBlock Text="{Binding ExternalInstallActionLabel}"
+                                         FontSize="11"
+                                         FontFamily="monospace"
+                                         FontWeight="Bold"
+                                         LetterSpacing="0.5"
+                                         Foreground="{StaticResource LhAccent}"
+                                         VerticalAlignment="Center" />
+                            </Border>
+                          </WrapPanel>
+                        </Grid>
+                      </StackPanel>
+                    </Expander>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Expander>
+
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+  </Border>
+</UserControl>
