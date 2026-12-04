@@ -19,6 +19,8 @@ EXTRA_ARGS=(
   -f net8.0-android
   -p:AndroidPackageFormat=apk
   -p:ProduceReferenceAssembly=false
+  -p:CheckEolWorkloads=false
+  -p:CheckEolTargetFramework=false
 )
 
 if [[ -d "$ANDROID_SDK_DIR" ]]; then

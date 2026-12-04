@@ -32,7 +32,7 @@ jobs:
       should_publish: ${{ steps.meta.outputs.should_publish }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify no forbidden binary artifacts are committed
         run: |
@@ -92,7 +92,7 @@ jobs:
           echo "Resolved tag=${TAG}, version=${VERSION}, prerelease=${IS_PRERELEASE}, publish=${SHOULD_PUBLISH}"
 
       - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
@@ -108,7 +108,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check Android signing secrets
         id: signing
@@ -132,15 +132,17 @@ jobs:
           fi
 
       - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
       - name: Install .NET Android workload
-        run: dotnet workload install android
+        run: |
+          dotnet --version
+          dotnet workload install android
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -179,6 +181,8 @@ jobs:
             -c Release \
             -p:ProduceReferenceAssembly=false \
             -p:AndroidPackageFormat=apk \
+            -p:CheckEolWorkloads=false \
+            -p:CheckEolTargetFramework=false \
             -p:AndroidSdkDirectory="${ANDROID_HOME}" \
             -p:JavaSdkDirectory="${JAVA_HOME}" \
             "${EXTRA_ARGS[@]}"
@@ -229,7 +233,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/librehaptics-release.keystore"
 
       - name: Upload APK & SHA-256 workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: LibreHapticsPlayerLite-${{ needs.test-and-validate.outputs.version }}-arm64
           path: ${{ steps.stage.outputs.out_dir }}/*
@@ -238,7 +242,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ needs.test-and-validate.outputs.should_publish == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.test-and-validate.outputs.tag }}
           name: "LibreHaptics Player Lite ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && ' (Beta)' || '' }}"
