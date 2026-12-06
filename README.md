@@ -73,8 +73,6 @@ src/
 └── LibreHaptics.Player.Quest/         # Avalonia 2D UI + :loom_service ForegroundService + SAF/APK installer
 tests/
 └── LibreHaptics.Player.Tests/         # xUnit test suite (136 tests)
-docs/
-└── MOD_MANIFEST_SPEC.md               # Schema v3 mod manifest specification
 ```
 
 ## License
