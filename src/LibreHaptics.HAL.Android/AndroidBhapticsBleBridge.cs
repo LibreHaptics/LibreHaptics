@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json.Serialization;
 using Android.Bluetooth;
@@ -27,8 +26,9 @@ public sealed record DiscoveredBleDevice(string Name, string Address, int Rssi)
 
 /// <summary>
 /// Natywny sterownik Bluetooth Low Energy dla Meta Horizon OS (Android 12–14 ARM64),
-/// obsługujący kamizelki bHaptics TactSuit X40/X16 oraz opaski Tactosy.
-/// Wymusza GattConnectionPriority.High (~11–15 ms) i throttling kolejki zapisu GATT.
+/// obsługujący kamizelki bHaptics TactSuit X40/X16 (oraz Air), maskę Tactal i opaski Tactosy.
+/// Wymusza GattConnectionPriority.High (~11–15 ms), pojedynczy slot latest-frame (zero-alloc),
+/// niezawodny EmergencyStop z retry, ERM hold (75 ms), keepalive (800 ms) oraz łagodny auto-reconnect.
 /// </summary>
 public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 {
@@ -36,17 +36,26 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     private const double MinBleFrameIntervalMs = 12.0; // ~83 Hz dopasowane do interwału BLE High (~11.25–15 ms)
     private const double BatteryPollFallbackIntervalMs = 15_000.0; // Odczyt baterii BLE co 15 s gdy brak CCCD Notify
     private const double BatteryPollNotifyFallbackIntervalMs = 60_000.0; // Rzadki zapasowy odczyt co 60 s gdy działa Notify
+    private const int EmergencyRetryDelayMs = 20;
+    private const int EmergencyMaxRetries = 3;
+    private const double ConnectAttemptStaleMs = 30_000.0;
+    private static readonly int[] ReconnectBackoffMs = [3_000, 6_000, 12_000];
 
     private readonly Context _context;
     private readonly BhapticsBlePacketEncoder _encoder;
     private readonly IReadOnlyList<ActuatorDefinition> _topology;
     private readonly PeakHoldFrameLatch _latch;
     private readonly float[] _writerGainsScratch;
-    private readonly ConcurrentQueue<byte[]> _writeQueue = new();
+    private readonly byte[] _pendingPacketBuffer;
+    private readonly byte[] _txSendBuffer;
+    private readonly byte[] _lastSentPacketBuffer;
+    private readonly byte[] _zeroPacketBuffer;
     private readonly SemaphoreSlim _wakeSignal = new(0, 1);
     private readonly object _gattLock = new();
+    private readonly object _txLock = new();
     private readonly object _scanLock = new();
     private readonly object _writerLifecycleLock = new();
+    private readonly object _reconnectLock = new();
 
     private BluetoothManager? _bluetoothManager;
     private BluetoothAdapter? _adapter;
@@ -59,9 +68,26 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     private CancellationTokenSource? _scanTimeoutCts;
     private CancellationTokenSource? _writerCts;
     private Task? _writerTask;
+    private CancellationTokenSource? _reconnectCts;
 
+    private int _intensityPct = 65;
+    private float _vibroGamma = BhapticsBlePacketEncoder.DefaultVibroGamma;
+    private int _reconnectAttempt;
+    private long _connectStartTicks;
+
+    private bool _hasPendingPacket;
+    private bool _pendingPacketIsZero;
+    private bool _pendingZeroFrame;
+    private bool _hasActiveLastSentMotors;
+    private bool _pendingZeroAfterHold;
+    private long _lastSendTicks;
+    private long _vibroBurstStartTicks;
+
+    private volatile bool _pendingEmergencyZero;
     private volatile bool _isScanning;
     private volatile bool _isWriting;
+    private volatile bool _isConnecting;
+    private volatile bool _manualShutdown;
     private volatile bool _batteryNotifyEnabled;
     private long _lastWriteStartTicks;
     private long _lastBatteryPollTicks;
@@ -69,6 +95,43 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
     public string TargetDeviceAddress { get; set; }
     public BhapticsDeviceModel DeviceModel => _encoder.Model;
+
+    /// <summary>Globalne skalowanie mocy wibracji dla tego urządzenia bHaptics (0–100%, domyślnie 65%).</summary>
+    public byte IntensityPct
+    {
+        get => (byte)Volatile.Read(ref _intensityPct);
+        set
+        {
+            int clamped = Math.Clamp((int)value, 0, 100);
+            int prev = Interlocked.Exchange(ref _intensityPct, clamped);
+            if (clamped == 0 && prev != 0 && IsConnected && !_disposed)
+            {
+                bool wake = false;
+                lock (_txLock)
+                {
+                    if (_hasActiveLastSentMotors || _hasPendingPacket)
+                    {
+                        _encoder.EncodeZeroFrameTo(_pendingPacketBuffer);
+                        _hasPendingPacket = true;
+                        _pendingPacketIsZero = true;
+                        _pendingZeroFrame = true;
+                        _pendingZeroAfterHold = false;
+                        wake = true;
+                    }
+                }
+                if (wake) SignalWriter();
+            }
+        }
+    }
+
+    /// <summary>Wykładnik krzywej perceptualnej ERM (domyślnie <see cref="BhapticsBlePacketEncoder.DefaultVibroGamma"/> = 0.72).</summary>
+    public float VibroGamma
+    {
+        get => Volatile.Read(ref _vibroGamma);
+        set => Volatile.Write(
+            ref _vibroGamma,
+            float.IsFinite(value) && value > 0f ? value : BhapticsBlePacketEncoder.DefaultVibroGamma);
+    }
 
     public string BridgeId => $"lh.bridge.bhaptics.ble.{DeviceModel.ToString().ToLowerInvariant()}";
     public string DeviceName => $"bHaptics BLE ({DeviceModel})";
@@ -105,16 +168,83 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
         _topology = model switch
         {
             BhapticsDeviceModel.TactSuitX16 => DeviceTopologies.CreateBhapticsX16(),
+            BhapticsDeviceModel.TactalHead => DeviceTopologies.CreateBhapticsTactal(),
             BhapticsDeviceModel.TactosyArmLeft or BhapticsDeviceModel.TactosyArm => DeviceTopologies.CreateBhapticsTactosyArm(isLeft: true),
             BhapticsDeviceModel.TactosyArmRight => DeviceTopologies.CreateBhapticsTactosyArm(isLeft: false),
             _ => DeviceTopologies.CreateBhapticsX40()
         };
         _latch = new PeakHoldFrameLatch(_topology.Count, MinBleFrameIntervalMs);
         _writerGainsScratch = new float[_topology.Count];
+
+        int packetLen = _encoder.PacketByteLength;
+        _pendingPacketBuffer = new byte[packetLen];
+        _txSendBuffer = new byte[packetLen];
+        _lastSentPacketBuffer = new byte[packetLen];
+        _zeroPacketBuffer = new byte[packetLen];
     }
 
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+
+    /// <summary>
+    /// Próbuje połączyć się z urządzeniem bHaptics o zapisanym adresie MAC, jeśli jest ono już
+    /// połączone w profilu GATT lub sparowane w systemowym menu Bluetooth Androida.
+    /// </summary>
+    public bool TryConnectFromSystemBluetooth()
+    {
+        if (_disposed) return false;
+        if (IsConnected) return true;
+        if (IsConnectAttemptActive()) return false;
+
+        string targetAddr = TargetDeviceAddress?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(targetAddr)) return false;
+
+        try
+        {
+            EnsureAdapter();
+            if (_adapter == null || !_adapter.IsEnabled) return false;
+
+            // 1. Sprawdź urządzenia aktualnie połączone na poziomie profilu GATT w systemie Android
+            var gattDevices = _bluetoothManager?.GetConnectedDevices(ProfileType.Gatt);
+            if (gattDevices != null)
+            {
+                foreach (var dev in gattDevices)
+                {
+                    if (dev == null) continue;
+                    string? addr = null;
+                    try { addr = dev.Address; } catch { }
+                    if (!string.IsNullOrWhiteSpace(addr) &&
+                        string.Equals(addr, targetAddr, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ConnectToDevice(dev, resetReconnectCounter: false);
+                    }
+                }
+            }
+
+            // 2. Sprawdź urządzenia sparowane w systemowym menu Bluetooth Androida (BondedDevices)
+            var bonded = _adapter.BondedDevices;
+            if (bonded != null)
+            {
+                foreach (var dev in bonded)
+                {
+                    if (dev == null) continue;
+                    string? addr = null;
+                    try { addr = dev.Address; } catch { }
+                    if (!string.IsNullOrWhiteSpace(addr) &&
+                        string.Equals(addr, targetAddr, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ConnectToDevice(dev, resetReconnectCounter: false);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Izolacja SecurityException (brak BLUETOOTH_CONNECT) lub brak stosu BLE
+        }
+
+        return false;
+    }
 
     public void StartScan(int timeoutMs = DefaultScanTimeoutMs)
     {
@@ -200,10 +330,13 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public bool Initialize()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (string.IsNullOrWhiteSpace(TargetDeviceAddress)) return false;
+        return ConnectByAddressInternal(resetReconnectCounter: true);
+    }
 
-        StopScan();
-        StopWriterLoop();
+    private bool ConnectByAddressInternal(bool resetReconnectCounter)
+    {
+        if (_disposed) return false;
+        if (string.IsNullOrWhiteSpace(TargetDeviceAddress)) return false;
 
         try
         {
@@ -213,14 +346,46 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             var device = _adapter.GetRemoteDevice(TargetDeviceAddress.Trim().ToUpperInvariant());
             if (device == null) return false;
 
+            return ConnectToDevice(device, resetReconnectCounter);
+        }
+        catch
+        {
+            // Nieprawidłowy adres MAC lub brak uprawnień BLUETOOTH_CONNECT
+            return false;
+        }
+    }
+
+    private bool ConnectToDevice(BluetoothDevice device, bool resetReconnectCounter)
+    {
+        if (_disposed) return false;
+
+        _manualShutdown = false;
+        if (resetReconnectCounter)
+            ResetAutoReconnect();
+        else
+            CancelAutoReconnect();
+
+        StopScan();
+        StopWriterLoop();
+
+        try
+        {
             BluetoothGatt? gatt;
             lock (_gattLock)
             {
                 try { _gatt?.Close(); } catch { }
                 _isWriting = false;
+                _isConnecting = true;
+                Volatile.Write(ref _connectStartTicks, Stopwatch.GetTimestamp());
+                _pendingEmergencyZero = false;
+                ClearTxState();
                 _gattCallback = new BleGattCallback(this);
                 _gatt = device.ConnectGatt(_context, autoConnect: false, _gattCallback, BluetoothTransports.Le);
                 gatt = _gatt;
+                if (gatt == null)
+                {
+                    _isConnecting = false;
+                }
             }
 
             if (gatt != null)
@@ -233,27 +398,111 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
         }
         catch
         {
-            // Nieprawidłowy adres MAC lub brak uprawnień BLUETOOTH_CONNECT
+            _isConnecting = false;
             return false;
         }
     }
 
+    private bool IsConnectAttemptActive()
+    {
+        if (!_isConnecting) return false;
+        long started = Volatile.Read(ref _connectStartTicks);
+        if (started == 0) return false;
+        double elapsedMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+        if (elapsedMs >= ConnectAttemptStaleMs)
+        {
+            _isConnecting = false;
+            return false;
+        }
+        return true;
+    }
+
+    private void CancelAutoReconnect()
+    {
+        lock (_reconnectLock)
+        {
+            try { _reconnectCts?.Cancel(); } catch { }
+            try { _reconnectCts?.Dispose(); } catch { }
+            _reconnectCts = null;
+        }
+    }
+
+    private void ResetAutoReconnect()
+    {
+        lock (_reconnectLock)
+        {
+            _reconnectAttempt = 0;
+            try { _reconnectCts?.Cancel(); } catch { }
+            try { _reconnectCts?.Dispose(); } catch { }
+            _reconnectCts = null;
+        }
+    }
+
+    private void ScheduleAutoReconnect()
+    {
+        if (_manualShutdown || _disposed || IsConnected || string.IsNullOrWhiteSpace(TargetDeviceAddress))
+            return;
+
+        int delayMs;
+        CancellationToken ct;
+        lock (_reconnectLock)
+        {
+            if (_manualShutdown || _disposed || IsConnected || _reconnectAttempt >= ReconnectBackoffMs.Length)
+                return;
+
+            delayMs = ReconnectBackoffMs[_reconnectAttempt++];
+            try { _reconnectCts?.Cancel(); } catch { }
+            try { _reconnectCts?.Dispose(); } catch { }
+            _reconnectCts = new CancellationTokenSource();
+            ct = _reconnectCts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _manualShutdown || _disposed || IsConnected)
+                    return;
+
+                if (!TryConnectFromSystemBluetooth())
+                {
+                    bool started = ConnectByAddressInternal(resetReconnectCounter: false);
+                    if (!started && !ct.IsCancellationRequested && !_manualShutdown && !_disposed && !IsConnected)
+                    {
+                        ScheduleAutoReconnect();
+                    }
+                }
+            }
+            catch (global::System.OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        }, ct);
+    }
+
     public void Shutdown()
     {
+        _manualShutdown = true;
+        ResetAutoReconnect();
         StopScan();
         StopWriterLoop();
 
         lock (_gattLock)
         {
             IsConnected = false;
+            _isConnecting = false;
             _isWriting = false;
+            _pendingEmergencyZero = false;
             _batteryNotifyEnabled = false;
             HasBatteryReading = false;
             BatteryLevelPct = 0;
             _txCharacteristic = null;
             _batteryCharacteristic = null;
             _latch.Reset();
-            while (_writeQueue.TryDequeue(out _)) { }
+            ClearTxState();
             try
             {
                 _gatt?.Disconnect();
@@ -263,6 +512,22 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             _gatt = null;
         }
         ConnectionStateChanged?.Invoke(false);
+    }
+
+    private void ClearTxState()
+    {
+        lock (_txLock)
+        {
+            Array.Clear(_pendingPacketBuffer);
+            Array.Clear(_lastSentPacketBuffer);
+            _hasPendingPacket = false;
+            _pendingPacketIsZero = false;
+            _pendingZeroFrame = false;
+            _hasActiveLastSentMotors = false;
+            _pendingZeroAfterHold = false;
+            _lastSendTicks = 0;
+            _vibroBurstStartTicks = 0;
+        }
     }
 
     public void SubmitFrame(ReadOnlySpan<float> actuatorGains, EmsFrameParameters? ems = null)
@@ -289,20 +554,89 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
         }
     }
 
+    /// <summary>
+    /// Natychmiastowe awaryjne wyzerowanie wszystkich silników z ominięciem ERM hold
+    /// oraz asynchronicznym retry (do 3 prób co 20 ms) na wypadek Androidowego <c>mDeviceBusy</c>.
+    /// </summary>
     public void EmergencyStop()
     {
         _latch.Reset();
-        while (_writeQueue.TryDequeue(out _)) { }
+        ClearTxState();
+        _pendingEmergencyZero = true;
 
-        var zeroPackets = _encoder.EncodeZeroFrame();
+        bool sentImmediately = false;
         lock (_gattLock)
         {
-            if (_gatt == null || _txCharacteristic == null) return;
-            foreach (var pkt in zeroPackets)
+            if (_gatt == null || _txCharacteristic == null)
             {
-                WriteGattPacketImmediate(_gatt, _txCharacteristic, pkt);
+                _pendingEmergencyZero = false;
+                return;
+            }
+
+            if (!_isWriting)
+            {
+                _isWriting = true;
+                long nowTicks = Stopwatch.GetTimestamp();
+                _lastWriteStartTicks = nowTicks;
+                sentImmediately = WriteGattPacketImmediate(_gatt, _txCharacteristic, _zeroPacketBuffer);
+                if (sentImmediately)
+                {
+                    _pendingEmergencyZero = false;
+                    lock (_txLock) { _lastSendTicks = nowTicks; }
+                }
+                else
+                {
+                    _isWriting = false;
+                }
             }
         }
+
+        if (sentImmediately)
+            return;
+
+        SignalWriter();
+
+        // Android 12–14 odrzuca równoczesny zapis GATT (mDeviceBusy) — ponawiamy max 3× co 20 ms.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (int attempt = 0; attempt < EmergencyMaxRetries; attempt++)
+                {
+                    if (!_pendingEmergencyZero || _manualShutdown)
+                        return;
+
+                    await Task.Delay(EmergencyRetryDelayMs).ConfigureAwait(false);
+                    if (!_pendingEmergencyZero || _manualShutdown)
+                        return;
+
+                    lock (_gattLock)
+                    {
+                        if (!_pendingEmergencyZero || _manualShutdown || _gatt == null || _txCharacteristic == null)
+                        {
+                            if (_gatt == null || _txCharacteristic == null)
+                                _pendingEmergencyZero = false;
+                            return;
+                        }
+
+                        long nowTicks = Stopwatch.GetTimestamp();
+                        if (WriteGattPacketImmediate(_gatt, _txCharacteristic, _zeroPacketBuffer))
+                        {
+                            _isWriting = true;
+                            _lastWriteStartTicks = nowTicks;
+                            _pendingEmergencyZero = false;
+                            ClearTxState();
+                            lock (_txLock) { _lastSendTicks = nowTicks; }
+                            return;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Kill-switch nie może rzucić nieobsłużonego wyjątku
+            }
+        });
     }
 
     private void StartWriterLoop()
@@ -324,23 +658,6 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                             long nowTicks = Stopwatch.GetTimestamp();
                             bool readyToTx = IsConnected && _txCharacteristic != null;
 
-                            if (readyToTx &&
-                                _latch.TryConsumeReadyFrame(nowTicks, _writerGainsScratch, out _, out bool isAllZero))
-                            {
-                                if (_writeQueue.Count > 6)
-                                {
-                                    while (_writeQueue.TryDequeue(out _)) { }
-                                }
-
-                                var packets = isAllZero
-                                    ? _encoder.EncodeZeroFrame()
-                                    : _encoder.EncodeFrame(_writerGainsScratch);
-                                foreach (var p in packets)
-                                {
-                                    _writeQueue.Enqueue(p);
-                                }
-                            }
-
                             double writeElapsedMs = _isWriting && _lastWriteStartTicks != 0
                                 ? (nowTicks - _lastWriteStartTicks) * 1000.0 / Stopwatch.Frequency
                                 : 0.0;
@@ -350,21 +667,211 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                                 writeElapsedMs = 0.0;
                             }
 
-                            if (!_isWriting && _writeQueue.TryDequeue(out var pkt))
+                            // 1. Najwyższy priorytet: oczekujący EmergencyStop (omija ERM hold i latch)
+                            if (readyToTx && _pendingEmergencyZero && !_isWriting)
                             {
+                                bool sentEmergency = false;
                                 lock (_gattLock)
                                 {
                                     if (_gatt != null && _txCharacteristic != null && IsConnected)
                                     {
                                         _isWriting = true;
-                                        _lastWriteStartTicks = Stopwatch.GetTimestamp();
-                                        if (!WriteGattPacketImmediate(_gatt, _txCharacteristic, pkt))
+                                        long sentAt = Stopwatch.GetTimestamp();
+                                        _lastWriteStartTicks = sentAt;
+                                        sentEmergency = WriteGattPacketImmediate(_gatt, _txCharacteristic, _zeroPacketBuffer);
+                                        if (sentEmergency)
+                                        {
+                                            _pendingEmergencyZero = false;
+                                            ClearTxState();
+                                            lock (_txLock) { _lastSendTicks = sentAt; }
+                                        }
+                                        else
+                                        {
                                             _isWriting = false;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        _pendingEmergencyZero = false;
                                     }
                                 }
+
+                                if (sentEmergency)
+                                    continue;
+
+                                await Task.Delay(10, ct).ConfigureAwait(false);
                                 continue;
                             }
 
+                            // 2. Pobranie ramki Peak-Hold (~12 ms) i bezalokacyjne kodowanie do slotu latest-frame
+                            if (readyToTx && !_pendingEmergencyZero &&
+                                _latch.TryConsumeReadyFrame(nowTicks, _writerGainsScratch, out _, out bool latchAllZero))
+                            {
+                                byte intensityPct = IntensityPct;
+                                float gamma = VibroGamma;
+
+                                lock (_txLock)
+                                {
+                                    if (latchAllZero || intensityPct == 0)
+                                    {
+                                        HandleIncomingZeroFrameLocked(nowTicks);
+                                    }
+                                    else
+                                    {
+                                        int len = _encoder.EncodeFrameTo(_writerGainsScratch, _txSendBuffer, intensityPct, gamma);
+                                        if (IsAllZero(_txSendBuffer.AsSpan(0, len)))
+                                        {
+                                            HandleIncomingZeroFrameLocked(nowTicks);
+                                        }
+                                        else
+                                        {
+                                            Buffer.BlockCopy(_txSendBuffer, 0, _pendingPacketBuffer, 0, len);
+                                            _hasPendingPacket = true;
+                                            _pendingPacketIsZero = false;
+                                            _pendingZeroFrame = false;
+                                            _pendingZeroAfterHold = false;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. Obsługa ERM hold (75 ms) oraz keepalive (800 ms, wyłącznie przy aktywnych silnikach)
+                            double remainingErmHoldMs = 0.0;
+                            double nextKeepaliveRemMs = double.PositiveInfinity;
+                            bool hasQueuedPacket = false;
+
+                            if (readyToTx)
+                            {
+                                lock (_txLock)
+                                {
+                                    if (_pendingZeroAfterHold && _hasActiveLastSentMotors &&
+                                        !(_hasPendingPacket && !_pendingPacketIsZero))
+                                    {
+                                        double burstElapsedMs = _vibroBurstStartTicks == 0
+                                            ? BhapticsBlePacketEncoder.MinErmHoldMs
+                                            : (nowTicks - _vibroBurstStartTicks) * 1000.0 / Stopwatch.Frequency;
+                                        if (burstElapsedMs >= BhapticsBlePacketEncoder.MinErmHoldMs)
+                                        {
+                                            _encoder.EncodeZeroFrameTo(_pendingPacketBuffer);
+                                            _hasPendingPacket = true;
+                                            _pendingPacketIsZero = true;
+                                            _pendingZeroFrame = true;
+                                            _pendingZeroAfterHold = false;
+                                        }
+                                        else
+                                        {
+                                            remainingErmHoldMs = BhapticsBlePacketEncoder.MinErmHoldMs - burstElapsedMs;
+                                        }
+                                    }
+
+                                    if (_hasActiveLastSentMotors &&
+                                        !_hasPendingPacket &&
+                                        !_pendingZeroFrame &&
+                                        !_pendingZeroAfterHold)
+                                    {
+                                        double sinceSendMs = _lastSendTicks == 0
+                                            ? BleWriterSchedule.DefaultBhapticsKeepaliveIntervalMs
+                                            : (nowTicks - _lastSendTicks) * 1000.0 / Stopwatch.Frequency;
+                                        nextKeepaliveRemMs = BleWriterSchedule.DefaultBhapticsKeepaliveIntervalMs - sinceSendMs;
+
+                                        if (!_isWriting && nextKeepaliveRemMs <= 0.0)
+                                        {
+                                            Buffer.BlockCopy(_lastSentPacketBuffer, 0, _pendingPacketBuffer, 0, _pendingPacketBuffer.Length);
+                                            _hasPendingPacket = true;
+                                            _pendingPacketIsZero = false;
+                                            nextKeepaliveRemMs = BleWriterSchedule.DefaultBhapticsKeepaliveIntervalMs;
+                                        }
+                                    }
+
+                                    hasQueuedPacket = _hasPendingPacket || _pendingZeroFrame || _pendingEmergencyZero;
+                                }
+                            }
+
+                            // 4. Wysyłka najnowszego pakietu (pojedynczy slot latest-frame, zero alokacji)
+                            if (readyToTx && !_isWriting && hasQueuedPacket)
+                            {
+                                bool haveFrame = false;
+                                bool sendIsZero = false;
+                                lock (_txLock)
+                                {
+                                    if (_hasPendingPacket || _pendingZeroFrame)
+                                    {
+                                        sendIsZero = _pendingPacketIsZero || (!_hasPendingPacket && _pendingZeroFrame);
+                                        if (sendIsZero)
+                                        {
+                                            Array.Clear(_txSendBuffer);
+                                            _pendingZeroFrame = false;
+                                        }
+                                        else
+                                        {
+                                            Buffer.BlockCopy(_pendingPacketBuffer, 0, _txSendBuffer, 0, _txSendBuffer.Length);
+                                        }
+                                        _hasPendingPacket = false;
+                                        _pendingPacketIsZero = false;
+                                        haveFrame = true;
+                                    }
+                                }
+
+                                if (haveFrame)
+                                {
+                                    bool writeStarted = false;
+                                    bool stillConnected = false;
+                                    lock (_gattLock)
+                                    {
+                                        if (_gatt != null && _txCharacteristic != null && IsConnected)
+                                        {
+                                            stillConnected = true;
+                                            _isWriting = true;
+                                            long sentAt = Stopwatch.GetTimestamp();
+                                            _lastWriteStartTicks = sentAt;
+                                            writeStarted = WriteGattPacketImmediate(_gatt, _txCharacteristic, _txSendBuffer);
+                                            if (writeStarted)
+                                            {
+                                                lock (_txLock)
+                                                {
+                                                    _lastSendTicks = sentAt;
+                                                    if (sendIsZero)
+                                                    {
+                                                        Array.Clear(_lastSentPacketBuffer);
+                                                        _hasActiveLastSentMotors = false;
+                                                        _vibroBurstStartTicks = 0;
+                                                    }
+                                                    else
+                                                    {
+                                                        Buffer.BlockCopy(_txSendBuffer, 0, _lastSentPacketBuffer, 0, _txSendBuffer.Length);
+                                                        if (!_hasActiveLastSentMotors || _vibroBurstStartTicks == 0)
+                                                            _vibroBurstStartTicks = sentAt;
+                                                        _hasActiveLastSentMotors = true;
+                                                    }
+                                                }
+                                            }
+                                            else
+                                            {
+                                                _isWriting = false;
+                                            }
+                                        }
+                                    }
+
+                                    if (writeStarted)
+                                        continue;
+
+                                    if (stillConnected)
+                                    {
+                                        if (sendIsZero)
+                                        {
+                                            lock (_txLock)
+                                            {
+                                                if (!_hasPendingPacket)
+                                                    _pendingZeroFrame = true;
+                                            }
+                                        }
+                                        await Task.Delay(10, ct).ConfigureAwait(false);
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            // 5. Odczyt baterii (CCCD Notify fallback co 60 s lub polling co 15 s)
                             double batteryPollIntervalMs = _batteryNotifyEnabled
                                 ? BatteryPollNotifyFallbackIntervalMs
                                 : BatteryPollFallbackIntervalMs;
@@ -397,15 +904,23 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                                 }
                             }
 
+                            bool anyPending;
+                            lock (_txLock)
+                            {
+                                anyPending = _hasPendingPacket || _pendingZeroFrame || _pendingEmergencyZero;
+                            }
+
                             int latchWaitMs = readyToTx ? _latch.GetRemainingWaitMs(nowTicks) : Timeout.Infinite;
                             int waitMs = BleWriterSchedule.ComputeBhapticsWaitMs(
                                 isConnected: readyToTx,
                                 isWriting: _isWriting,
                                 writeElapsedMs: writeElapsedMs,
-                                hasQueuedPacket: !_writeQueue.IsEmpty,
+                                hasQueuedPacket: anyPending,
                                 latchRemainingWaitMs: latchWaitMs,
                                 hasBatteryCharacteristic: hasBattChar,
-                                nextBatteryPollRemainingMs: nextBatteryPollRemMs);
+                                nextBatteryPollRemainingMs: nextBatteryPollRemMs,
+                                remainingErmHoldMs: remainingErmHoldMs,
+                                nextKeepaliveRemainingMs: nextKeepaliveRemMs);
 
                             if (waitMs == 0)
                             {
@@ -430,6 +945,44 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                 }
             }, ct);
         }
+    }
+
+    private void HandleIncomingZeroFrameLocked(long nowTicks)
+    {
+        // Jeśli mamy jeszcze niewysłany, niezerowy impuls w slocie, pozwól mu się uruchomić i wyzeruj po ERM hold.
+        if (_hasPendingPacket && !_pendingPacketIsZero)
+        {
+            _pendingZeroAfterHold = true;
+            return;
+        }
+
+        if (_hasActiveLastSentMotors)
+        {
+            double burstElapsedMs = _vibroBurstStartTicks == 0
+                ? BhapticsBlePacketEncoder.MinErmHoldMs
+                : (nowTicks - _vibroBurstStartTicks) * 1000.0 / Stopwatch.Frequency;
+            if (burstElapsedMs < BhapticsBlePacketEncoder.MinErmHoldMs)
+            {
+                _pendingZeroAfterHold = true;
+                return;
+            }
+
+            _encoder.EncodeZeroFrameTo(_pendingPacketBuffer);
+            _hasPendingPacket = true;
+            _pendingPacketIsZero = true;
+            _pendingZeroFrame = true;
+            _pendingZeroAfterHold = false;
+        }
+    }
+
+    private static bool IsAllZero(ReadOnlySpan<byte> data)
+    {
+        for (int i = 0; i < data.Length; i++)
+        {
+            if (data[i] != 0)
+                return false;
+        }
+        return true;
     }
 
     private void StopWriterLoop()
@@ -525,6 +1078,7 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                 else if (newState == ProfileState.Disconnected)
                 {
                     bool wasActive = false;
+                    bool shouldReconnect = false;
                     lock (owner._gattLock)
                     {
                         try { gatt.Close(); } catch { }
@@ -532,21 +1086,28 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                         {
                             owner._gatt = null;
                             owner.IsConnected = false;
+                            owner._isConnecting = false;
                             owner._isWriting = false;
+                            owner._pendingEmergencyZero = false;
                             owner._batteryNotifyEnabled = false;
                             owner.HasBatteryReading = false;
                             owner.BatteryLevelPct = 0;
                             owner._txCharacteristic = null;
                             owner._batteryCharacteristic = null;
                             owner._latch.Reset();
-                            while (owner._writeQueue.TryDequeue(out _)) { }
+                            owner.ClearTxState();
                             wasActive = true;
+                            shouldReconnect = !owner._manualShutdown && !owner._disposed;
                         }
                     }
 
                     if (wasActive)
                     {
                         owner.ConnectionStateChanged?.Invoke(false);
+                        if (shouldReconnect)
+                        {
+                            owner.ScheduleAutoReconnect();
+                        }
                     }
                 }
             }
@@ -582,7 +1143,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                     owner._batteryCharacteristic = battChar;
                     owner._batteryNotifyEnabled = false;
                     owner._lastBatteryPollTicks = 0;
+                    owner._isConnecting = false;
                     owner.IsConnected = true;
+                    owner.ResetAutoReconnect();
                     owner.ConnectionStateChanged?.Invoke(true);
 
                     bool gattOpInFlight = false;

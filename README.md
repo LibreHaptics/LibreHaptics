@@ -1,6 +1,6 @@
 # LibreHaptics Player Lite
 
-> **Beta Release (`v0.5.0`)** — Functional pre-1.0 release for Meta Quest (Horizon OS / Android 10–14 ARM64). Expect iterative fixes and polish before `v1.0.0`.
+> **Beta Release (`v0.5.1`)** — Functional pre-1.0 release for Meta Quest (Horizon OS / Android 10–14 ARM64). Expect iterative fixes and polish before `v1.0.0`.
 
 Open-source, hardware-agnostic haptic runtime and mod/profile manager for **Meta Quest Standalone VR**, powered by the **Loom.Lite** DSP engine, unified 64-byte ABI (`LH_EventPacket`), and `.lhfx` / `.lhfxpack` effect bundles.
 
@@ -11,7 +11,7 @@ Open-source, hardware-agnostic haptic runtime and mod/profile manager for **Meta
 ## Supported Hardware
 
 - **TrueGear Vest (BLE Native)** — 40 torso ERM motors + Left/Right Arm EMS bands with live battery telemetry.
-- **bHaptics TactSuit X40 / X16 & Tactosy Arms L/R (BLE Native)** — 4-bit nibble GATT protocol with battery telemetry.
+- **bHaptics TactSuit X40 / X16 (Air) & Tactosy Arms L/R (BLE Native)** — zero-allocation 4-bit nibble GATT protocol (`~83 Hz` latest-frame TX, `X40`/`X16` auto-detection & UI selector, live per-device intensity sliders, `75 ms` ERM spin-up hold, `800 ms` active keepalive, `EmergencyStop` retry, backoff auto-reconnect, and battery telemetry; `Tactal` 6-motor head topology supported in HAL).
 - **Future hardware** — architecture is hardware-agnostic (OWO Skin Wi-Fi UDP bridge is implemented in HAL and awaits real-device verification before being enabled in the UI).
 
 ## Key Features
@@ -28,7 +28,7 @@ Open-source, hardware-agnostic haptic runtime and mod/profile manager for **Meta
 2. Verify the checksum against the accompanying `.sha256` file (optional).
 3. Install on Meta Quest via SideQuest or ADB:
    ```bash
-   adb install -r LibreHapticsPlayerLite-0.5.0-arm64.apk
+   adb install -r LibreHapticsPlayerLite-0.5.1-arm64.apk
    ```
 4. Launch **LibreHaptics Player Lite** from *Unknown Sources* on Quest and grant Bluetooth / Notification permissions when prompted.
 
@@ -72,7 +72,7 @@ src/
 ├── LibreHaptics.Ingress.Lite/         # Local UDP/WebSocket ingress servers
 └── LibreHaptics.Player.Quest/         # Avalonia 2D UI + :loom_service ForegroundService + SAF/APK installer
 tests/
-└── LibreHaptics.Player.Tests/         # xUnit test suite (119 tests)
+└── LibreHaptics.Player.Tests/         # xUnit test suite (136 tests)
 docs/
 └── MOD_MANIFEST_SPEC.md               # Schema v3 mod manifest specification
 ```

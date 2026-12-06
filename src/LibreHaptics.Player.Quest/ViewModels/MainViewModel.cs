@@ -49,7 +49,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _packetHistoryFilePath = "/sdcard/Android/data/org.librehaptics.player.quest/files/packet_history.jsonl";
     [ObservableProperty] private byte[] _liveVestLevels = new byte[42];
     [ObservableProperty] private string _activeVestChannelsText = "ACTIVE: 0/40";
-    [ObservableProperty] private string _appVersionText = "v0.5.0";
+    [ObservableProperty] private string _appVersionText = "v0.5.1";
 
     // --- Overlays ---
     [ObservableProperty] private bool _isSettingsOpen;
@@ -295,8 +295,8 @@ public sealed partial class MainViewModel : ObservableObject
     private DeviceModuleViewModel CreateModuleViewModel(DeviceModuleKind kind) => kind switch
     {
         DeviceModuleKind.TrueGearBle => new TrueGearDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload, SaveTrueGearIntensityLive),
-        DeviceModuleKind.BhapticsBle => new BhapticsDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload),
-        DeviceModuleKind.BhapticsTactosyBle => new BhapticsTactosyDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload),
+        DeviceModuleKind.BhapticsBle => new BhapticsDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload, SaveBhapticsIntensityLive),
+        DeviceModuleKind.BhapticsTactosyBle => new BhapticsTactosyDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload, SaveBhapticsIntensityLive),
         DeviceModuleKind.OwoUdp => new OwoDeviceViewModel(RemoveDeviceModule, SaveConfigAndReload),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
@@ -750,6 +750,25 @@ public sealed partial class MainViewModel : ObservableObject
         }
         PlayerConfigStore.Save(activity, cfg);
         activity.SendCommandToService(LoomIpcContract.ActionUpdateTrueGearIntensity);
+    }
+
+    private void SaveBhapticsIntensityLive()
+    {
+        if (_isLoadingConfig) return;
+        var activity = MainActivity.CurrentInstance;
+        if (activity == null) return;
+
+        var cfg = PlayerConfigStore.Load(activity);
+        foreach (var bh in InstalledDevices.OfType<BhapticsDeviceViewModel>())
+        {
+            cfg.BhapticsVestIntensityPct = (byte)Math.Clamp((int)Math.Round(bh.VestIntensityPct), 0, 100);
+        }
+        foreach (var tac in InstalledDevices.OfType<BhapticsTactosyDeviceViewModel>())
+        {
+            cfg.BhapticsTactosyIntensityPct = (byte)Math.Clamp((int)Math.Round(tac.ArmsIntensityPct), 0, 100);
+        }
+        PlayerConfigStore.Save(activity, cfg);
+        activity.SendCommandToService(LoomIpcContract.ActionUpdateBhapticsIntensity);
     }
 
     [RelayCommand]

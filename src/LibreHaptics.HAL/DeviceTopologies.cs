@@ -231,4 +231,25 @@ public static class DeviceTopologies
             new ActuatorDefinition(2, deviceId, $"{prefix}_Lower", new Vector3(x, 0.25f, 0.25f), zone, isFront: true, isEms: false)
         ];
     }
+
+    /// <summary>
+    /// Topologia maski twarzowej bHaptics Tactal (6 silników wibracyjnych ERM w łuku na czole).
+    /// </summary>
+    public static IReadOnlyList<ActuatorDefinition> CreateBhapticsTactal()
+    {
+        ReadOnlySpan<float> xCols = [-0.60f, -0.36f, -0.12f, 0.12f, 0.36f, 0.60f];
+        var list = new List<ActuatorDefinition>(6);
+        for (int i = 0; i < xCols.Length; i++)
+        {
+            list.Add(new ActuatorDefinition(
+                i,
+                "bhaptics_tactal",
+                $"Tactal_{i}",
+                new Vector3(xCols[i], 1.35f, 1.0f),
+                LH_ZoneHint.Head,
+                isFront: true,
+                isEms: false));
+        }
+        return list;
+    }
 }

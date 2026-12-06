@@ -17,10 +17,12 @@ public sealed class PlayerConfig
     public bool BhapticsBleEnabled { get; set; } = false;
     public string BhapticsBleAddress { get; set; } = string.Empty;
     public BhapticsDeviceModel BhapticsModel { get; set; } = BhapticsDeviceModel.TactSuitX40;
+    public byte BhapticsVestIntensityPct { get; set; } = 65;
 
     public bool BhapticsTactosyEnabled { get; set; } = false;
     public string BhapticsTactosyLeftAddress { get; set; } = string.Empty;
     public string BhapticsTactosyRightAddress { get; set; } = string.Empty;
+    public byte BhapticsTactosyIntensityPct { get; set; } = 65;
 
     public int DspNormalFrequencyHz { get; set; } = 250;
     public int DspCombatFrequencyHz { get; set; } = 500;

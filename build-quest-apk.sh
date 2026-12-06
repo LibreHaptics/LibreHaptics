@@ -30,6 +30,12 @@ if [[ -d "$JAVA_SDK_DIR" ]]; then
   EXTRA_ARGS+=(-p:JavaSdkDirectory="$JAVA_SDK_DIR")
 fi
 
+# Usuń poprzedni *-Signed.apk przy podpisywaniu kluczem Release, aby MSBuild nie pominął kroku _Sign (cache inkrementalny)
+if [[ -n "${LH_KEYSTORE_PATH:-}" ]]; then
+  rm -f "$SCRIPT_DIR/src/LibreHaptics.Player.Quest/bin/$CONFIGURATION/net8.0-android/"*-Signed.apk \
+        "$SCRIPT_DIR/src/LibreHaptics.Player.Quest/bin/$CONFIGURATION/net8.0-android/android-arm64/"*-Signed.apk
+fi
+
 dotnet build "$PROJECT_PATH" "${EXTRA_ARGS[@]}"
 
 APK_DIR="$SCRIPT_DIR/src/LibreHaptics.Player.Quest/bin/$CONFIGURATION/net8.0-android"

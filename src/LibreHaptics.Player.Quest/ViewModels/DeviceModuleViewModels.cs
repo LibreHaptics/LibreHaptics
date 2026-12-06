@@ -212,9 +212,28 @@ public sealed partial class TrueGearDeviceViewModel : DeviceModuleViewModel
     }
 }
 
+public sealed record BhapticsModelOption(BhapticsDeviceModel Model, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed partial class BhapticsDeviceViewModel : DeviceModuleViewModel
 {
+    private readonly Action _requestIntensitySave;
+    private readonly object _debounceLock = new();
+    private CancellationTokenSource? _intensityDebounceCts;
+    private bool _suppressAutoSave;
+    private BhapticsDeviceModel? _lastServiceModel;
+
+    public IReadOnlyList<BhapticsModelOption> AvailableModels { get; } =
+    [
+        new(BhapticsDeviceModel.TactSuitX40, "X40 (40 motors)"),
+        new(BhapticsDeviceModel.TactSuitX16, "X16 / Air (16 motors)")
+    ];
+
     [ObservableProperty] private DiscoveredBleDevice? _selectedDevice;
+    [ObservableProperty] private BhapticsModelOption _selectedModel;
+    [ObservableProperty] private double _vestIntensityPct = 65;
     [ObservableProperty] private bool _isScanning;
 
     public string ScanButtonText => IsScanning ? "SCANNING..." : "SCAN BLE";
@@ -227,18 +246,73 @@ public sealed partial class BhapticsDeviceViewModel : DeviceModuleViewModel
 
     partial void OnIsScanningChanged(bool value) => OnPropertyChanged(nameof(ScanButtonText));
 
-    public BhapticsDeviceViewModel(Action<DeviceModuleViewModel> requestRemove, Action requestConfigSave)
+    partial void OnVestIntensityPctChanged(double value)
+    {
+        if (!_suppressAutoSave) ScheduleDebouncedIntensitySave();
+    }
+
+    partial void OnSelectedModelChanged(BhapticsModelOption value)
+    {
+        if (!_suppressAutoSave && value != null) RequestConfigSave();
+    }
+
+    public BhapticsDeviceViewModel(
+        Action<DeviceModuleViewModel> requestRemove,
+        Action requestConfigSave,
+        Action? requestIntensitySave = null)
         : base(requestRemove, requestConfigSave)
     {
+        _requestIntensitySave = requestIntensitySave ?? requestConfigSave;
+        _selectedModel = AvailableModels[0];
+        _lastServiceModel = _selectedModel.Model;
+    }
+
+    private void ScheduleDebouncedIntensitySave()
+    {
+        CancellationToken token;
+        lock (_debounceLock)
+        {
+            _intensityDebounceCts?.Cancel();
+            _intensityDebounceCts?.Dispose();
+            _intensityDebounceCts = new CancellationTokenSource();
+            token = _intensityDebounceCts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(180, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(_requestIntensitySave);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
     }
 
     public override void LoadFromConfig(PlayerConfig cfg)
     {
+        _suppressAutoSave = true;
+        try
+        {
+            VestIntensityPct = cfg.BhapticsVestIntensityPct;
+            var match = AvailableModels.FirstOrDefault(m => m.Model == cfg.BhapticsModel) ?? AvailableModels[0];
+            SelectedModel = match;
+            _lastServiceModel = match.Model;
+        }
+        finally
+        {
+            _suppressAutoSave = false;
+        }
     }
 
     public override void WriteToConfig(PlayerConfig cfg)
     {
         cfg.BhapticsBleEnabled = true;
+        cfg.BhapticsModel = SelectedModel?.Model ?? BhapticsDeviceModel.TactSuitX40;
+        cfg.BhapticsVestIntensityPct = (byte)Math.Clamp((int)Math.Round(VestIntensityPct), 0, 100);
     }
 
     public override void ApplyServiceStatus(LoomServiceStatusDto dto)
@@ -248,6 +322,19 @@ public sealed partial class BhapticsDeviceViewModel : DeviceModuleViewModel
         BatteryText = dto.BleConnected
             ? (dto.BleHasBattery ? $"Battery: {dto.BleBatteryPct}%" : "Battery: ...")
             : "Battery: --";
+
+        if (dto.BhapticsModel is BhapticsDeviceModel.TactSuitX40 or BhapticsDeviceModel.TactSuitX16 &&
+            _lastServiceModel != dto.BhapticsModel)
+        {
+            _lastServiceModel = dto.BhapticsModel;
+            var match = AvailableModels.FirstOrDefault(m => m.Model == dto.BhapticsModel);
+            if (match != null && SelectedModel?.Model != match.Model)
+            {
+                _suppressAutoSave = true;
+                try { SelectedModel = match; }
+                finally { _suppressAutoSave = false; }
+            }
+        }
 
         SelectedDevice = BleDeviceListSync.SyncAndPreserveSelection(
             DiscoveredDevices,
@@ -273,14 +360,21 @@ public sealed partial class BhapticsDeviceViewModel : DeviceModuleViewModel
     [RelayCommand]
     private void TestPulse()
     {
+        _requestIntensitySave();
         MainActivity.CurrentInstance?.SendCommandToService(LoomIpcContract.ActionTestPulse);
     }
 }
 
 public sealed partial class BhapticsTactosyDeviceViewModel : DeviceModuleViewModel
 {
+    private readonly Action _requestIntensitySave;
+    private readonly object _debounceLock = new();
+    private CancellationTokenSource? _intensityDebounceCts;
+    private bool _suppressAutoSave;
+
     [ObservableProperty] private DiscoveredBleDevice? _selectedDevice;
     [ObservableProperty] private string _armsStatusText = "L: --  ·  R: --";
+    [ObservableProperty] private double _armsIntensityPct = 65;
     [ObservableProperty] private bool _isScanning;
 
     public string ScanButtonText => IsScanning ? "SCANNING..." : "SCAN BLE";
@@ -293,18 +387,62 @@ public sealed partial class BhapticsTactosyDeviceViewModel : DeviceModuleViewMod
 
     partial void OnIsScanningChanged(bool value) => OnPropertyChanged(nameof(ScanButtonText));
 
-    public BhapticsTactosyDeviceViewModel(Action<DeviceModuleViewModel> requestRemove, Action requestConfigSave)
+    partial void OnArmsIntensityPctChanged(double value)
+    {
+        if (!_suppressAutoSave) ScheduleDebouncedIntensitySave();
+    }
+
+    public BhapticsTactosyDeviceViewModel(
+        Action<DeviceModuleViewModel> requestRemove,
+        Action requestConfigSave,
+        Action? requestIntensitySave = null)
         : base(requestRemove, requestConfigSave)
     {
+        _requestIntensitySave = requestIntensitySave ?? requestConfigSave;
+    }
+
+    private void ScheduleDebouncedIntensitySave()
+    {
+        CancellationToken token;
+        lock (_debounceLock)
+        {
+            _intensityDebounceCts?.Cancel();
+            _intensityDebounceCts?.Dispose();
+            _intensityDebounceCts = new CancellationTokenSource();
+            token = _intensityDebounceCts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(180, token).ConfigureAwait(false);
+                if (token.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(_requestIntensitySave);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
     }
 
     public override void LoadFromConfig(PlayerConfig cfg)
     {
+        _suppressAutoSave = true;
+        try
+        {
+            ArmsIntensityPct = cfg.BhapticsTactosyIntensityPct;
+        }
+        finally
+        {
+            _suppressAutoSave = false;
+        }
     }
 
     public override void WriteToConfig(PlayerConfig cfg)
     {
         cfg.BhapticsTactosyEnabled = true;
+        cfg.BhapticsTactosyIntensityPct = (byte)Math.Clamp((int)Math.Round(ArmsIntensityPct), 0, 100);
     }
 
     public override void ApplyServiceStatus(LoomServiceStatusDto dto)
@@ -366,6 +504,7 @@ public sealed partial class BhapticsTactosyDeviceViewModel : DeviceModuleViewMod
     [RelayCommand]
     private void TestArms()
     {
+        _requestIntensitySave();
         MainActivity.CurrentInstance?.SendCommandToService(LoomIpcContract.ActionTestTactosyArms);
     }
 }

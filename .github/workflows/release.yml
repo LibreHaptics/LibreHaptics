@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       tag:
-        description: "Optional explicit release tag (e.g. v0.5.0); defaults to v<ApplicationDisplayVersion>"
+        description: "Optional explicit release tag (e.g. v0.5.1); defaults to v<ApplicationDisplayVersion>"
         required: false
         default: ""
         type: string

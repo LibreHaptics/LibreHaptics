@@ -185,6 +185,191 @@ public sealed class IngressAndBridgeTests
         Assert.True(rightArm.LastFrame!.Gains.Max() < 0.01f, "Right Tactosy must stay silent on torso hit");
     }
 
+    [Theory]
+    [InlineData("TactSuit X40", BhapticsDeviceModel.TactSuitX40)]
+    [InlineData("bHaptics_x40_1A2B", BhapticsDeviceModel.TactSuitX40)]
+    [InlineData("TactSuit X16", BhapticsDeviceModel.TactSuitX16)]
+    [InlineData("TactSuit Air", BhapticsDeviceModel.TactSuitX16)]
+    [InlineData("TactSuitAir", BhapticsDeviceModel.TactSuitX16)]
+    [InlineData("bHaptics Air", BhapticsDeviceModel.TactSuitX16)]
+    [InlineData("Tactal_01", BhapticsDeviceModel.TactalHead)]
+    [InlineData("Tactosy_for_Arms", BhapticsDeviceModel.TactosyArm)]
+    [InlineData("TactSleeve L", BhapticsDeviceModel.TactosyArm)]
+    [InlineData("Gaming Chair", null)]
+    [InlineData("Unknown BLE Device", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void BhapticsBlePacketEncoder_DetectsModelFromDeviceName(string? name, BhapticsDeviceModel? expected)
+    {
+        Assert.Equal(expected, BhapticsBlePacketEncoder.DetectModelFromDeviceName(name));
+    }
+
+    [Fact]
+    public void BhapticsTactal_HasSixHeadActuators_AndEncodesThreeBytePacket()
+    {
+        var topo = DeviceTopologies.CreateBhapticsTactal();
+        Assert.Equal(6, topo.Count);
+        for (int i = 0; i < topo.Count; i++)
+        {
+            Assert.Equal(i, topo[i].Index);
+            Assert.Equal("bhaptics_tactal", topo[i].HardwareId);
+            Assert.Equal(LH_ZoneHint.Head, topo[i].Zone);
+            Assert.True(topo[i].IsFront);
+            Assert.False(topo[i].IsEms);
+            Assert.Equal(1.35f, topo[i].PositionTcs.Y, precision: 3);
+            Assert.Equal(1.0f, topo[i].PositionTcs.Z, precision: 3);
+            if (i > 0)
+                Assert.True(topo[i].PositionTcs.X > topo[i - 1].PositionTcs.X);
+        }
+
+        var enc = new BhapticsBlePacketEncoder(BhapticsDeviceModel.TactalHead);
+        Assert.Equal(6, enc.MotorCount);
+        Assert.Equal(3, enc.PacketByteLength);
+
+        var pkts = enc.EncodeFrame([1.0f, 0.5f, 0.0f, 1.0f, 0.75f, 0.25f]);
+        Assert.Single(pkts);
+        Assert.Equal(3, pkts[0].Length);
+        Assert.Equal(0xF8, pkts[0][0]);
+        Assert.Equal(0x0F, pkts[0][1]);
+        Assert.Equal(0xB4, pkts[0][2]);
+    }
+
+    [Fact]
+    public void BhapticsBlePacketEncoder_EncodeFrameTo_SupportsZeroAllocAndIntensityScaling()
+    {
+        Span<byte> buf = stackalloc byte[20];
+
+        var x40 = new BhapticsBlePacketEncoder(BhapticsDeviceModel.TactSuitX40);
+        float[] g40 = new float[40];
+        g40[0] = 1.0f;
+        g40[1] = 1.0f;
+        Assert.Equal(20, x40.EncodeFrameTo(g40, buf, intensityPct: 100, gamma: 1.0f));
+        Assert.Equal(0xFF, buf[0]);
+
+        Assert.Equal(20, x40.EncodeFrameTo(g40, buf, intensityPct: 65, gamma: 1.0f));
+        Assert.Equal(0xAA, buf[0]); // Round(0.65 * 15) = Round(9.75) = 10 (0xA)
+
+        Assert.Equal(20, x40.EncodeFrameTo(g40, buf, intensityPct: 50, gamma: 1.0f));
+        Assert.Equal(0x88, buf[0]); // Round(0.50 * 15) = 8 (0x8)
+
+        Assert.Equal(20, x40.EncodeFrameTo(g40, buf, intensityPct: 0, gamma: 1.0f));
+        Assert.Equal(0x00, buf[0]);
+
+        var x16 = new BhapticsBlePacketEncoder(BhapticsDeviceModel.TactSuitX16);
+        float[] g16 = new float[16];
+        g16[15] = 1.0f;
+        Assert.Equal(8, x16.EncodeFrameTo(g16, buf, intensityPct: 100, gamma: 1.0f));
+        Assert.Equal(0x0F, buf[7]);
+        Assert.Equal(8, x16.EncodeZeroFrameTo(buf));
+        Assert.Equal(0x00, buf[7]);
+
+        var tactal = new BhapticsBlePacketEncoder(BhapticsDeviceModel.TactalHead);
+        Assert.Equal(3, tactal.EncodeFrameTo([1.0f, 0f, 0f, 0f, 0f, 1.0f], buf));
+        Assert.Equal(0xF0, buf[0]);
+        Assert.Equal(0x0F, buf[2]);
+
+        var tactosy = new BhapticsBlePacketEncoder(BhapticsDeviceModel.TactosyArmRight);
+        Assert.Equal(2, tactosy.EncodeFrameTo([1.0f, 0.5f, 1.0f], buf));
+        Assert.Equal(0xF8, buf[0]);
+        Assert.Equal(0xF0, buf[1]);
+
+        Assert.Throws<ArgumentException>(() => x40.EncodeFrameTo(g40, new byte[19]));
+        Assert.Throws<ArgumentException>(() => x16.EncodeZeroFrameTo(new byte[7]));
+    }
+
+    [Fact]
+    public void BhapticsBlePacketEncoder_VibroGammaCurve_BoostsMidRangeAndPreservesBounds()
+    {
+        float gamma = BhapticsBlePacketEncoder.DefaultVibroGamma;
+        Assert.Equal(0.72f, gamma, precision: 3);
+
+        // Granice i wartości brzegowe
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(0.0f, 100, gamma));
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(-0.5f, 100, gamma));
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(float.NaN, 100, gamma));
+        Assert.Equal((byte)15, BhapticsBlePacketEncoder.QuantizeNibble0To15(1.0f, 100, gamma));
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(1.0f, 0, gamma));
+
+        // Cichy sygnał 0.03 (liniowo 0) musi dać >= 1 w trybie gamma przy intensityPct > 0
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(0.03f, 100, 1.0f));
+        Assert.True(BhapticsBlePacketEncoder.QuantizeNibble0To15(0.03f, 100, gamma) >= 1);
+        Assert.True(BhapticsBlePacketEncoder.QuantizeNibble0To15(0.03f, 65, gamma) >= 1);
+        Assert.True(BhapticsBlePacketEncoder.QuantizeNibble0To15(0.03f, 10, gamma) >= 1);
+        Assert.Equal((byte)0, BhapticsBlePacketEncoder.QuantizeNibble0To15(0.03f, 0, gamma));
+
+        // Podbicie środka zakresu względem liniowego 1.0
+        byte lin25 = BhapticsBlePacketEncoder.QuantizeNibble0To15(0.25f, 100, 1.0f);
+        byte gam25 = BhapticsBlePacketEncoder.QuantizeNibble0To15(0.25f, 100, gamma);
+        byte lin50 = BhapticsBlePacketEncoder.QuantizeNibble0To15(0.50f, 100, 1.0f);
+        byte gam50 = BhapticsBlePacketEncoder.QuantizeNibble0To15(0.50f, 100, gamma);
+        Assert.True(gam25 > lin25, $"Expected gamma 0.25 ({gam25}) > linear ({lin25})");
+        Assert.True(gam50 > lin50, $"Expected gamma 0.50 ({gam50}) > linear ({lin50})");
+    }
+
+    [Fact]
+    public void BleWriterSchedule_Bhaptics_RespectsErmHoldAndKeepalive_ZeroWakeupsInIdle()
+    {
+        // Pełny spoczynek (Idle bez baterii) -> Timeout.Infinite (0 wybudzeń CPU)
+        int idle = BleWriterSchedule.ComputeBhapticsWaitMs(
+            isConnected: true,
+            isWriting: false,
+            writeElapsedMs: 0,
+            hasQueuedPacket: false,
+            latchRemainingWaitMs: Timeout.Infinite,
+            hasBatteryCharacteristic: false,
+            nextBatteryPollRemainingMs: double.PositiveInfinity);
+        Assert.Equal(Timeout.Infinite, idle);
+
+        // Odroczone zero ERM hold (np. pozostało 42.3 ms) -> dokładne wybudzenie po 43 ms
+        int holdWait = BleWriterSchedule.ComputeBhapticsWaitMs(
+            isConnected: true,
+            isWriting: false,
+            writeElapsedMs: 0,
+            hasQueuedPacket: false,
+            latchRemainingWaitMs: Timeout.Infinite,
+            hasBatteryCharacteristic: true,
+            nextBatteryPollRemainingMs: 15_000,
+            remainingErmHoldMs: 42.3);
+        Assert.Equal(43, holdWait);
+
+        // Aktywny keepalive (np. pozostało 310.2 ms) -> wybudzenie po 311 ms
+        int keepaliveWait = BleWriterSchedule.ComputeBhapticsWaitMs(
+            isConnected: true,
+            isWriting: false,
+            writeElapsedMs: 0,
+            hasQueuedPacket: false,
+            latchRemainingWaitMs: Timeout.Infinite,
+            hasBatteryCharacteristic: true,
+            nextBatteryPollRemainingMs: 60_000,
+            nextKeepaliveRemainingMs: 310.2);
+        Assert.Equal(311, keepaliveWait);
+
+        // Gdy trwa zapis GATT (isWriting == true), przeterminowany keepalive nie może wywołać busy-spin (0 ms)
+        int writingWait = BleWriterSchedule.ComputeBhapticsWaitMs(
+            isConnected: true,
+            isWriting: true,
+            writeElapsedMs: 10,
+            hasQueuedPacket: false,
+            latchRemainingWaitMs: Timeout.Infinite,
+            hasBatteryCharacteristic: false,
+            nextBatteryPollRemainingMs: double.PositiveInfinity,
+            nextKeepaliveRemainingMs: 0.0);
+        Assert.Equal(70, writingWait);
+
+        // Rozłączone -> zawsze Timeout.Infinite
+        int disconnected = BleWriterSchedule.ComputeBhapticsWaitMs(
+            isConnected: false,
+            isWriting: false,
+            writeElapsedMs: 0,
+            hasQueuedPacket: true,
+            latchRemainingWaitMs: 5,
+            hasBatteryCharacteristic: true,
+            nextBatteryPollRemainingMs: 0,
+            remainingErmHoldMs: 10,
+            nextKeepaliveRemainingMs: 10);
+        Assert.Equal(Timeout.Infinite, disconnected);
+    }
+
     [Fact]
     public async Task VirtualBhapticsServer_SupportsLegacyPort14801_StopCommands_AndLiveActiveKeys()
     {

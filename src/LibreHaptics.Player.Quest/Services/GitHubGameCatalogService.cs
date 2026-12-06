@@ -42,7 +42,7 @@ public sealed class GitHubGameCatalogService
 
     static GitHubGameCatalogService()
     {
-        SharedHttp.DefaultRequestHeaders.UserAgent.ParseAdd("LibreHapticsPlayerLite-Quest/0.5.0");
+        SharedHttp.DefaultRequestHeaders.UserAgent.ParseAdd("LibreHapticsPlayerLite-Quest/0.5.1");
     }
 
     public static void ClearCache(Context? context)

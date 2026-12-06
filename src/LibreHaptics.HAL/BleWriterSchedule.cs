@@ -9,6 +9,10 @@ public static class BleWriterSchedule
 {
     /// <summary>Domyślny timeout potwierdzenia zapisu GATT bHaptics (ms).</summary>
     public const double DefaultBhapticsWriteTimeoutMs = 80.0;
+    /// <summary>Minimalny czas podtrzymania rozruchu silników ERM bHaptics przed wysłaniem ramki zerującej (ms).</summary>
+    public const double DefaultBhapticsMinErmHoldMs = 75.0;
+    /// <summary>Interwał odświeżania (keepalive) dla aktywnych silników bHaptics BLE (ms).</summary>
+    public const double DefaultBhapticsKeepaliveIntervalMs = 800.0;
     /// <summary>Domyślny interwał Flow Control dla TrueGear BLE (ms).</summary>
     public const double DefaultTrueGearFlowControlMs = 35.0;
     /// <summary>Domyślny interwał odświeżania / hamowania wibracji dla TrueGear BLE (ms).</summary>
@@ -27,7 +31,9 @@ public static class BleWriterSchedule
         int latchRemainingWaitMs,
         bool hasBatteryCharacteristic,
         double nextBatteryPollRemainingMs,
-        double writeTimeoutMs = DefaultBhapticsWriteTimeoutMs)
+        double writeTimeoutMs = DefaultBhapticsWriteTimeoutMs,
+        double remainingErmHoldMs = 0.0,
+        double nextKeepaliveRemainingMs = double.PositiveInfinity)
     {
         if (!isConnected)
             return Timeout.Infinite;
@@ -48,6 +54,20 @@ public static class BleWriterSchedule
         {
             int latchWait = Math.Max(0, latchRemainingWaitMs);
             waitMs = MinWait(waitMs, latchWait);
+        }
+
+        if (remainingErmHoldMs > 0.0)
+        {
+            int holdWait = Math.Max(1, (int)Math.Ceiling(remainingErmHoldMs));
+            waitMs = MinWait(waitMs, holdWait);
+        }
+
+        if (!isWriting && !double.IsInfinity(nextKeepaliveRemainingMs) && !double.IsNaN(nextKeepaliveRemainingMs))
+        {
+            int keepaliveWait = nextKeepaliveRemainingMs <= 0.0
+                ? 0
+                : Math.Max(1, (int)Math.Ceiling(nextKeepaliveRemainingMs));
+            waitMs = MinWait(waitMs, keepaliveWait);
         }
 
         if (!isWriting && hasBatteryCharacteristic)

@@ -18,6 +18,7 @@ public static class LoomIpcContract
     public const string ActionReloadConfig = "org.librehaptics.action.RELOAD_CONFIG";
     public const string ActionScanBle = "org.librehaptics.action.SCAN_BLE";
     public const string ActionConnectBle = "org.librehaptics.action.CONNECT_BLE";
+    public const string ActionUpdateBhapticsIntensity = "org.librehaptics.action.UPDATE_BHAPTICS_INTENSITY";
     public const string ActionConnectTactosyLeft = "org.librehaptics.action.CONNECT_TACTOSY_LEFT";
     public const string ActionConnectTactosyRight = "org.librehaptics.action.CONNECT_TACTOSY_RIGHT";
     public const string ActionTestTactosyArms = "org.librehaptics.action.TEST_TACTOSY_ARMS";
@@ -40,6 +41,7 @@ public static class LoomIpcContract
 
     // Klucze Extras
     public const string ExtraBleAddress = "ble_address";
+    public const string ExtraBhapticsModel = "bhaptics_model";
     public const string ExtraStatusJson = "status_json";
     public const string ExtraProjectionResultCode = "projection_result_code";
     public const string ExtraProjectionData = "projection_data";
@@ -58,6 +60,7 @@ public sealed class LoomServiceStatusDto
     public bool BleScanning { get; set; }
     public byte BleBatteryPct { get; set; }
     public bool BleHasBattery { get; set; }
+    public BhapticsDeviceModel BhapticsModel { get; set; } = BhapticsDeviceModel.TactSuitX40;
     public bool TactosyLeftConnected { get; set; }
     public byte TactosyLeftBatteryPct { get; set; }
     public bool TactosyLeftHasBattery { get; set; }

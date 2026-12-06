@@ -338,6 +338,17 @@ public sealed class LoomForegroundService : Service
                 BroadcastStatusIfUiAttached();
                 break;
 
+            case LoomIpcContract.ActionUpdateBhapticsIntensity:
+                lock (_runtimeLock)
+                {
+                    var cfg = PlayerConfigStore.Load(this);
+                    if (_bleBridge != null) _bleBridge.IntensityPct = cfg.BhapticsVestIntensityPct;
+                    if (_tactosyLeftBridge != null) _tactosyLeftBridge.IntensityPct = cfg.BhapticsTactosyIntensityPct;
+                    if (_tactosyRightBridge != null) _tactosyRightBridge.IntensityPct = cfg.BhapticsTactosyIntensityPct;
+                }
+                BroadcastStatusIfUiAttached();
+                break;
+
             case LoomIpcContract.ActionScanBle:
                 lock (_runtimeLock)
                 {
@@ -349,13 +360,13 @@ public sealed class LoomForegroundService : Service
                         var cfg = PlayerConfigStore.Load(this);
                         if (cfg.BhapticsTactosyEnabled)
                         {
-                            _tactosyLeftBridge = CreateBhapticsBridge(string.Empty, BhapticsDeviceModel.TactosyArmLeft);
+                            _tactosyLeftBridge = CreateBhapticsBridge(string.Empty, BhapticsDeviceModel.TactosyArmLeft, cfg.BhapticsTactosyIntensityPct);
                             _engine?.RegisterBridge(_tactosyLeftBridge);
                             scannerBridge = _tactosyLeftBridge;
                         }
                         else
                         {
-                            _bleBridge = CreateBhapticsBridge(string.Empty, cfg.BhapticsModel);
+                            _bleBridge = CreateBhapticsBridge(string.Empty, cfg.BhapticsModel, cfg.BhapticsVestIntensityPct);
                             _engine?.RegisterBridge(_bleBridge);
                             scannerBridge = _bleBridge;
                         }
@@ -367,13 +378,38 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionConnectBle:
-                lock (_runtimeLock) { StopAllBhapticsScansLocked(); }
                 string? addr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
+                string? discoveredName = null;
+                lock (_runtimeLock)
+                {
+                    StopAllBhapticsScansLocked();
+                    if (!string.IsNullOrWhiteSpace(addr))
+                    {
+                        discoveredName = _discoveredBle.FirstOrDefault(d =>
+                            string.Equals(d.Address, addr, StringComparison.OrdinalIgnoreCase))?.Name;
+                    }
+                }
                 if (!string.IsNullOrWhiteSpace(addr))
                 {
                     var cfg = PlayerConfigStore.Load(this);
                     cfg.BhapticsBleAddress = addr;
                     cfg.BhapticsBleEnabled = true;
+
+                    var detectedModel = BhapticsBlePacketEncoder.DetectModelFromDeviceName(discoveredName);
+                    if (detectedModel is BhapticsDeviceModel.TactSuitX40 or BhapticsDeviceModel.TactSuitX16)
+                    {
+                        cfg.BhapticsModel = detectedModel.Value;
+                    }
+                    else
+                    {
+                        string? explicitModel = intent?.GetStringExtra(LoomIpcContract.ExtraBhapticsModel);
+                        if (Enum.TryParse<BhapticsDeviceModel>(explicitModel, ignoreCase: true, out var parsed) &&
+                            parsed is BhapticsDeviceModel.TactSuitX40 or BhapticsDeviceModel.TactSuitX16)
+                        {
+                            cfg.BhapticsModel = parsed;
+                        }
+                    }
+
                     PlayerConfigStore.Save(this, cfg);
                     ReloadConfigAndBridges();
                 }
@@ -494,6 +530,7 @@ public sealed class LoomForegroundService : Service
                     {
                         _trueGearBleBridge.TryConnectFromSystemBluetooth();
                     }
+                    TryConnectDisconnectedBhapticsFromSystemBluetoothLocked();
 
                     // Jeśli gra uruchomiona bez BindService (np. starszy mod) nie wysyła pakietów po powrocie do UI, wyczyść aktywną grę
                     if (!_isGameBound && _hadUiDetachedSinceGameSet &&
@@ -552,6 +589,7 @@ public sealed class LoomForegroundService : Service
                     {
                         _trueGearBleBridge.TryConnectFromSystemBluetooth();
                     }
+                    TryConnectDisconnectedBhapticsFromSystemBluetoothLocked();
                 }
                 BroadcastStatusIfUiAttached(force: true);
                 break;
@@ -741,9 +779,10 @@ public sealed class LoomForegroundService : Service
             }
         }
 
-        SyncBhapticsBridge(ref _bleBridge, cfg.BhapticsBleEnabled, cfg.BhapticsBleAddress, cfg.BhapticsModel);
-        SyncBhapticsBridge(ref _tactosyLeftBridge, cfg.BhapticsTactosyEnabled, cfg.BhapticsTactosyLeftAddress, BhapticsDeviceModel.TactosyArmLeft);
-        SyncBhapticsBridge(ref _tactosyRightBridge, cfg.BhapticsTactosyEnabled, cfg.BhapticsTactosyRightAddress, BhapticsDeviceModel.TactosyArmRight);
+        _configuredBhapticsModel = cfg.BhapticsModel;
+        SyncBhapticsBridge(ref _bleBridge, cfg.BhapticsBleEnabled, cfg.BhapticsBleAddress, cfg.BhapticsModel, cfg.BhapticsVestIntensityPct);
+        SyncBhapticsBridge(ref _tactosyLeftBridge, cfg.BhapticsTactosyEnabled, cfg.BhapticsTactosyLeftAddress, BhapticsDeviceModel.TactosyArmLeft, cfg.BhapticsTactosyIntensityPct);
+        SyncBhapticsBridge(ref _tactosyRightBridge, cfg.BhapticsTactosyEnabled, cfg.BhapticsTactosyRightAddress, BhapticsDeviceModel.TactosyArmRight, cfg.BhapticsTactosyIntensityPct);
 
         if (cfg.TrueGearBleEnabled)
         {
@@ -771,11 +810,24 @@ public sealed class LoomForegroundService : Service
         }
     }
 
+    private BhapticsDeviceModel _configuredBhapticsModel = BhapticsDeviceModel.TactSuitX40;
+
+    private void TryConnectDisconnectedBhapticsFromSystemBluetoothLocked()
+    {
+        if (_bleBridge is { IsConnected: false } && !string.IsNullOrWhiteSpace(_bleBridge.TargetDeviceAddress))
+            _bleBridge.TryConnectFromSystemBluetooth();
+        if (_tactosyLeftBridge is { IsConnected: false } && !string.IsNullOrWhiteSpace(_tactosyLeftBridge.TargetDeviceAddress))
+            _tactosyLeftBridge.TryConnectFromSystemBluetooth();
+        if (_tactosyRightBridge is { IsConnected: false } && !string.IsNullOrWhiteSpace(_tactosyRightBridge.TargetDeviceAddress))
+            _tactosyRightBridge.TryConnectFromSystemBluetooth();
+    }
+
     private void SyncBhapticsBridge(
         ref AndroidBhapticsBleBridge? bridge,
         bool enabled,
         string address,
-        BhapticsDeviceModel model)
+        BhapticsDeviceModel model,
+        byte intensityPct)
     {
         if (_engine == null) return;
         string normalizedAddr = address?.Trim() ?? string.Empty;
@@ -795,9 +847,11 @@ public sealed class LoomForegroundService : Service
             bridge.DeviceModel == model &&
             string.Equals(bridge.TargetDeviceAddress, normalizedAddr, StringComparison.OrdinalIgnoreCase))
         {
+            bridge.IntensityPct = intensityPct;
             if (!bridge.IsConnected && !string.IsNullOrWhiteSpace(normalizedAddr))
             {
-                bridge.Initialize();
+                if (!bridge.TryConnectFromSystemBluetooth())
+                    bridge.Initialize();
             }
             return;
         }
@@ -809,10 +863,11 @@ public sealed class LoomForegroundService : Service
             bridge = null;
         }
 
-        bridge = CreateBhapticsBridge(normalizedAddr, model);
+        bridge = CreateBhapticsBridge(normalizedAddr, model, intensityPct);
         if (!string.IsNullOrWhiteSpace(normalizedAddr))
         {
-            bridge.Initialize();
+            if (!bridge.TryConnectFromSystemBluetooth())
+                bridge.Initialize();
         }
         _engine.RegisterBridge(bridge);
     }
@@ -824,9 +879,12 @@ public sealed class LoomForegroundService : Service
         _tactosyRightBridge?.StopScan();
     }
 
-    private AndroidBhapticsBleBridge CreateBhapticsBridge(string address, BhapticsDeviceModel model)
+    private AndroidBhapticsBleBridge CreateBhapticsBridge(string address, BhapticsDeviceModel model, byte intensityPct)
     {
-        var bridge = new AndroidBhapticsBleBridge(this, address, model);
+        var bridge = new AndroidBhapticsBleBridge(this, address, model)
+        {
+            IntensityPct = intensityPct
+        };
         bridge.DeviceDiscovered += dev =>
         {
             bool shouldBroadcastNow = false;
@@ -1404,6 +1462,7 @@ public sealed class LoomForegroundService : Service
                     BleScanning = bleScanning,
                     BleBatteryPct = _bleBridge?.BatteryLevelPct ?? 0,
                     BleHasBattery = _bleBridge?.HasBatteryReading ?? false,
+                    BhapticsModel = _bleBridge?.DeviceModel ?? _configuredBhapticsModel,
                     TactosyLeftConnected = _tactosyLeftBridge?.IsConnected ?? false,
                     TactosyLeftBatteryPct = _tactosyLeftBridge?.BatteryLevelPct ?? 0,
                     TactosyLeftHasBattery = _tactosyLeftBridge?.HasBatteryReading ?? false,

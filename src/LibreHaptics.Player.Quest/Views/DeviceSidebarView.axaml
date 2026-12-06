@@ -117,6 +117,24 @@
                       </Grid>
                     </Border>
 
+                    <!-- Model selector & intensity fader -->
+                    <StackPanel Spacing="6">
+                      <Grid ColumnDefinitions="64,*" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="MODEL" Classes="fader-label" VerticalAlignment="Center" />
+                        <ComboBox Grid.Column="1"
+                                  Classes="lh-combo"
+                                  ItemsSource="{Binding AvailableModels}"
+                                  SelectedItem="{Binding SelectedModel}"
+                                  HorizontalAlignment="Stretch" />
+                      </Grid>
+
+                      <Grid ColumnDefinitions="92,*,38" ColumnSpacing="8">
+                        <TextBlock Grid.Column="0" Text="VIBRATION" Classes="fader-label" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding VestIntensityPct}" />
+                        <TextBlock Grid.Column="2" Text="{Binding VestIntensityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                      </Grid>
+                    </StackPanel>
+
                     <ListBox ItemsSource="{Binding DiscoveredDevices}"
                              SelectedItem="{Binding SelectedDevice}"
                              Background="#000000"
@@ -168,6 +186,13 @@
                         <TextBlock Text="{Binding ArmsStatusText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhTextMuted}" />
                       </StackPanel>
                     </Border>
+
+                    <!-- Arms intensity fader -->
+                    <Grid ColumnDefinitions="92,*,38" ColumnSpacing="8">
+                      <TextBlock Grid.Column="0" Text="ARMS" Classes="fader-label" />
+                      <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding ArmsIntensityPct}" />
+                      <TextBlock Grid.Column="2" Text="{Binding ArmsIntensityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+                    </Grid>
 
                     <ListBox ItemsSource="{Binding DiscoveredDevices}"
                              SelectedItem="{Binding SelectedDevice}"
