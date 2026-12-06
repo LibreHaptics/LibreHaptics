@@ -81,7 +81,7 @@ jobs:
           fi
 
           IS_PRERELEASE="false"
-          if [[ "${VERSION}" == 0.* || "${VERSION}" == *-* ]]; then
+          if [[ "${VERSION}" == *-* ]]; then
             IS_PRERELEASE="true"
           fi
 
