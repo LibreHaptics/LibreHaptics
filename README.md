@@ -1,8 +1,8 @@
 # LibreHaptics Player Lite
 
-> **Beta Release (`v0.5.1`)** — Functional pre-1.0 release for Meta Quest (Horizon OS / Android 10–14 ARM64). Expect iterative fixes and polish before `v1.0.0`.
+> **Beta Release (`v0.5.1`):** Pre-1.0 release for Meta Quest standalone headsets. Expect iterative fixes and polish before `v1.0.0`.
 
-Open-source, hardware-agnostic haptic runtime and mod/profile manager for **Meta Quest Standalone VR**, powered by the **Loom.Lite** DSP engine, unified 64-byte ABI (`LH_EventPacket`), and `.lhfx` / `.lhfxpack` effect bundles.
+Open-source haptic app and mod manager for **Meta Quest Standalone VR** that works across different haptic vests and accessories.
 
 [![BuyMeACoffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/weavr) [![Discord](https://img.shields.io/badge/Discord-%237289DA.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/rcnSCGr6tx) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-orange?style=for-the-badge)](LICENSE-MIT)
 
@@ -10,17 +10,17 @@ Open-source, hardware-agnostic haptic runtime and mod/profile manager for **Meta
 
 ## Supported Hardware
 
-- **TrueGear Vest (BLE Native)** — 40 torso ERM motors + Left/Right Arm EMS bands with live battery telemetry.
-- **bHaptics TactSuit X40 / X16 (Air) & Tactosy Arms L/R (BLE Native)** — zero-allocation 4-bit nibble GATT protocol (`~83 Hz` latest-frame TX, `X40`/`X16` auto-detection & UI selector, live per-device intensity sliders, `75 ms` ERM spin-up hold, `800 ms` active keepalive, `EmergencyStop` retry, backoff auto-reconnect, and battery telemetry; `Tactal` 6-motor head topology supported in HAL).
-- **Future hardware** — architecture is hardware-agnostic (OWO Skin Wi-Fi UDP bridge is implemented in HAL and awaits real-device verification before being enabled in the UI).
+- **TrueGear Vest (Bluetooth):** 40 torso vibration motors, Left/Right Arm EMS bands, intensity sliders, and live battery status.
+- **bHaptics TactSuit X40 / X16 (Air) & Tactosy Arms L/R (Bluetooth):** Automatic X40/X16 detection with manual model selector, live intensity sliders, auto-reconnect, and battery status.
+- **Future hardware:** Built to support additional devices (OWO Skin Wi-Fi support is prepared in code and waiting for real-hardware testing before being enabled in the UI).
 
 ## Key Features
 
-- **Isolated Background DSP Service (`:loom_service`)** — runs Loom.Lite, Ingress servers, and native Android BLE bridges in a dedicated Foreground Service process without Avalonia/Skia overhead during gameplay.
-- **Multi-Protocol Local Ingress (`127.0.0.1`)** — native 64-byte LibreHaptics UDP (`19800`), plus virtual bHaptics WebSocket (`15881` / `15882` / `14801`), TrueGear WebSocket (`18233`), and OWO UDP (`54020`).
-- **Audio-to-Haptics (Android 14 `AudioPlaybackCapture`)** — zero-allocation system audio fallback with 6 live-switchable DSP modes, 360° rear balance, Auto-AGC / Manual Gain & Gate, 4-band EQ, and auto-pause when a native VR mod sends telemetry.
-- **In-App Game & Mod Library** — syncs with [LibreHaptics-Catalog](https://github.com/LibreHaptics/LibreHaptics-Catalog), verifies downloads with `SHA-256`, installs APKs / `.lhfxpack` profiles / SAF mods, and tracks updates automatically.
-- **Zero-Trust EMS Safety Guard** — enforces IEC 60601-2-10 charge ceiling (`25 µC` per pulse, `80 mA` hardware cap), Anti-Tetanus forced relaxation, 100 ms watchdog timeout, and an instant master **STOP / START** kill-switch.
+- **Lightweight Background Service:** Keeps haptics running in the background during gameplay with minimal overhead.
+- **Native & Legacy Mod Support:** Works with native LibreHaptics mods as well as bHaptics, TrueGear, and OWO mods.
+- **Audio-to-Haptics:** Turns game audio into haptic feedback for games without a mod, with 6 modes, front/back balance, 4-band EQ, and auto-pause when a mod takes over.
+- **In-App Game & Mod Library:** Browse, install, verify, and update mods and haptic profiles directly on your headset via [LibreHaptics-Catalog](https://github.com/LibreHaptics/LibreHaptics-Catalog).
+- **EMS Safety Guard:** Built-in output limits, automatic timeout shutoff, and an instant **STOP / START** button.
 
 ## Installation (Meta Quest)
 
