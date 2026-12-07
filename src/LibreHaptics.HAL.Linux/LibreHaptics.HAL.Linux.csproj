@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.Core\LibreHaptics.Player.Core.csproj" />
+  </ItemGroup>
+
+</Project>

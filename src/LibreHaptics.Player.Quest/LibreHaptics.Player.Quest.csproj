@@ -41,6 +41,8 @@
     <ProjectReference Include="..\LibreHaptics.HAL.Android\LibreHaptics.HAL.Android.csproj" />
     <ProjectReference Include="..\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
     <ProjectReference Include="..\LibreHaptics.Ingress.Lite\LibreHaptics.Ingress.Lite.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.Core\LibreHaptics.Player.Core.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.UI\LibreHaptics.Player.UI.csproj" />
   </ItemGroup>
 
 </Project>

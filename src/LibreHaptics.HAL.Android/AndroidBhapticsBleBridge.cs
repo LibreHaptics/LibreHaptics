@@ -1,28 +1,13 @@
 using System.Diagnostics;
-using System.Text.Json.Serialization;
 using Android.Bluetooth;
 using Android.Bluetooth.LE;
 using Android.Content;
 using Android.OS;
 using Java.Util;
+using LibreHaptics.HAL;
 using LibreHaptics.Loom.HVBAP;
 
 namespace LibreHaptics.HAL.Android;
-
-/// <summary>
-/// Informacja o wykrytym urządzeniu BLE bHaptics podczas skanowania.
-/// </summary>
-public sealed record DiscoveredBleDevice(string Name, string Address, int Rssi)
-{
-    [JsonIgnore]
-    public string SignalLabel => Rssi > -99 ? $"{Rssi} dBm" : string.Empty;
-
-    [JsonIgnore]
-    public bool IsTactosy => AndroidBhapticsBleBridge.IsTactosyDeviceName(Name);
-
-    public override string ToString() =>
-        Rssi > -99 ? $"{Name} · {Address} ({Rssi} dBm)" : $"{Name} · {Address}";
-}
 
 /// <summary>
 /// Natywny sterownik Bluetooth Low Energy dla Meta Horizon OS (Android 12–14 ARM64),
@@ -146,15 +131,8 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public event Action<byte>? BatteryLevelChanged;
     public event Action<bool>? ScanStateChanged;
 
-    public static bool IsTactosyDeviceName(string? name)
-    {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        return name.Contains("Tactosy", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("TactSleeve", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Arm", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Hand", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Foot", StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsTactosyDeviceName(string? name) =>
+        DiscoveredBleDevice.IsTactosyDeviceName(name);
 
     public AndroidBhapticsBleBridge(
         Context context,

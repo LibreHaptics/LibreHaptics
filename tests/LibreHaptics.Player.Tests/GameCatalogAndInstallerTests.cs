@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Text;
-using LibreHaptics.Player.Quest.Models;
-using LibreHaptics.Player.Quest.Services;
+using LibreHaptics.Player.Core.Models;
+using LibreHaptics.Player.Core.Services;
 
 namespace LibreHaptics.Player.Tests;
 
@@ -150,7 +150,7 @@ public sealed class GameCatalogAndInstallerTests
               }
             },
             {
-              "id": "pcvr-half-life-alyx",
+              "id": "pc-half-life-alyx",
               "name": "Half-Life: Alyx (PCVR)",
               "version": "2.0.0",
               "categories": ["pcvr"],
@@ -196,7 +196,7 @@ public sealed class GameCatalogAndInstallerTests
 
         var standaloneEntries = allEntries.Where(e => e.IsApplicableToStandalone()).ToList();
         Assert.Equal(2, standaloneEntries.Count);
-        Assert.DoesNotContain(standaloneEntries, e => e.Id == "pcvr-half-life-alyx");
+        Assert.DoesNotContain(standaloneEntries, e => e.Id == "pc-half-life-alyx");
 
         var l1vr = standaloneEntries.Single(e => e.Id == "standalone-Lambda1VR");
         Assert.Equal("com.drbeef.lambda1vr", l1vr.GetEffectiveAndroidPackageName());

@@ -1,24 +1,24 @@
 using System.Diagnostics;
-using System.Numerics;
-using System.Text;
-using System.Threading.Channels;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.Media.Projection;
 using Android.OS;
-using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
 using LibreHaptics.HAL.Android;
-using LibreHaptics.Ingress.Lite;
 using LibreHaptics.Loom.Lite;
+using LibreHaptics.Player.Core;
+using LibreHaptics.Player.Core.Abstractions;
+using LibreHaptics.Player.Core.Runtime;
+using LibreHaptics.Player.Quest.Services;
 
 namespace LibreHaptics.Player.Quest;
 
 /// <summary>
-/// Usługa pierwszoplanowa działająca w osobnym procesie (:loom_service) bez ładowania Avalonia UI / Skia.
-/// Chroniona przed OOM Killerem poprzez ForegroundService.TypeConnectedDevice / TypeSpecialUse (oraz dynamicznie TypeMediaProjection
-/// po zatwierdzeniu zgody użytkownika w Android 14), START_STICKY oraz publiczny punkt wiązania <see cref="LoomBindService"/>.
+/// Android foreground service running in the isolated :loom_service process without loading UI/Skia.
+/// Protected from OOM termination via TypeConnectedDevice / TypeSpecialUse (and TypeMediaProjection
+/// once consented on Android 14), START_STICKY, and <see cref="LoomBindService"/>.
+/// Delegates engine/ingress/asset/telemetry orchestration to <see cref="LoomRuntimeHost"/>.
 /// </summary>
 [Service(
     Name = "org.librehaptics.player.quest.LoomForegroundService",
@@ -32,75 +32,48 @@ public sealed class LoomForegroundService : Service
     private static LoomForegroundService? _currentInstance;
     private static bool _pendingExternalBind;
     private static string? _pendingExternalGameId;
+
     private const string NotificationChannelId = "librehaptics_loom_channel";
     private const int NotificationId = 1001;
-    private const long MaxPacketLogBytes = 2L * 1024 * 1024;
-    private const long MaxAthTelemetryBytes = 1L * 1024 * 1024;
     private const int UiStatusActiveIntervalMs = 160;
     private const int UiStatusIdleIntervalMs = 1000;
     private const long BleDiscoveryBroadcastMinIntervalMs = 250;
-    private static readonly string AllZeroVestPreviewBase64 = Convert.ToBase64String(new byte[42]);
 
-    private readonly object _runtimeLock = new();
     private readonly object _athSync = new();
-    private readonly object _athTelemetryFileLock = new();
     private readonly object _statusBroadcastLock = new();
-    private readonly byte[] _liveVestPreviewScratch = new byte[42];
     private readonly List<DiscoveredBleDevice> _discoveredBle = new();
     private readonly IBinder _binder = new LoomServiceBinder();
-    private readonly Channel<string> _packetLogChannel = Channel.CreateBounded<string>(
-        new BoundedChannelOptions(256)
-        {
-            FullMode = BoundedChannelFullMode.DropOldest,
-            SingleReader = true,
-            SingleWriter = false
-        });
 
-    private LoomLiteEngine? _engine;
-    private UdpEventReceiver? _udpReceiver;
-    private VirtualBhapticsServer? _bhapticsServer;
-    private VirtualOwoServer? _owoServer;
-    private VirtualTrueGearServer? _trueGearServer;
-    private OwoUdpBridge? _owoBridge;
+    private QuestAppPaths? _paths;
+    private LoomRuntimeHost? _host;
     private AndroidBhapticsBleBridge? _bleBridge;
     private AndroidBhapticsBleBridge? _tactosyLeftBridge;
     private AndroidBhapticsBleBridge? _tactosyRightBridge;
     private AndroidTrueGearBleBridge? _trueGearBleBridge;
-    private Services.AndroidAudioPlaybackCapturer? _athCapturer;
+    private AndroidAudioPlaybackCapturer? _athCapturer;
     private MediaProjection? _mediaProjection;
     private MediaProjection.Callback? _projectionCallback;
-    private CancellationTokenSource? _packetLogCts;
-    private Task? _packetLogWriterTask;
     private System.Threading.Timer? _statusTimer;
     private System.Threading.Timer? _athTelemetryTimer;
-    private string? _cachedPacketHistoryFilePath;
-    private string? _cachedAthTelemetryFilePath;
+
+    private BhapticsDeviceModel _configuredBhapticsModel = BhapticsDeviceModel.TactSuitX40;
     private string? _lastBroadcastJson;
     private volatile int _currentStatusTimerIntervalMs = Timeout.Infinite;
-    private long _cachedHistoryGeneration = -1;
-    private List<string> _cachedRecentLogLines = new();
     private long _lastDiscoveryBroadcastTickMs;
     private (byte Main, bool LeftConn, byte LeftBatt, bool RightConn, byte RightBatt)? _lastTrueGearTelemetryUiSig;
     private volatile bool _uiAttached;
     private volatile bool _isForegroundPromoted;
     private ForegroundService? _lastForegroundType;
     private string? _lastForegroundText;
-    private int _virtualTrueGearPort = -1;
-    private volatile int _lastAthPacketsPerSec;
     private volatile string _currentAudioModeName = "BeatPunch360";
     private volatile bool _currentAudioAutoGainControl = true;
     private volatile bool _hasActiveMediaProjection;
-    private volatile bool _debugLogPacketsToDisk;
-    private volatile string _activeGameId = "*";
     private bool _isGameBound;
     private bool _hadUiDetachedSinceGameSet;
     private long _lastGamePacketTicks;
-    private string? _lastError;
 
     private sealed class LoomServiceBinder : Binder
     {
-        // Umożliwia modom VR wywołanie Context.BindService(..., Bind.AutoCreate | Bind.Important)
-        // w celu podniesienia priorytetu OOM procesu :loom_service do FOREGROUND_APP_ADJ.
     }
 
     private sealed class AthProjectionCallback(LoomForegroundService service) : MediaProjection.Callback
@@ -111,21 +84,36 @@ public sealed class LoomForegroundService : Service
         }
     }
 
+    private object RuntimeLock => _host?.SyncRoot ?? _athSync;
+
+    private PlayerConfig LoadQuestConfig()
+    {
+        var paths = _paths ??= new QuestAppPaths(this);
+        return PlayerConfigStore.Load(paths.ConfigDirectory, PlatformCapabilities.QuestStandalone, paths.DefaultPacksDirectory);
+    }
+
+    private void SaveQuestConfig(PlayerConfig cfg)
+    {
+        var paths = _paths ??= new QuestAppPaths(this);
+        PlayerConfigStore.Save(paths.ConfigDirectory, cfg);
+    }
+
     public override void OnCreate()
     {
         base.OnCreate();
         EnsureNotificationChannel();
-        _cachedPacketHistoryFilePath = ResolveExternalFilePath("packet_history.jsonl");
-        _cachedAthTelemetryFilePath = ResolveExternalFilePath("ath_telemetry.jsonl");
+        _paths = new QuestAppPaths(this);
+        _host = new LoomRuntimeHost(_paths, PlatformCapabilities.QuestStandalone);
+        _host.ExternalPacketEnqueued += OnPacketEnqueued;
+        _host.ActiveGameChanged += _ => BroadcastStatusIfUiAttached(force: true);
+
         PromoteToForeground("Initializing Loom.Lite...");
-        _packetLogCts = new CancellationTokenSource();
-        _packetLogWriterTask = Task.Run(() => PacketLogWriterLoopAsync(_packetLogCts.Token));
         InitializeRuntimeFromConfig();
         _statusTimer = new System.Threading.Timer(_ => BroadcastStatusIfUiAttached(), null, Timeout.Infinite, Timeout.Infinite);
         _athTelemetryTimer = new System.Threading.Timer(_ => RecordAthTelemetrySample(), null, Timeout.Infinite, Timeout.Infinite);
 
-        string? pendingGame = null;
-        bool hasPendingBind = false;
+        string? pendingGame;
+        bool hasPendingBind;
         lock (ExternalBindLock)
         {
             _currentInstance = this;
@@ -134,7 +122,7 @@ public sealed class LoomForegroundService : Service
         }
         if (hasPendingBind)
         {
-            lock (_runtimeLock)
+            lock (RuntimeLock)
             {
                 _isGameBound = true;
                 _hadUiDetachedSinceGameSet = false;
@@ -158,7 +146,7 @@ public sealed class LoomForegroundService : Service
         }
 
         if (instance == null) return;
-        lock (instance._runtimeLock)
+        lock (instance.RuntimeLock)
         {
             instance._isGameBound = true;
             instance._hadUiDetachedSinceGameSet = false;
@@ -180,7 +168,7 @@ public sealed class LoomForegroundService : Service
         }
 
         if (instance == null) return;
-        lock (instance._runtimeLock)
+        lock (instance.RuntimeLock)
         {
             instance._isGameBound = false;
             instance._hadUiDetachedSinceGameSet = false;
@@ -190,7 +178,7 @@ public sealed class LoomForegroundService : Service
 
     public override IBinder? OnBind(Intent? intent)
     {
-        lock (_runtimeLock)
+        lock (RuntimeLock)
         {
             _isGameBound = true;
             _hadUiDetachedSinceGameSet = false;
@@ -205,7 +193,7 @@ public sealed class LoomForegroundService : Service
 
     public override bool OnUnbind(Intent? intent)
     {
-        lock (_runtimeLock)
+        lock (RuntimeLock)
         {
             _isGameBound = false;
             _hadUiDetachedSinceGameSet = false;
@@ -217,7 +205,7 @@ public sealed class LoomForegroundService : Service
     public override void OnRebind(Intent? intent)
     {
         base.OnRebind(intent);
-        lock (_runtimeLock)
+        lock (RuntimeLock)
         {
             _isGameBound = true;
             _hadUiDetachedSinceGameSet = false;
@@ -255,48 +243,17 @@ public sealed class LoomForegroundService : Service
 
     private void ApplyActiveGameId(string? gameId)
     {
-        string normalized = LhfxAssetRegistry.SanitizeGameId(gameId);
-        bool changed = false;
-
-        lock (_runtimeLock)
+        if (_host != null)
         {
-            if (string.Equals(_activeGameId, normalized, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            _activeGameId = normalized;
-            changed = true;
-
-            if (_engine != null)
-            {
-                var cfg = PlayerConfigStore.Load(this);
-                _engine.Assets.LoadFromDisk(_activeGameId);
-                if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
-                {
-                    _engine.Assets.LoadPackFile(cfg.ActivePackPath);
-                }
-            }
+            _host.ApplyActiveGameId(gameId, LoadQuestConfig());
         }
-
-        if (changed)
-        {
-            BroadcastStatusIfUiAttached(force: true);
-        }
-    }
-
-    private static void ApplyBusGains(LoomLiteEngine engine, PlayerConfig cfg)
-    {
-        engine.Mixer.SetBusGain(LH_BusID.CriticalImpact, Math.Clamp(cfg.BusGainCriticalPct / 100f, 0f, 2f));
-        engine.Mixer.SetBusGain(LH_BusID.WeaponRecoil, Math.Clamp(cfg.BusGainRecoilPct / 100f, 0f, 2f));
-        engine.Mixer.SetBusGain(LH_BusID.Environment, Math.Clamp(cfg.BusGainEnvPct / 100f, 0f, 2f));
-        engine.Mixer.SetBusGain(LH_BusID.PlayerVitals, Math.Clamp(cfg.BusGainVitalsPct / 100f, 0f, 2f));
-        engine.Mixer.SetBusGain(LH_BusID.UiFeedback, Math.Clamp(cfg.BusGainUiPct / 100f, 0f, 2f));
     }
 
     public override StartCommandResult OnStartCommand(Intent? intent, StartCommandFlags flags, int startId)
     {
         if (!_isForegroundPromoted)
         {
-            var bootCfg = PlayerConfigStore.Load(this);
+            var bootCfg = LoadQuestConfig();
             PromoteToForeground(_hasActiveMediaProjection
                 ? "Loom.Lite + Audio-to-Haptics active"
                 : $"Loom.Lite active ({bootCfg.DspNormalFrequencyHz}/{bootCfg.DspCombatFrequencyHz} Hz)");
@@ -306,14 +263,14 @@ public sealed class LoomForegroundService : Service
         switch (action)
         {
             case LoomIpcContract.ActionKillSwitch:
-                _engine?.Safety.TriggerEmergencyKillSwitch();
+                _host?.TriggerEmergencyKillSwitch();
                 UpdateNotification("Haptics stopped");
                 BroadcastStatusIfUiAttached(force: true);
                 break;
 
             case LoomIpcContract.ActionResetKillSwitch:
-                _engine?.Safety.ResetKillSwitch();
-                var resetCfg = PlayerConfigStore.Load(this);
+                _host?.ResetKillSwitch();
+                var resetCfg = LoadQuestConfig();
                 UpdateNotification(_hasActiveMediaProjection
                     ? "Loom.Lite + Audio-to-Haptics active"
                     : $"Loom.Lite active ({resetCfg.DspNormalFrequencyHz}/{resetCfg.DspCombatFrequencyHz} Hz)");
@@ -326,11 +283,11 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionUpdateTrueGearIntensity:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     if (_trueGearBleBridge != null)
                     {
-                        var cfg = PlayerConfigStore.Load(this);
+                        var cfg = LoadQuestConfig();
                         _trueGearBleBridge.VestIntensityPct = cfg.TrueGearVestIntensityPct;
                         _trueGearBleBridge.EmsIntensityPct = cfg.TrueGearEmsIntensityPct;
                     }
@@ -339,9 +296,9 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionUpdateBhapticsIntensity:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
-                    var cfg = PlayerConfigStore.Load(this);
+                    var cfg = LoadQuestConfig();
                     if (_bleBridge != null) _bleBridge.IntensityPct = cfg.BhapticsVestIntensityPct;
                     if (_tactosyLeftBridge != null) _tactosyLeftBridge.IntensityPct = cfg.BhapticsTactosyIntensityPct;
                     if (_tactosyRightBridge != null) _tactosyRightBridge.IntensityPct = cfg.BhapticsTactosyIntensityPct;
@@ -350,24 +307,24 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionScanBle:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     StopAllBhapticsScansLocked();
                     _discoveredBle.Clear();
                     var scannerBridge = _bleBridge ?? _tactosyLeftBridge ?? _tactosyRightBridge;
                     if (scannerBridge == null)
                     {
-                        var cfg = PlayerConfigStore.Load(this);
+                        var cfg = LoadQuestConfig();
                         if (cfg.BhapticsTactosyEnabled)
                         {
                             _tactosyLeftBridge = CreateBhapticsBridge(string.Empty, BhapticsDeviceModel.TactosyArmLeft, cfg.BhapticsTactosyIntensityPct);
-                            _engine?.RegisterBridge(_tactosyLeftBridge);
+                            _host?.RegisterBridge(_tactosyLeftBridge);
                             scannerBridge = _tactosyLeftBridge;
                         }
                         else
                         {
                             _bleBridge = CreateBhapticsBridge(string.Empty, cfg.BhapticsModel, cfg.BhapticsVestIntensityPct);
-                            _engine?.RegisterBridge(_bleBridge);
+                            _host?.RegisterBridge(_bleBridge);
                             scannerBridge = _bleBridge;
                         }
                     }
@@ -380,7 +337,7 @@ public sealed class LoomForegroundService : Service
             case LoomIpcContract.ActionConnectBle:
                 string? addr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 string? discoveredName = null;
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     StopAllBhapticsScansLocked();
                     if (!string.IsNullOrWhiteSpace(addr))
@@ -391,7 +348,7 @@ public sealed class LoomForegroundService : Service
                 }
                 if (!string.IsNullOrWhiteSpace(addr))
                 {
-                    var cfg = PlayerConfigStore.Load(this);
+                    var cfg = LoadQuestConfig();
                     cfg.BhapticsBleAddress = addr;
                     cfg.BhapticsBleEnabled = true;
 
@@ -410,54 +367,53 @@ public sealed class LoomForegroundService : Service
                         }
                     }
 
-                    PlayerConfigStore.Save(this, cfg);
+                    SaveQuestConfig(cfg);
                     ReloadConfigAndBridges();
                 }
                 BroadcastStatusIfUiAttached(force: true);
                 break;
 
             case LoomIpcContract.ActionConnectTactosyLeft:
-                lock (_runtimeLock) { StopAllBhapticsScansLocked(); }
+                lock (RuntimeLock) { StopAllBhapticsScansLocked(); }
                 string? leftAddr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 if (!string.IsNullOrWhiteSpace(leftAddr))
                 {
-                    var cfg = PlayerConfigStore.Load(this);
+                    var cfg = LoadQuestConfig();
                     cfg.BhapticsTactosyLeftAddress = leftAddr;
                     cfg.BhapticsTactosyEnabled = true;
-                    PlayerConfigStore.Save(this, cfg);
+                    SaveQuestConfig(cfg);
                     ReloadConfigAndBridges();
                 }
                 BroadcastStatusIfUiAttached(force: true);
                 break;
 
             case LoomIpcContract.ActionConnectTactosyRight:
-                lock (_runtimeLock) { StopAllBhapticsScansLocked(); }
+                lock (RuntimeLock) { StopAllBhapticsScansLocked(); }
                 string? rightAddr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 if (!string.IsNullOrWhiteSpace(rightAddr))
                 {
-                    var cfg = PlayerConfigStore.Load(this);
+                    var cfg = LoadQuestConfig();
                     cfg.BhapticsTactosyRightAddress = rightAddr;
                     cfg.BhapticsTactosyEnabled = true;
-                    PlayerConfigStore.Save(this, cfg);
+                    SaveQuestConfig(cfg);
                     ReloadConfigAndBridges();
                 }
                 BroadcastStatusIfUiAttached(force: true);
                 break;
 
             case LoomIpcContract.ActionTestTactosyArms:
-                TriggerTestTactosyArms();
+                _host?.TriggerTestTactosyArms();
                 break;
 
             case LoomIpcContract.ActionScanTrueGearBle:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
-                    var cfg = PlayerConfigStore.Load(this);
+                    var cfg = LoadQuestConfig();
                     if (_trueGearBleBridge == null)
                     {
                         _trueGearBleBridge = CreateTrueGearBleBridge(cfg);
-                        _engine?.RegisterBridge(_trueGearBleBridge);
+                        _host?.RegisterBridge(_trueGearBleBridge);
                     }
-                    // Auto-łączenie z pierwszą wykrytą kamizelką "Truegear" (z limitem 15 s)
                     _trueGearBleBridge.StartScan(autoConnect: true, forceRestart: true);
                 }
                 WakeStatusTimerToActive();
@@ -465,11 +421,11 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionTestTrueGearVibro:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
-                    if (_trueGearBleBridge != null && _engine?.Safety.IsKillSwitchActive != true)
+                    if (_trueGearBleBridge != null && _host?.Engine?.Safety.IsKillSwitchActive != true)
                     {
-                        var cfg = PlayerConfigStore.Load(this);
+                        var cfg = LoadQuestConfig();
                         _trueGearBleBridge.VestIntensityPct = cfg.TrueGearVestIntensityPct;
                         _trueGearBleBridge.EmsIntensityPct = cfg.TrueGearEmsIntensityPct;
                         _trueGearBleBridge.SendTestVibration();
@@ -478,11 +434,11 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionTestTrueGearEms:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
-                    if (_trueGearBleBridge != null && _engine?.Safety.IsKillSwitchActive != true)
+                    if (_trueGearBleBridge != null && _host?.Engine?.Safety.IsKillSwitchActive != true)
                     {
-                        var cfg = PlayerConfigStore.Load(this);
+                        var cfg = LoadQuestConfig();
                         _trueGearBleBridge.VestIntensityPct = cfg.TrueGearVestIntensityPct;
                         _trueGearBleBridge.EmsIntensityPct = cfg.TrueGearEmsIntensityPct;
                         _trueGearBleBridge.SendTestEmsBothArms();
@@ -491,11 +447,11 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionTestPulse:
-                TriggerTestPulse();
+                _host?.TriggerTestPulse();
                 break;
 
             case LoomIpcContract.ActionClearPacketHistory:
-                ClearPacketHistoryOnDisk();
+                _host?.ClearPacketHistoryOnDisk();
                 BroadcastStatusIfUiAttached();
                 break;
 
@@ -517,14 +473,14 @@ public sealed class LoomForegroundService : Service
 
             case LoomIpcContract.ActionUiAttached:
                 _uiAttached = true;
-                if (_engine != null) _engine.EnableLiveVestPreview = true;
+                _host?.SetLiveVestPreviewEnabled(true);
                 lock (_statusBroadcastLock)
                 {
                     _lastBroadcastJson = null;
                 }
                 SetStatusTimerInterval(UiStatusActiveIntervalMs, dueTimeMs: UiStatusActiveIntervalMs);
                 bool shouldClearStaleUnboundGame = false;
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     if (_trueGearBleBridge is { IsConnected: false })
                     {
@@ -532,9 +488,9 @@ public sealed class LoomForegroundService : Service
                     }
                     TryConnectDisconnectedBhapticsFromSystemBluetoothLocked();
 
-                    // Jeśli gra uruchomiona bez BindService (np. starszy mod) nie wysyła pakietów po powrocie do UI, wyczyść aktywną grę
+                    string currentActive = _host?.ActiveGameId ?? "*";
                     if (!_isGameBound && _hadUiDetachedSinceGameSet &&
-                        !string.Equals(_activeGameId, "*", StringComparison.Ordinal))
+                        !string.Equals(currentActive, "*", StringComparison.Ordinal))
                     {
                         long lastTicks = Volatile.Read(ref _lastGamePacketTicks);
                         double elapsedSincePacketMs = lastTicks == 0
@@ -556,16 +512,17 @@ public sealed class LoomForegroundService : Service
 
             case LoomIpcContract.ActionUiDetached:
                 _uiAttached = false;
-                if (_engine != null) _engine.EnableLiveVestPreview = false;
+                _host?.SetLiveVestPreviewEnabled(false);
                 SetStatusTimerInterval(Timeout.Infinite, dueTimeMs: Timeout.Infinite);
                 lock (_statusBroadcastLock)
                 {
                     _lastBroadcastJson = null;
                 }
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     StopAllBhapticsScansLocked();
-                    if (!_isGameBound && !string.Equals(_activeGameId, "*", StringComparison.Ordinal))
+                    string currentActive = _host?.ActiveGameId ?? "*";
+                    if (!_isGameBound && !string.Equals(currentActive, "*", StringComparison.Ordinal))
                     {
                         _hadUiDetachedSinceGameSet = true;
                     }
@@ -573,7 +530,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionSetActiveGame:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     _hadUiDetachedSinceGameSet = false;
                 }
@@ -583,7 +540,7 @@ public sealed class LoomForegroundService : Service
             case LoomIpcContract.ActionRequestStatus:
             case LoomIpcContract.ActionStartEngine:
             default:
-                lock (_runtimeLock)
+                lock (RuntimeLock)
                 {
                     if (_trueGearBleBridge is { IsConnected: false })
                     {
@@ -595,142 +552,44 @@ public sealed class LoomForegroundService : Service
                 break;
         }
 
-        // START_STICKY — Android natychmiast odtworzy proces usługi w razie zabicia
         return StartCommandResult.Sticky;
     }
 
     private void InitializeRuntimeFromConfig()
     {
-        lock (_runtimeLock)
+        if (_host == null) return;
+        var cfg = LoadQuestConfig();
+        _host.Initialize(cfg);
+        lock (RuntimeLock)
         {
-            var cfg = PlayerConfigStore.Load(this);
-            _debugLogPacketsToDisk = cfg.DebugLogPacketsToDisk;
-
-            string fallbackPacksDir = Path.Combine(
-                FilesDir?.AbsolutePath ?? CacheDir?.AbsolutePath ?? Path.GetTempPath(),
-                "packs");
-            var registry = new LhfxAssetRegistry(cfg.PacksDirectory, fallbackPacksDir);
-            registry.LoadFromDisk(_activeGameId);
-            if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
-            {
-                registry.LoadPackFile(cfg.ActivePackPath);
-            }
-
-            var clock = new AdaptiveLoomClock(
-                normalFrequencyHz: cfg.DspNormalFrequencyHz,
-                combatFrequencyHz: cfg.DspCombatFrequencyHz);
-            _engine = new LoomLiteEngine(clock: clock, assets: registry);
-            _engine.Safety.UserMaxCurrentMa = cfg.EmsMaxCurrentMa;
-            ApplyBusGains(_engine, cfg);
-            _engine.EnableEagerPacketLogging = _debugLogPacketsToDisk;
-            _engine.PacketEnqueued += OnPacketEnqueued;
-            _engine.PacketLogged += OnPacketLogged;
-
-            ApplyBridgesFromConfig(cfg);
-            _engine.Start();
-
-            try
-            {
-                _udpReceiver = new UdpEventReceiver(_engine, cfg.LocalUdpEventPort);
-                _udpReceiver.ActiveGameAnnounced += ApplyActiveGameId;
-                _udpReceiver.Start();
-            }
-            catch (Exception ex)
-            {
-                _lastError = $"UDP Ingress ({cfg.LocalUdpEventPort}): {ex.Message}";
-                _udpReceiver?.Dispose();
-                _udpReceiver = null;
-            }
-
-            try
-            {
-                _bhapticsServer = new VirtualBhapticsServer(_engine);
-                _bhapticsServer.Start();
-            }
-            catch (Exception ex)
-            {
-                _lastError = $"bHaptics Ingress: {ex.Message}";
-                _bhapticsServer?.Dispose();
-                _bhapticsServer = null;
-            }
-
-            try
-            {
-                _owoServer = new VirtualOwoServer(_engine, cfg.VirtualOwoListenPort, OwoUdpBridge.DefaultDiscoveryPort);
-                _owoServer.Start();
-            }
-            catch (Exception ex)
-            {
-                _lastError = $"OWO Ingress ({cfg.VirtualOwoListenPort}): {ex.Message}";
-                _owoServer?.Dispose();
-                _owoServer = null;
-            }
-
-            ApplyVirtualTrueGearServer(cfg);
-        }
-    }
-
-    private void ApplyVirtualTrueGearServer(PlayerConfig cfg)
-    {
-        if (_engine == null) return;
-        if (_trueGearServer != null && _virtualTrueGearPort == cfg.VirtualTrueGearListenPort)
-        {
-            _trueGearServer.LoadEffAssetsFromDirectory(Path.Combine(cfg.PacksDirectory, "GeneralEffect"));
-            return;
-        }
-
-        _trueGearServer?.Dispose();
-        _trueGearServer = null;
-        try
-        {
-            _trueGearServer = new VirtualTrueGearServer(_engine, cfg.VirtualTrueGearListenPort);
-            _trueGearServer.LoadEffAssetsFromDirectory(Path.Combine(cfg.PacksDirectory, "GeneralEffect"));
-            _trueGearServer.Start();
-            _virtualTrueGearPort = cfg.VirtualTrueGearListenPort;
-        }
-        catch (Exception ex)
-        {
-            _lastError = $"TrueGear Ingress ({cfg.VirtualTrueGearListenPort}): {ex.Message}";
-            _trueGearServer?.Dispose();
-            _trueGearServer = null;
-            _virtualTrueGearPort = -1;
+            ApplyBleBridgesLocked(cfg);
         }
     }
 
     private void ReloadConfigAndBridges()
     {
-        PlayerConfig cfg;
-        lock (_runtimeLock)
+        if (_host == null) return;
+        PlayerConfig cfg = LoadQuestConfig();
+
+        lock (RuntimeLock)
         {
-            if (_engine == null)
+            if (_host.Engine == null)
             {
                 InitializeRuntimeFromConfig();
                 return;
             }
 
-            cfg = PlayerConfigStore.Load(this);
-            _debugLogPacketsToDisk = cfg.DebugLogPacketsToDisk;
-            _engine.EnableEagerPacketLogging = _debugLogPacketsToDisk;
             _currentAudioModeName = cfg.AudioToHapticsMode;
             _currentAudioAutoGainControl = cfg.AudioToHapticsAutoGainControl;
-            _engine.Safety.UserMaxCurrentMa = cfg.EmsMaxCurrentMa;
-            ApplyBusGains(_engine, cfg);
-            _engine.Clock.SetFrequencies(cfg.DspNormalFrequencyHz, cfg.DspCombatFrequencyHz);
-            if (!_engine.Safety.GetStats().KillSwitchActive && !_hasActiveMediaProjection)
+            _host.ReloadConfig(cfg);
+            if (!_host.Engine.Safety.GetStats().KillSwitchActive && !_hasActiveMediaProjection)
             {
-                UpdateNotification($"Loom.Lite active ({_engine.Clock.NormalFrequencyHz}/{_engine.Clock.CombatFrequencyHz} Hz)");
-            }
-            _engine.Assets.LoadFromDisk(_activeGameId);
-            if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
-            {
-                _engine.Assets.LoadPackFile(cfg.ActivePackPath);
+                UpdateNotification($"Loom.Lite active ({_host.Engine.Clock.NormalFrequencyHz}/{_host.Engine.Clock.CombatFrequencyHz} Hz)");
             }
 
-            ApplyVirtualTrueGearServer(cfg);
-            ApplyBridgesFromConfig(cfg);
+            ApplyBleBridgesLocked(cfg);
         }
 
-        // Aktualizacja ustawień Audio-to-Haptics na żywo bez rozłączania MediaProjection
         lock (_athSync)
         {
             if (_athCapturer != null)
@@ -741,43 +600,15 @@ public sealed class LoomForegroundService : Service
                 }
                 else
                 {
-                    _athCapturer.UpdateSettings(BuildAthSettings(cfg));
+                    _athCapturer.UpdateSettings(LoomRuntimeHost.BuildAthSettings(cfg));
                 }
             }
         }
     }
 
-    private void ApplyBridgesFromConfig(PlayerConfig cfg)
+    private void ApplyBleBridgesLocked(PlayerConfig cfg)
     {
-        if (_engine == null) return;
-        _lastError = null;
-
-        if (_owoBridge != null)
-        {
-            _engine.UnregisterBridge(_owoBridge);
-            _owoBridge.Dispose();
-            _owoBridge = null;
-        }
-
-        if (cfg.OwoEnabled && !string.IsNullOrWhiteSpace(cfg.OwoTargetIp))
-        {
-            try
-            {
-                _owoBridge = new OwoUdpBridge(
-                    cfg.OwoTargetIp,
-                    cfg.OwoTargetPort,
-                    OwoUdpBridge.DefaultDiscoveryPort,
-                    cfg.VirtualOwoListenPort);
-                _owoBridge.Initialize();
-                _engine.RegisterBridge(_owoBridge);
-            }
-            catch (Exception ex)
-            {
-                _lastError = $"OWO Bridge: {ex.Message}";
-                _owoBridge?.Dispose();
-                _owoBridge = null;
-            }
-        }
+        if (_host == null) return;
 
         _configuredBhapticsModel = cfg.BhapticsModel;
         SyncBhapticsBridge(ref _bleBridge, cfg.BhapticsBleEnabled, cfg.BhapticsBleAddress, cfg.BhapticsModel, cfg.BhapticsVestIntensityPct);
@@ -790,7 +621,7 @@ public sealed class LoomForegroundService : Service
             {
                 _trueGearBleBridge = CreateTrueGearBleBridge(cfg);
                 _trueGearBleBridge.Initialize();
-                _engine.RegisterBridge(_trueGearBleBridge);
+                _host.RegisterBridge(_trueGearBleBridge);
             }
             else
             {
@@ -804,13 +635,11 @@ public sealed class LoomForegroundService : Service
         }
         else if (_trueGearBleBridge != null)
         {
-            _engine.UnregisterBridge(_trueGearBleBridge);
+            _host.UnregisterBridge(_trueGearBleBridge);
             _trueGearBleBridge.Dispose();
             _trueGearBleBridge = null;
         }
     }
-
-    private BhapticsDeviceModel _configuredBhapticsModel = BhapticsDeviceModel.TactSuitX40;
 
     private void TryConnectDisconnectedBhapticsFromSystemBluetoothLocked()
     {
@@ -829,14 +658,14 @@ public sealed class LoomForegroundService : Service
         BhapticsDeviceModel model,
         byte intensityPct)
     {
-        if (_engine == null) return;
+        if (_host == null) return;
         string normalizedAddr = address?.Trim() ?? string.Empty;
 
         if (!enabled)
         {
             if (bridge != null)
             {
-                _engine.UnregisterBridge(bridge);
+                _host.UnregisterBridge(bridge);
                 bridge.Dispose();
                 bridge = null;
             }
@@ -858,7 +687,7 @@ public sealed class LoomForegroundService : Service
 
         if (bridge != null)
         {
-            _engine.UnregisterBridge(bridge);
+            _host.UnregisterBridge(bridge);
             bridge.Dispose();
             bridge = null;
         }
@@ -869,7 +698,7 @@ public sealed class LoomForegroundService : Service
             if (!bridge.TryConnectFromSystemBluetooth())
                 bridge.Initialize();
         }
-        _engine.RegisterBridge(bridge);
+        _host.RegisterBridge(bridge);
     }
 
     private void StopAllBhapticsScansLocked()
@@ -888,7 +717,7 @@ public sealed class LoomForegroundService : Service
         bridge.DeviceDiscovered += dev =>
         {
             bool shouldBroadcastNow = false;
-            lock (_runtimeLock)
+            lock (RuntimeLock)
             {
                 int existingIdx = _discoveredBle.FindIndex(d =>
                     string.Equals(d.Address, dev.Address, StringComparison.OrdinalIgnoreCase));
@@ -926,31 +755,6 @@ public sealed class LoomForegroundService : Service
         return bridge;
     }
 
-    private void TriggerTestTactosyArms()
-    {
-        if (_engine == null) return;
-        var leftPkt = LH_EventPacket.CreateKinetic(
-            new Vector3(-1.40f, 0.35f, 0.25f),
-            energy: 0.85f,
-            sharpness: 0.85f,
-            baseFreqHz: 150f,
-            decayMs: 140f,
-            spreadRadius: 0.35f,
-            bus: LH_BusID.WeaponRecoil,
-            zone: LH_ZoneHint.ArmLeft);
-        var rightPkt = LH_EventPacket.CreateKinetic(
-            new Vector3(1.40f, 0.35f, 0.25f),
-            energy: 0.85f,
-            sharpness: 0.85f,
-            baseFreqHz: 150f,
-            decayMs: 140f,
-            spreadRadius: 0.35f,
-            bus: LH_BusID.WeaponRecoil,
-            zone: LH_ZoneHint.ArmRight);
-        _engine.EnqueuePacket(in leftPkt);
-        _engine.EnqueuePacket(in rightPkt);
-    }
-
     private AndroidTrueGearBleBridge CreateTrueGearBleBridge(PlayerConfig cfg)
     {
         var bridge = new AndroidTrueGearBleBridge(this)
@@ -975,28 +779,11 @@ public sealed class LoomForegroundService : Service
         return bridge;
     }
 
-    private void TriggerTestPulse()
-    {
-        if (_engine == null) return;
-        var pkt = LH_EventPacket.CreateKinetic(
-            new Vector3(0f, 0.3f, 1.0f),
-            energy: 0.75f,
-            sharpness: 0.85f,
-            baseFreqHz: 150f,
-            decayMs: 120f,
-            spreadRadius: 0.30f);
-        _engine.EnqueuePacket(in pkt);
-    }
-
     private void StartAudioCaptureFromIntent(Intent? intent)
     {
-        if (intent == null) return;
+        if (intent == null || _host == null) return;
 
-        LoomLiteEngine? engineSnapshot;
-        lock (_runtimeLock)
-        {
-            engineSnapshot = _engine;
-        }
+        LoomLiteEngine? engineSnapshot = _host.Engine;
         if (engineSnapshot == null) return;
 
         int resultCode = intent.GetIntExtra(LoomIpcContract.ExtraProjectionResultCode, (int)Result.Canceled);
@@ -1006,7 +793,7 @@ public sealed class LoomForegroundService : Service
 
         if (resultCode != (int)Result.Ok || projectionData == null)
         {
-            _lastError = "Audio-to-Haptics: missing valid MediaProjection consent.";
+            _host.SetExternalError("Audio-to-Haptics: missing valid MediaProjection consent.");
             return;
         }
 
@@ -1016,11 +803,9 @@ public sealed class LoomForegroundService : Service
 
             try
             {
-                // KROK A (Android 14 API 34): najpierw promocja usługi z TypeMediaProjection
                 _hasActiveMediaProjection = true;
                 PromoteToForeground("Loom.Lite + Audio-to-Haptics active");
 
-                // KROK B: dopiero teraz pobieramy obiekt MediaProjection
                 var mpm = GetSystemService(MediaProjectionService) as MediaProjectionManager;
                 var projection = mpm?.GetMediaProjection(resultCode, projectionData);
                 if (projection == null)
@@ -1028,32 +813,26 @@ public sealed class LoomForegroundService : Service
                     throw new InvalidOperationException("Android returned a null MediaProjection instance.");
                 }
 
-                // KROK C: rejestracja MediaProjection.Callback (wymagane przez Android 14) PRZED AudioPlaybackCapture
                 var callback = new AthProjectionCallback(this);
                 projection.RegisterCallback(callback, new Handler(Looper.MainLooper!));
 
-                // Przypisujemy uchwyty PRZED utworzeniem capturera, aby blok catch -> StopAudioCaptureInternal
-                // gwarantował zwolnienie projection/callback w razie błędu AudioRecord.
                 _mediaProjection = projection;
                 _projectionCallback = callback;
 
-                var cfg = PlayerConfigStore.Load(this);
+                var cfg = LoadQuestConfig();
                 cfg.AudioToHapticsEnabled = true;
                 _currentAudioModeName = cfg.AudioToHapticsMode;
                 _currentAudioAutoGainControl = cfg.AudioToHapticsAutoGainControl;
-                _lastAthPacketsPerSec = 0;
-                var settings = BuildAthSettings(cfg);
+                _host.ResetAthPacketsPerSec();
+                var settings = LoomRuntimeHost.BuildAthSettings(cfg);
 
-                // KROK D: uruchomienie capturera PCM16 Stereo w wątku LH-ATH-Capture
-                var capturer = new Services.AndroidAudioPlaybackCapturer(engineSnapshot, projection, in settings);
-
-                _athCapturer = capturer;
-                _lastError = null;
+                _athCapturer = new AndroidAudioPlaybackCapturer(engineSnapshot, projection, in settings);
+                _host.ClearExternalError();
                 _athTelemetryTimer?.Change(1000, 1000);
             }
             catch (Exception ex)
             {
-                _lastError = $"Audio-to-Haptics: {ex.Message}";
+                _host.SetExternalError($"Audio-to-Haptics: {ex.Message}");
                 StopAudioCaptureInternal(downgradeForeground: true);
             }
         }
@@ -1068,9 +847,9 @@ public sealed class LoomForegroundService : Service
     private void StopAudioCaptureInternal(bool downgradeForeground)
     {
         _athTelemetryTimer?.Change(Timeout.Infinite, Timeout.Infinite);
-        _lastAthPacketsPerSec = 0;
+        _host?.ResetAthPacketsPerSec();
 
-        Services.AndroidAudioPlaybackCapturer? capturer;
+        AndroidAudioPlaybackCapturer? capturer;
         MediaProjection? projection;
         MediaProjection.Callback? callback;
 
@@ -1103,8 +882,8 @@ public sealed class LoomForegroundService : Service
         {
             try
             {
-                int normalHz = _engine?.Clock.NormalFrequencyHz ?? AdaptiveLoomClock.DefaultNormalFrequencyHz;
-                int combatHz = _engine?.Clock.CombatFrequencyHz ?? AdaptiveLoomClock.DefaultCombatFrequencyHz;
+                int normalHz = _host?.Engine?.Clock.NormalFrequencyHz ?? AdaptiveLoomClock.DefaultNormalFrequencyHz;
+                int combatHz = _host?.Engine?.Clock.CombatFrequencyHz ?? AdaptiveLoomClock.DefaultCombatFrequencyHz;
                 PromoteToForeground($"Loom.Lite active ({normalHz}/{combatHz} Hz)");
             }
             catch
@@ -1115,7 +894,7 @@ public sealed class LoomForegroundService : Service
 
     private void ApplyAudioSettingsLive()
     {
-        var cfg = PlayerConfigStore.Load(this);
+        var cfg = LoadQuestConfig();
         _currentAudioModeName = cfg.AudioToHapticsMode;
         _currentAudioAutoGainControl = cfg.AudioToHapticsAutoGainControl;
         lock (_athSync)
@@ -1127,55 +906,10 @@ public sealed class LoomForegroundService : Service
             }
             else
             {
-                _athCapturer.UpdateSettings(BuildAthSettings(cfg));
+                _athCapturer.UpdateSettings(LoomRuntimeHost.BuildAthSettings(cfg));
             }
         }
     }
-
-    private static AudioToHapticsSettings BuildAthSettings(PlayerConfig cfg)
-    {
-        AudioToHapticsMode mode = (cfg.AudioToHapticsMode?.Trim()) switch
-        {
-            "FrequencyWave" => AudioToHapticsMode.FrequencyWave,
-            "Bass" or "SubBassClub" => AudioToHapticsMode.Bass,
-            "SurroundMidSide" => AudioToHapticsMode.SurroundMidSide,
-            "Impact" => AudioToHapticsMode.Impact,
-            "Full" => AudioToHapticsMode.Full,
-            _ => AudioToHapticsMode.BeatPunch360
-        };
-
-        return new AudioToHapticsSettings(
-            Enabled: cfg.AudioToHapticsEnabled,
-            Mode: mode,
-            Sensitivity: Math.Clamp(cfg.AudioToHapticsSensitivityPct / 100f, 0f, 1f),
-            BassGain: Math.Clamp(cfg.AudioToHapticsBassGainPct / 50f, 0f, 2f),
-            AllowImpactEms: cfg.AudioToHapticsAllowEms,
-            AutoPauseOnMod: cfg.AudioToHapticsAutoPauseOnMod,
-            BackIntensity: Math.Clamp(cfg.AudioToHapticsBackPct / 100f, 0f, 1f),
-            AutoGainControl: cfg.AudioToHapticsAutoGainControl,
-            ManualGain: Math.Clamp(cfg.AudioToHapticsManualGainPct / 100f, 0.5f, 4.0f),
-            ManualGate: Math.Clamp(cfg.AudioToHapticsManualGatePct / 100f, 0f, 0.45f),
-            PulseHoldScale: Math.Clamp(cfg.AudioToHapticsPulseHoldPct / 100f, 0.5f, 2.0f),
-            SubBandGain: Math.Clamp(cfg.AudioToHapticsSubEqPct / 100f, 0f, 2.0f),
-            BassBandGain: Math.Clamp(cfg.AudioToHapticsBassEqPct / 100f, 0f, 2.0f),
-            MidBandGain: Math.Clamp(cfg.AudioToHapticsMidEqPct / 100f, 0f, 2.0f),
-            HiBandGain: Math.Clamp(cfg.AudioToHapticsHiEqPct / 100f, 0f, 2.0f));
-    }
-
-    private string ResolveExternalFilePath(string fileName)
-    {
-        string dir = GetExternalFilesDir(null)?.AbsolutePath
-                  ?? FilesDir?.AbsolutePath
-                  ?? CacheDir?.AbsolutePath
-                  ?? Path.GetTempPath();
-        return Path.Combine(dir, fileName);
-    }
-
-    private string GetPacketHistoryFilePath()
-        => _cachedPacketHistoryFilePath ??= ResolveExternalFilePath("packet_history.jsonl");
-
-    private string GetAthTelemetryFilePath()
-        => _cachedAthTelemetryFilePath ??= ResolveExternalFilePath("ath_telemetry.jsonl");
 
     private void OnPacketEnqueued(string? sourceKey)
     {
@@ -1188,93 +922,6 @@ public sealed class LoomForegroundService : Service
         if (_uiAttached && _currentStatusTimerIntervalMs != UiStatusActiveIntervalMs)
         {
             WakeStatusTimerToActive();
-        }
-    }
-
-    private void OnPacketLogged(PacketHistoryEntry entry)
-    {
-        try
-        {
-            if (!_debugLogPacketsToDisk)
-                return;
-
-            string jsonLine = System.Text.Json.JsonSerializer.Serialize(entry);
-            _packetLogChannel.Writer.TryWrite(jsonLine);
-        }
-        catch
-        {
-            // Błąd zapisu diagnostycznego nie przerywa pracy silnika
-        }
-    }
-
-    private async Task PacketLogWriterLoopAsync(CancellationToken ct)
-    {
-        var reader = _packetLogChannel.Reader;
-        var batch = new StringBuilder(4096);
-
-        try
-        {
-            while (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
-            {
-                batch.Clear();
-                while (batch.Length < 16384 && reader.TryRead(out string? line))
-                {
-                    batch.AppendLine(line);
-                }
-
-                if (batch.Length == 0 || !_debugLogPacketsToDisk)
-                    continue;
-
-                string filePath = GetPacketHistoryFilePath();
-                string? parent = Path.GetDirectoryName(filePath);
-                if (!string.IsNullOrEmpty(parent))
-                {
-                    Directory.CreateDirectory(parent);
-                }
-
-                if (File.Exists(filePath))
-                {
-                    var fi = new FileInfo(filePath);
-                    if (fi.Length >= MaxPacketLogBytes)
-                    {
-                        string oldPath = filePath + ".old";
-                        File.Move(filePath, oldPath, overwrite: true);
-                    }
-                }
-
-                await File.AppendAllTextAsync(filePath, batch.ToString(), ct).ConfigureAwait(false);
-            }
-        }
-        catch (global::System.OperationCanceledException)
-        {
-        }
-        catch
-        {
-            // Błędy zapisu debug JSONL nie mogą przerwać pracy :loom_service
-        }
-    }
-
-    private void ClearPacketHistoryOnDisk()
-    {
-        lock (_runtimeLock)
-        {
-            _engine?.ClearPacketHistory();
-        }
-
-        while (_packetLogChannel.Reader.TryRead(out _)) { }
-
-        try
-        {
-            string filePath = GetPacketHistoryFilePath();
-            if (File.Exists(filePath))
-                File.Delete(filePath);
-
-            string oldPath = filePath + ".old";
-            if (File.Exists(oldPath))
-                File.Delete(oldPath);
-        }
-        catch
-        {
         }
     }
 
@@ -1301,163 +948,92 @@ public sealed class LoomForegroundService : Service
         BroadcastStatus(force);
     }
 
+    private RuntimeAthSnapshot ReadAthSnapshot(out int total, out int front, out int back)
+    {
+        total = 0;
+        front = 0;
+        back = 0;
+        lock (_athSync)
+        {
+            if (_athCapturer is not { IsCapturing: true } cap)
+                return default;
+
+            (total, front, back) = cap.ConsumeTelemetryCounters();
+            return new RuntimeAthSnapshot(
+                IsCapturing: true,
+                IsAutoPausedByMod: cap.IsAutoPausedByMod,
+                PeakLevel: cap.CurrentPeakLevel,
+                FrontLevel: cap.CurrentFrontLevel,
+                BackLevel: cap.CurrentBackLevel,
+                SubLevel: cap.CurrentSubLevel,
+                BassLevel: cap.CurrentBassLevel,
+                MidLevel: cap.CurrentMidLevel,
+                HiLevel: cap.CurrentHiLevel,
+                EffectiveGain: cap.CurrentEffectiveGain,
+                LastRmsLeft: cap.LastRmsLeft,
+                LastRmsRight: cap.LastRmsRight);
+        }
+    }
+
     private void RecordAthTelemetrySample()
     {
-        try
+        if (_host == null) return;
+        var ath = ReadAthSnapshot(out int total, out int front, out int back);
+        if (!ath.IsCapturing) return;
+
+        bool tgConnected;
+        byte tgPower;
+        lock (RuntimeLock)
         {
-            bool active;
-            bool paused;
-            int total, front, back;
-            float rmsL, rmsR, sub, bass, mid, hi, frontLvl, backLvl, effGain;
-
-            lock (_athSync)
-            {
-                if (_athCapturer is not { IsCapturing: true } cap)
-                    return;
-
-                active = true;
-                paused = cap.IsAutoPausedByMod;
-                (total, front, back) = cap.ConsumeTelemetryCounters();
-                rmsL = cap.LastRmsLeft;
-                rmsR = cap.LastRmsRight;
-                sub = cap.CurrentSubLevel;
-                bass = cap.CurrentBassLevel;
-                mid = cap.CurrentMidLevel;
-                hi = cap.CurrentHiLevel;
-                frontLvl = cap.CurrentFrontLevel;
-                backLvl = cap.CurrentBackLevel;
-                effGain = cap.CurrentEffectiveGain;
-            }
-
-            if (!active) return;
-
-            _lastAthPacketsPerSec = total;
-
-            byte tgPower;
-            bool tgConnected;
-            lock (_runtimeLock)
-            {
-                tgConnected = _trueGearBleBridge?.IsConnected ?? false;
-                tgPower = _trueGearBleBridge?.LastSentVibroIntensity ?? 0;
-            }
-
-            var sample = new
-            {
-                ts = DateTime.UtcNow.ToString("O"),
-                mode = _currentAudioModeName,
-                autoAgc = _currentAudioAutoGainControl,
-                gain = MathF.Round(effGain, 2),
-                paused,
-                rmsL = MathF.Round(rmsL, 4),
-                rmsR = MathF.Round(rmsR, 4),
-                sub = MathF.Round(sub, 3),
-                bass = MathF.Round(bass, 3),
-                mid = MathF.Round(mid, 3),
-                hi = MathF.Round(hi, 3),
-                front = MathF.Round(frontLvl, 3),
-                back = MathF.Round(backLvl, 3),
-                pkts = total,
-                pktsF = front,
-                pktsB = back,
-                tgConn = tgConnected,
-                tgPower
-            };
-
-            string line = System.Text.Json.JsonSerializer.Serialize(sample) + "\n";
-            string filePath = GetAthTelemetryFilePath();
-
-            lock (_athTelemetryFileLock)
-            {
-                string? parent = Path.GetDirectoryName(filePath);
-                if (!string.IsNullOrEmpty(parent))
-                {
-                    Directory.CreateDirectory(parent);
-                }
-
-                if (File.Exists(filePath))
-                {
-                    var fi = new FileInfo(filePath);
-                    if (fi.Length >= MaxAthTelemetryBytes)
-                    {
-                        File.Move(filePath, filePath + ".old", overwrite: true);
-                    }
-                }
-
-                File.AppendAllText(filePath, line);
-            }
+            tgConnected = _trueGearBleBridge?.IsConnected ?? false;
+            tgPower = _trueGearBleBridge?.LastSentVibroIntensity ?? 0;
         }
-        catch
-        {
-            // Błąd zapisu telemetrii 1 Hz nie może zakłócić pracy :loom_service
-        }
+
+        _host.RecordAthTelemetrySample(
+            in ath,
+            total,
+            front,
+            back,
+            _currentAudioModeName,
+            _currentAudioAutoGainControl,
+            tgConnected,
+            tgPower);
     }
 
     private void BroadcastStatus(bool force = false)
     {
-        if (!_uiAttached) return;
+        if (!_uiAttached || _host == null) return;
 
         try
         {
-            LoomServiceStatusDto dto;
-            bool audioActive;
-            bool audioPausedByMod;
-            float audioPeakLevel;
-            float audioFrontLevel;
-            float audioBackLevel;
-            float audioSubLevel;
-            float audioBassLevel;
-            float audioMidLevel;
-            float audioHiLevel;
-            float audioEffectiveGain;
-
+            RuntimeAthSnapshot ath;
             lock (_athSync)
             {
-                audioActive = _athCapturer?.IsCapturing ?? false;
-                audioPausedByMod = _athCapturer?.IsAutoPausedByMod ?? false;
-                audioPeakLevel = _athCapturer?.CurrentPeakLevel ?? 0f;
-                audioFrontLevel = _athCapturer?.CurrentFrontLevel ?? 0f;
-                audioBackLevel = _athCapturer?.CurrentBackLevel ?? 0f;
-                audioSubLevel = _athCapturer?.CurrentSubLevel ?? 0f;
-                audioBassLevel = _athCapturer?.CurrentBassLevel ?? 0f;
-                audioMidLevel = _athCapturer?.CurrentMidLevel ?? 0f;
-                audioHiLevel = _athCapturer?.CurrentHiLevel ?? 0f;
-                audioEffectiveGain = _athCapturer?.CurrentEffectiveGain ?? 1.0f;
+                ath = new RuntimeAthSnapshot(
+                    IsCapturing: _athCapturer?.IsCapturing ?? false,
+                    IsAutoPausedByMod: _athCapturer?.IsAutoPausedByMod ?? false,
+                    PeakLevel: _athCapturer?.CurrentPeakLevel ?? 0f,
+                    FrontLevel: _athCapturer?.CurrentFrontLevel ?? 0f,
+                    BackLevel: _athCapturer?.CurrentBackLevel ?? 0f,
+                    SubLevel: _athCapturer?.CurrentSubLevel ?? 0f,
+                    BassLevel: _athCapturer?.CurrentBassLevel ?? 0f,
+                    MidLevel: _athCapturer?.CurrentMidLevel ?? 0f,
+                    HiLevel: _athCapturer?.CurrentHiLevel ?? 0f,
+                    EffectiveGain: _athCapturer?.CurrentEffectiveGain ?? 1.0f,
+                    LastRmsLeft: _athCapturer?.LastRmsLeft ?? 0f,
+                    LastRmsRight: _athCapturer?.LastRmsRight ?? 0f);
             }
 
-            bool isLiveActive;
-            lock (_runtimeLock)
+            RuntimeHardwareStatusSnapshot hardware;
+            lock (RuntimeLock)
             {
-                var stats = _engine?.Safety.GetStats() ?? default;
-                long historyGen = _engine?.PacketHistoryGeneration ?? 0;
-                if (historyGen != _cachedHistoryGeneration)
-                {
-                    _cachedRecentLogLines = _engine?.GetRecentPacketHistory(25)
-                        .Select(e => e.ToSummaryLine())
-                        .ToList() ?? new List<string>();
-                    _cachedHistoryGeneration = historyGen;
-                }
-
-                bool hasNonZeroPreview = false;
-                string previewBase64 = string.Empty;
-                if (_uiAttached && _engine != null)
-                {
-                    hasNonZeroPreview = _engine.TryConsumeLiveVestPreview42(_liveVestPreviewScratch);
-                    previewBase64 = hasNonZeroPreview
-                        ? Convert.ToBase64String(_liveVestPreviewScratch)
-                        : AllZeroVestPreviewBase64;
-                }
-
                 bool bleScanning = (_bleBridge?.IsScanning ?? false)
                                 || (_tactosyLeftBridge?.IsScanning ?? false)
                                 || (_tactosyRightBridge?.IsScanning ?? false);
                 bool trueGearScanning = _trueGearBleBridge?.IsScanning ?? false;
-                int activeVoices = _engine?.ActiveVoiceCount ?? 0;
-                isLiveActive = audioActive || activeVoices > 0 || hasNonZeroPreview || bleScanning || trueGearScanning;
 
-                dto = new LoomServiceStatusDto
+                hardware = new RuntimeHardwareStatusSnapshot
                 {
-                    EngineRunning = _engine != null,
-                    KillSwitchActive = stats.KillSwitchActive,
                     BleConnected = _bleBridge?.IsConnected ?? false,
                     BleScanning = bleScanning,
                     BleBatteryPct = _bleBridge?.BatteryLevelPct ?? 0,
@@ -1469,7 +1045,6 @@ public sealed class LoomForegroundService : Service
                     TactosyRightConnected = _tactosyRightBridge?.IsConnected ?? false,
                     TactosyRightBatteryPct = _tactosyRightBridge?.BatteryLevelPct ?? 0,
                     TactosyRightHasBattery = _tactosyRightBridge?.HasBatteryReading ?? false,
-                    OwoConnected = _owoBridge?.IsConnected ?? false,
                     TrueGearConnected = _trueGearBleBridge?.IsConnected ?? false,
                     TrueGearScanning = trueGearScanning,
                     TrueGearBatteryPct = _trueGearBleBridge?.BatteryLevelPct ?? 0,
@@ -1478,35 +1053,17 @@ public sealed class LoomForegroundService : Service
                     TrueGearLeftArmEmsBatteryPct = _trueGearBleBridge?.LastTelemetry?.LeftArmBatteryPct ?? 0,
                     TrueGearRightArmEmsConnected = _trueGearBleBridge?.LastTelemetry?.RightArmEmsConnected ?? false,
                     TrueGearRightArmEmsBatteryPct = _trueGearBleBridge?.LastTelemetry?.RightArmBatteryPct ?? 0,
-                    AudioCaptureActive = audioActive,
-                    AudioAutoPausedByMod = audioPausedByMod,
-                    AudioPeakLevel = audioPeakLevel,
-                    AudioFrontLevel = audioFrontLevel,
-                    AudioBackLevel = audioBackLevel,
-                    AudioSubLevel = audioSubLevel,
-                    AudioBassLevel = audioBassLevel,
-                    AudioMidLevel = audioMidLevel,
-                    AudioHiLevel = audioHiLevel,
-                    AudioEffectiveGain = audioEffectiveGain,
-                    AudioAutoGainControl = _currentAudioAutoGainControl,
-                    AudioPacketsPerSec = audioActive ? _lastAthPacketsPerSec : 0,
-                    ClockMode = _engine?.Clock.CurrentMode.ToString() ?? "Idle",
-                    ActiveGameId = _activeGameId,
-                    ActiveVoices = activeVoices,
-                    ReceivedPackets = (_udpReceiver?.ReceivedPacketCount ?? 0)
-                                    + (_bhapticsServer?.ProcessedMessageCount ?? 0)
-                                    + (_owoServer?.ReceivedMessageCount ?? 0)
-                                    + (_trueGearServer?.ProcessedMessageCount ?? 0),
-                    PeakChargeUc = stats.PeakChargeUc,
-                    LastError = _lastError,
-                    PacketHistoryFilePath = GetPacketHistoryFilePath(),
-                    RecentPacketLogs = _cachedRecentLogLines,
-                    DiscoveredBleDevices = _discoveredBle.ToList(),
-                    LiveVestPreviewBase64 = previewBase64
+                    DiscoveredBleDevices = _discoveredBle.ToList()
                 };
             }
 
-            // Adaptacyjna kadencja timera UI: 160 ms podczas aktywności / 1000 ms w bezczynności
+            var dto = _host.BuildStatusDto(
+                includeLivePreview: _uiAttached,
+                in ath,
+                _currentAudioAutoGainControl,
+                hardware,
+                out bool isLiveActive);
+
             if (_uiAttached)
             {
                 SetStatusTimerInterval(isLiveActive ? UiStatusActiveIntervalMs : UiStatusIdleIntervalMs);
@@ -1529,7 +1086,6 @@ public sealed class LoomForegroundService : Service
         }
         catch
         {
-            // Ignorujemy błędy broadcastu podczas zamykania
         }
     }
 
@@ -1546,8 +1102,6 @@ public sealed class LoomForegroundService : Service
                 (true, true) => ForegroundService.TypeConnectedDevice | ForegroundService.TypeMediaProjection,
                 (true, false) => ForegroundService.TypeConnectedDevice,
                 (false, true) => ForegroundService.TypeMediaProjection,
-                // Android 14 (API 34) wymaga jawnego typu FGS — przed przyznaniem BLUETOOTH_CONNECT
-                // lub dla użytkowników OWO Wi-Fi-only używamy zadeklarowanego w manifeście TypeSpecialUse.
                 (false, false) => ForegroundService.TypeSpecialUse
             };
         }
@@ -1605,7 +1159,6 @@ public sealed class LoomForegroundService : Service
         }
         catch
         {
-            // Zapobiega crashowi usługi w przypadku ograniczeń systemowych FGS
         }
     }
 
@@ -1664,31 +1217,21 @@ public sealed class LoomForegroundService : Service
         _athTelemetryTimer?.Dispose();
         StopAudioCaptureInternal(downgradeForeground: false);
         _isForegroundPromoted = false;
-        _virtualTrueGearPort = -1;
 
-        try
+        lock (RuntimeLock)
         {
-            _packetLogChannel.Writer.TryComplete();
-            _packetLogCts?.Cancel();
-            _packetLogCts?.Dispose();
-        }
-        catch
-        {
-        }
-
-        lock (_runtimeLock)
-        {
-            _udpReceiver?.Dispose();
-            _bhapticsServer?.Dispose();
-            _owoServer?.Dispose();
-            _trueGearServer?.Dispose();
-            _owoBridge?.Dispose();
             _bleBridge?.Dispose();
             _tactosyLeftBridge?.Dispose();
             _tactosyRightBridge?.Dispose();
             _trueGearBleBridge?.Dispose();
-            _engine?.Dispose();
+            _bleBridge = null;
+            _tactosyLeftBridge = null;
+            _tactosyRightBridge = null;
+            _trueGearBleBridge = null;
         }
+
+        _host?.Dispose();
+        _host = null;
         base.OnDestroy();
     }
 }

@@ -6,7 +6,6 @@ using System.Text.Json;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.HAL;
-using LibreHaptics.HAL.Android;
 using LibreHaptics.Ingress.Lite;
 using LibreHaptics.Loom.Lite;
 

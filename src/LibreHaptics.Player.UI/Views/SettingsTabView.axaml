@@ -1,0 +1,232 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.UI.ViewModels"
+             x:Class="LibreHaptics.Player.UI.Views.SettingsTabView"
+             x:DataType="vm:MainViewModel">
+
+  <Border Padding="12">
+    <DockPanel LastChildFill="True">
+
+      <!-- Sticky Top Action Header -->
+      <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10" Margin="0,0,0,12">
+        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="SETTINGS" Classes="title" />
+          <TextBlock Text="Repository, safety limits, mixer, desktop &amp; runtime" Classes="muted" />
+        </StackPanel>
+
+        <Button Grid.Column="1"
+                Classes="lh-btn-warning"
+                Command="{Binding OpenSupportLinkCommand}"
+                VerticalAlignment="Center"
+                Padding="10,6"
+                ToolTip.Tip="https://buymeacoffee.com/WeaVR">
+          <StackPanel Spacing="1">
+            <TextBlock Text="SUPPORT ON BUY ME A COFFEE"
+                       FontSize="10"
+                       FontWeight="Bold"
+                       LetterSpacing="0.6" />
+            <TextBlock Text="buymeacoffee.com/WeaVR · help grow the project"
+                       FontSize="9"
+                       FontFamily="monospace"
+                       Opacity="0.85" />
+          </StackPanel>
+        </Button>
+
+        <Button Grid.Column="2" Classes="lh-btn" Content="REVERT" Command="{Binding RevertSettingsCommand}" VerticalAlignment="Center" />
+        <Button Grid.Column="3" Classes="lh-btn-primary" Content="SAVE &amp; APPLY" Command="{Binding SaveSettingsCommand}" VerticalAlignment="Center" />
+      </Grid>
+
+      <!-- Feedback Banner -->
+      <Border DockPanel.Dock="Top"
+              Background="#081C10"
+              BorderBrush="#22C55E"
+              BorderThickness="1"
+              CornerRadius="0"
+              Padding="10,6"
+              Margin="0,0,0,10"
+              IsVisible="{Binding HasSettingsFeedback}">
+        <TextBlock Text="{Binding SettingsFeedbackText}"
+                   FontSize="11"
+                   FontFamily="monospace"
+                   Foreground="#4ADE80" />
+      </Border>
+
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="12">
+
+          <!-- Desktop & Tray Settings (PC only) -->
+          <Border Classes="card" IsVisible="{Binding ShowDesktopSettings}">
+            <StackPanel Spacing="8">
+              <TextBlock Text="DESKTOP, TRAY &amp; INGRESS" Classes="section" />
+              <CheckBox Content="Minimize to system tray when closing window (X)"
+                        IsChecked="{Binding MinimizeToTrayOnClose}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+              <CheckBox Content="Start minimized in system tray"
+                        IsChecked="{Binding StartMinimized}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+              <CheckBox Content="Launch LibreHaptics automatically on OS login"
+                        IsChecked="{Binding AutostartWithOs}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+
+              <Border Height="1" Background="{StaticResource LhBorderSubtle}" Margin="0,2" />
+
+              <CheckBox Content="Enable 128 KB Shared Memory IPC (native PC mods / Creator)"
+                        IsChecked="{Binding EnableSharedMemoryIpc}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+              <WrapPanel Orientation="Horizontal">
+                <CheckBox Content="bHaptics Emulator (:15881)"
+                          Margin="0,0,16,4"
+                          IsChecked="{Binding EnableBhapticsEmulator}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+                <CheckBox Content="TrueGear Emulator (:18233)"
+                          Margin="0,0,16,4"
+                          IsChecked="{Binding EnableTrueGearEmulator}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+                <CheckBox Content="OWO Emulator (:54020)"
+                          Margin="0,0,0,4"
+                          IsChecked="{Binding EnableOwoEmulator}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+              </WrapPanel>
+              <TextBlock Text="{Binding GlobalHotkeyStatusText, StringFormat='Global Emergency Stop Hotkey: {0}'}"
+                         Classes="muted"
+                         FontSize="11"
+                         FontFamily="monospace" />
+            </StackPanel>
+          </Border>
+
+          <!-- GitHub Catalog & Packs -->
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Text="GAME REPOSITORY (GITHUB)" Classes="section" />
+              <TextBlock Text="Catalog URL" FontSize="12" Foreground="{StaticResource LhTextSecondary}" />
+              <TextBox Classes="lh-input"
+                       Watermark="{Binding CatalogUrlWatermark}"
+                       Text="{Binding GameCatalogUrl}" />
+              <TextBlock Text="Packs folder" FontSize="12" Foreground="{StaticResource LhTextSecondary}" Margin="0,4,0,0" />
+              <TextBox Classes="lh-input"
+                       Watermark="{Binding PacksDirectoryWatermark}"
+                       Text="{Binding PacksDirectory}" />
+              <TextBlock Text="Active pack" FontSize="12" Foreground="{StaticResource LhTextSecondary}" Margin="0,4,0,0" />
+              <ComboBox Classes="lh-combo"
+                        HorizontalAlignment="Stretch"
+                        ItemsSource="{Binding AvailablePackOptions}"
+                        SelectedItem="{Binding SelectedPackOption}" />
+              <TextBlock Text="{Binding ActiveGameSettingsLabel}"
+                         Classes="muted"
+                         FontFamily="monospace" />
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                <Button Classes="lh-btn-primary"
+                        Content="REFRESH GITHUB"
+                        Command="{Binding RefreshCatalogCommand}" />
+                <Button Classes="lh-btn"
+                        Content="RESET DEFAULT URL"
+                        Command="{Binding ResetDefaultCatalogUrlCommand}" />
+                <Button Classes="lh-btn"
+                        Content="CLEAR CACHE"
+                        Command="{Binding ClearCatalogCacheCommand}" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Mixer Buses -->
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="MIXER BUSES" Classes="section" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="lh-btn" Padding="10,4" Content="RESET" Command="{Binding ResetMixerBusesCommand}" />
+              </Grid>
+              <Grid ColumnDefinitions="130,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="CRITICAL IMPACT" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="150" Value="{Binding BusGainCriticalPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding BusGainCriticalPct, StringFormat='{}{0}%'}" Classes="fader-value" />
+              </Grid>
+              <Grid ColumnDefinitions="130,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="WEAPON RECOIL" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="150" Value="{Binding BusGainRecoilPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding BusGainRecoilPct, StringFormat='{}{0}%'}" Classes="fader-value" />
+              </Grid>
+              <Grid ColumnDefinitions="130,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="ENVIRONMENT" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="150" Value="{Binding BusGainEnvPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding BusGainEnvPct, StringFormat='{}{0}%'}" Classes="fader-value" />
+              </Grid>
+              <Grid ColumnDefinitions="130,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="PLAYER VITALS" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="150" Value="{Binding BusGainVitalsPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding BusGainVitalsPct, StringFormat='{}{0}%'}" Classes="fader-value" />
+              </Grid>
+              <Grid ColumnDefinitions="130,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="UI FEEDBACK" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="150" Value="{Binding BusGainUiPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding BusGainUiPct, StringFormat='{}{0}%'}" Classes="fader-value" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <!-- EMS Safety -->
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Text="EMS SAFETY (IEC 60601-2-10)" Classes="section" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="Max EMS current (limit 80 mA)" FontSize="12" Foreground="{StaticResource LhTextSecondary}" />
+                <TextBlock Grid.Column="1" Text="{Binding EmsMaxCurrentMa, StringFormat='{}{0:F0} mA'}" FontSize="12" FontFamily="monospace" FontWeight="SemiBold" Foreground="{StaticResource LhAccent}" />
+              </Grid>
+              <Slider Minimum="0" Maximum="80" Value="{Binding EmsMaxCurrentMa}" />
+              <TextBlock Text="{Binding PeakChargeUc, StringFormat='Peak charge: {0:F2} / 25.0 µC'}" Classes="muted" FontFamily="monospace" />
+            </StackPanel>
+          </Border>
+
+          <!-- System & DSP Clock -->
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <TextBlock Text="SYSTEM &amp; DSP CLOCK" Classes="section" />
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Text="Normal clock" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <ComboBox Classes="lh-combo"
+                            HorizontalAlignment="Stretch"
+                            ItemsSource="{Binding NormalClockOptions}"
+                            SelectedIndex="{Binding SelectedNormalClockIndex}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Combat clock" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <ComboBox Classes="lh-combo"
+                            HorizontalAlignment="Stretch"
+                            ItemsSource="{Binding CombatClockOptions}"
+                            SelectedIndex="{Binding SelectedCombatClockIndex}" />
+                </StackPanel>
+              </Grid>
+
+              <TextBlock Text="Note: stock defaults are 250 Hz Normal / 500 Hz Combat (0 Hz Idle)."
+                         FontSize="11"
+                         Foreground="{StaticResource LhWarning}"
+                         TextWrapping="Wrap" />
+
+              <TextBlock Text="Ports: UDP 19800 · WS 15881 / 18233 · UDP 54020"
+                         TextWrapping="Wrap"
+                         Classes="muted" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0"
+                           Text="{Binding ActiveVoices, StringFormat='Active voices: {0}'}"
+                           FontSize="12"
+                           FontFamily="monospace"
+                           Foreground="{StaticResource LhTextSecondary}"
+                           VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="lh-btn"
+                        IsVisible="{Binding ShowBatteryExemption}"
+                        Content="BATTERY EXEMPTION"
+                        Command="{Binding RequestBatteryExemptionCommand}" />
+              </Grid>
+              <CheckBox Content="Save packet log to disk (JSONL)"
+                        IsChecked="{Binding DebugLogPacketsToDisk}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+            </StackPanel>
+          </Border>
+
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+  </Border>
+</UserControl>

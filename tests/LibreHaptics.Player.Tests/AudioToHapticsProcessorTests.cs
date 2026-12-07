@@ -1,6 +1,5 @@
 using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
-using LibreHaptics.HAL.Android;
 using LibreHaptics.Loom.Lite;
 
 namespace LibreHaptics.Player.Tests;

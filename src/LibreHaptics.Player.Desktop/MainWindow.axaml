@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibreHaptics.Player.UI.ViewModels"
+        xmlns:views="using:LibreHaptics.Player.UI.Views"
+        x:Class="LibreHaptics.Player.Desktop.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="LibreHaptics Player"
+        Width="1280"
+        Height="760"
+        MinWidth="960"
+        MinHeight="620"
+        Background="#0D1117">
+  <views:MainView />
+</Window>

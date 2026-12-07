@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using System.Text;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.Loom.Lite;
@@ -51,6 +50,7 @@ public sealed class UdpEventReceiver : IDisposable
         try
         {
             client = new UdpClient(_bindAddress.AddressFamily);
+            PacketBatchDispatcher.DisableWindowsUdpConnReset(client.Client);
             client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             client.Client.Bind(new IPEndPoint(_bindAddress, _listenPort));
 
@@ -111,83 +111,10 @@ public sealed class UdpEventReceiver : IDisposable
         for (int i = 0; i < count; i++)
         {
             var slice = data.Slice(i * packetSize, packetSize);
-            var packet = MemoryMarshal.Read<LH_EventPacket>(slice);
-
-            if (packet.payload_type == LH_PayloadType.Control)
-            {
-                HandleControlPacket(slice, in packet);
-                ReceivedPacketCount++;
-                continue;
-            }
-
-            if (packet.payload_type is not (LH_PayloadType.Parametric or LH_PayloadType.PcmStream or LH_PayloadType.Legacy))
-            {
-                // Kompatybilność w przód (Postel's Law): nieznane typy payload_type są bezpiecznie ignorowane
-                ReceivedPacketCount++;
-                continue;
-            }
-
-            uint effectHash = packet.payload_type == LH_PayloadType.Parametric ? packet.effect_hash : 0u;
-
-            if (effectHash != 0u &&
-                (packet.flags & LH_Flags.StopByHash) == 0 &&
-                overriddenHashesInDatagram != null &&
-                overriddenHashesInDatagram.Contains(effectHash))
-            {
-                ReceivedPacketCount++;
-                continue;
-            }
-
-            bool overridden = _engine.EnqueuePacketWithAssetOverride(in packet);
-            if (overridden && effectHash != 0u)
-            {
-                overriddenHashesInDatagram ??= new HashSet<uint>(2);
-                overriddenHashesInDatagram.Add(effectHash);
-            }
-
+            PacketBatchDispatcher.DispatchPacket(_engine, slice, ref overriddenHashesInDatagram, ActiveGameAnnounced);
             ReceivedPacketCount++;
         }
         return count;
-    }
-
-    private void HandleControlPacket(ReadOnlySpan<byte> rawPacket64, in LH_EventPacket packet)
-    {
-        if (rawPacket64.Length < LH_EventPacket.PacketSizeBytes) return;
-        var op = (LH_ControlOp)rawPacket64[36]; // offset 0x24
-
-        switch (op)
-        {
-            case LH_ControlOp.SetActiveGame:
-            {
-                // Bajty 0x28..0x3F (24 bajty): nazwa/ID aktywnej gry w ASCII/UTF-8 (null-terminated)
-                var idBytes = rawPacket64.Slice(40, 24);
-                int nullIdx = idBytes.IndexOf((byte)0);
-                if (nullIdx >= 0) idBytes = idBytes.Slice(0, nullIdx);
-
-                string gameId = Encoding.UTF8.GetString(idBytes).Trim();
-                if (!string.IsNullOrWhiteSpace(gameId))
-                {
-                    try
-                    {
-                        ActiveGameAnnounced?.Invoke(gameId);
-                    }
-                    catch
-                    {
-                        // Błąd subskrybenta nie może zakłócać odbiornika UDP
-                    }
-                }
-                break;
-            }
-
-            case LH_ControlOp.StopByHash:
-            {
-                if (packet.effect_hash != 0u)
-                {
-                    _engine.StopByHash(packet.effect_hash);
-                }
-                break;
-            }
-        }
     }
 
     /// <summary>

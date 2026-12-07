@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
-using LibreHaptics.HAL.Android;
 using LibreHaptics.Ingress.Lite;
 using LibreHaptics.Loom.Lite;
 

@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFrameworks>net8.0;net8.0-windows10.0.19041.0</TargetFrameworks>
+    <AssemblyName>LibreHaptics</AssemblyName>
+    <Version>0.5.1</Version>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0-windows10.0.19041.0'">
+    <DefineConstants>$(DefineConstants);WINDOWS_DESKTOP</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <DefineConstants>$(DefineConstants);LINUX_DESKTOP</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.9" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Ingress.Lite\LibreHaptics.Ingress.Lite.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.Core\LibreHaptics.Player.Core.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.UI\LibreHaptics.Player.UI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <ProjectReference Include="..\LibreHaptics.HAL.Linux\LibreHaptics.HAL.Linux.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows10.0.19041.0'">
+    <ProjectReference Include="..\LibreHaptics.HAL.Windows\LibreHaptics.HAL.Windows.csproj" />
+  </ItemGroup>
+
+</Project>

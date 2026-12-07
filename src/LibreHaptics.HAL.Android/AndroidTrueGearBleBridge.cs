@@ -3,6 +3,7 @@ using Android.Bluetooth;
 using Android.Bluetooth.LE;
 using Android.Content;
 using Java.Util;
+using LibreHaptics.HAL;
 using LibreHaptics.Loom.HVBAP;
 
 namespace LibreHaptics.HAL.Android;

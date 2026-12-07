@@ -1,0 +1,252 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.UI.ViewModels"
+             xmlns:abs="using:LibreHaptics.Player.Core.Abstractions"
+             xmlns:controls="using:LibreHaptics.Player.UI.Controls"
+             x:Class="LibreHaptics.Player.UI.Views.AudioToHapticsTabView"
+             x:DataType="vm:MainViewModel">
+
+  <Border Padding="12">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="12">
+
+        <!-- Header Card: Enable + Audio Device (PC) + DSP Mode -->
+        <Border Classes="card">
+          <StackPanel Spacing="10">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <StackPanel Grid.Column="0" Spacing="1">
+                <TextBlock Text="AUDIO TO HAPTICS" FontSize="13" FontWeight="Bold" LetterSpacing="1.0" Foreground="{StaticResource LhTextPrimary}" />
+                <TextBlock Text="Real-time system audio fallback DSP (ATH v3)" FontSize="11" Foreground="{StaticResource LhTextMuted}" />
+              </StackPanel>
+              <Border Grid.Column="1"
+                      Classes="badge"
+                      Background="{StaticResource LhBgElevated}"
+                      VerticalAlignment="Center">
+                <TextBlock Text="{Binding AudioToHaptics.StatusBadgeText}" FontSize="10" FontFamily="monospace" FontWeight="SemiBold" Foreground="{StaticResource LhAccent}" />
+              </Border>
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="10">
+              <CheckBox Grid.Column="0"
+                        Content="Enable Audio to Haptics"
+                        IsChecked="{Binding AudioToHaptics.IsEnabled}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+
+              <ComboBox Grid.Column="1"
+                        Classes="lh-combo"
+                        MinWidth="210"
+                        MaxWidth="280"
+                        IsVisible="{Binding ShowAudioDeviceSelector}"
+                        ItemsSource="{Binding AudioToHaptics.AvailableAudioDevices}"
+                        SelectedItem="{Binding AudioToHaptics.SelectedAudioDevice}">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate DataType="abs:AudioCaptureDeviceInfo">
+                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+
+              <Button Grid.Column="2"
+                      Classes="lh-btn"
+                      Content="REFRESH"
+                      Padding="10,4"
+                      IsVisible="{Binding ShowAudioDeviceSelector}"
+                      IsEnabled="{Binding !AudioToHaptics.IsRefreshingAudioDevices}"
+                      Command="{Binding AudioToHaptics.RefreshAudioDevicesCommand}" />
+
+              <ComboBox Grid.Column="3"
+                        Classes="lh-combo"
+                        MinWidth="190"
+                        ItemsSource="{Binding AudioToHaptics.AvailableModes}"
+                        SelectedIndex="{Binding AudioToHaptics.SelectedModeIndex}" />
+            </Grid>
+
+            <TextBlock Text="{Binding AudioToHaptics.SelectedModeDescription}"
+                       Classes="muted"
+                       FontSize="11"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <!-- Primary Console Deck: MIX & BALANCE + Live 2D Vest Matrix -->
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+          <Border Grid.Column="0" Classes="card" Padding="12">
+            <StackPanel Spacing="9">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="MIX &amp; BALANCE" Classes="section" VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="lh-btn"
+                        Content="RESET MIX"
+                        Padding="10,4"
+                        Command="{Binding AudioToHaptics.ResetMixCommand}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                <TextBlock Grid.Column="0" Text="SENSITIVITY" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.SensitivityPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.SensitivityPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                <TextBlock Grid.Column="0" Text="BASS BOOST" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.BassGainPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BassGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="118,*,42" ColumnSpacing="10">
+                <TextBlock Grid.Column="0" Text="REAR 360°" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding AudioToHaptics.BackGainPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BackGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Border Height="1" Background="{StaticResource LhBorderSubtle}" Margin="0,2" />
+
+              <WrapPanel Orientation="Horizontal">
+                <CheckBox Content="EMS"
+                          Margin="0,0,16,4"
+                          IsChecked="{Binding AudioToHaptics.AllowImpactEms}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+                <CheckBox Content="Auto-pause on mod"
+                          Margin="0,0,16,4"
+                          IsChecked="{Binding AudioToHaptics.AutoPauseOnMod}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+                <CheckBox Content="Auto-AGC"
+                          Margin="0,0,0,4"
+                          IsChecked="{Binding AudioToHaptics.AutoGainControl}"
+                          Foreground="{StaticResource LhTextPrimary}" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="1" Classes="card" Padding="10">
+            <StackPanel Spacing="6" VerticalAlignment="Center">
+              <controls:VestMatrixControl Width="204"
+                                          Height="150"
+                                          VestLevels="{Binding LiveVestLevels}" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0"
+                           Text="{Binding ActiveVestChannelsText}"
+                           FontSize="10"
+                           FontFamily="monospace"
+                           Foreground="{StaticResource LhTextMuted}" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding AudioToHaptics.FrontBackTelemetryText}"
+                           FontSize="10"
+                           FontFamily="monospace"
+                           Foreground="{StaticResource LhAccent}" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <!-- Signal Meter + Live Band Telemetry -->
+        <Border Classes="card" Padding="10">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+              <TextBlock Grid.Column="0"
+                         Text="SIGNAL"
+                         FontSize="10"
+                         FontFamily="monospace"
+                         FontWeight="Bold"
+                         Foreground="{StaticResource LhTextSecondary}"
+                         VerticalAlignment="Center" />
+              <ProgressBar Grid.Column="1"
+                           Minimum="0"
+                           Maximum="100"
+                           Value="{Binding AudioToHaptics.LivePeakLevelPct}"
+                           Height="6"
+                           VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2"
+                         Text="{Binding AudioToHaptics.LivePeakLevelPct, StringFormat='{}{0:F1}%'}"
+                         FontSize="10"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhAccent}"
+                         VerticalAlignment="Center" />
+            </Grid>
+
+            <TextBlock Text="{Binding AudioToHaptics.BandTelemetryText}"
+                       FontSize="10"
+                       FontFamily="monospace"
+                       Foreground="{StaticResource LhTextMuted}"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <!-- Full Console Deck: Directly Visible Dynamics + 4-Band EQ Side-by-Side -->
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+
+          <Border Grid.Column="0" Classes="card" Padding="12">
+            <StackPanel Spacing="8">
+              <TextBlock Text="DYNAMICS" Classes="section" />
+              <TextBlock Text="Disable Auto-AGC above to unlock Gain &amp; Noise Gate."
+                         Classes="muted"
+                         FontSize="11"
+                         TextWrapping="Wrap" />
+
+              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+                <TextBlock Grid.Column="0" Text="GAIN" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="50" Maximum="400" Value="{Binding AudioToHaptics.ManualGainPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+                <TextBlock Grid.Column="0" Text="NOISE GATE" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="45" Value="{Binding AudioToHaptics.ManualGatePct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGatePct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="PULSE HOLD" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding AudioToHaptics.PulseHoldPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.PulseHoldPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Border Grid.Column="1" Classes="card" Padding="12">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="4-BAND EQ" Classes="section" VerticalAlignment="Center" />
+                <Button Grid.Column="1"
+                        Classes="lh-btn"
+                        Padding="10,4"
+                        Content="RESET TUNING"
+                        Command="{Binding AudioToHaptics.ResetManualTuningCommand}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="SUB 20-70" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.SubEqPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.SubEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="BASS 70-185" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.BassEqPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.BassEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="MID 185-950" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.MidEqPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.MidEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+
+              <Grid ColumnDefinitions="92,*,44" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="HI 1.2k-4.8k" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="200" Value="{Binding AudioToHaptics.HiEqPct}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.HiEqPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </Grid>
+
+        <TextBlock Text="ATH telemetry samples are logged to ath_telemetry.jsonl when active."
+                   Classes="muted"
+                   FontSize="10"
+                   FontFamily="monospace" />
+
+      </StackPanel>
+    </ScrollViewer>
+  </Border>
+</UserControl>

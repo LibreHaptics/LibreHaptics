@@ -1,21 +1,13 @@
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using LibreHaptics.Player.Core.Abstractions;
+using LibreHaptics.Player.Core.Services;
 
 namespace LibreHaptics.Player.Quest.Services;
 
 /// <summary>
-/// Wynik operacji instalacji lub deinstalacji pakietu APK raportowany z systemowego <see cref="PackageInstaller"/>.
-/// </summary>
-public sealed record ApkOperationResult(
-    string? GameId,
-    bool Success,
-    bool IsSignatureMismatch,
-    string? ErrorMessage);
-
-/// <summary>
-/// Instalator i deinstalator pakietów APK dla Meta Quest (Android 10–14) oparty na oficjalnym API <see cref="PackageInstaller"/>.
-/// Obsługuje detekcję konfliktu podpisu APK, odczyt zainstalowanej wersji oraz uruchamianie gier z poziomu panelu Player Lite.
+/// Meta Quest APK installer/uninstaller backed by Android PackageInstaller.
 /// </summary>
 public static class AndroidApkInstallerService
 {

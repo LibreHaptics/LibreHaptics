@@ -1,8 +1,9 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using LibreHaptics.Player.Quest.ViewModels;
-using LibreHaptics.Player.Quest.Views;
+using LibreHaptics.Player.Quest.Services;
+using LibreHaptics.Player.UI.ViewModels;
+using LibreHaptics.Player.UI.Views;
 
 namespace LibreHaptics.Player.Quest;
 
@@ -10,6 +11,8 @@ public sealed class App : Avalonia.Application
 {
     internal static MainViewModel? SharedViewModel { get; private set; }
     internal static MainView? SharedMainView { get; private set; }
+    internal static QuestAppPaths? SharedPaths { get; private set; }
+    internal static QuestGamePlatformInstaller? SharedInstaller { get; private set; }
 
     public override void Initialize()
     {
@@ -18,12 +21,29 @@ public sealed class App : Avalonia.Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var vm = SharedViewModel ?? new MainViewModel();
-        SharedViewModel = vm;
-        if (MainActivity.CurrentInstance != null)
+        var activity = MainActivity.CurrentInstance;
+        MainViewModel vm;
+
+        if (SharedViewModel != null)
         {
-            MainActivity.CurrentInstance.ViewModel = vm;
+            vm = SharedViewModel;
+        }
+        else if (activity != null)
+        {
+            var paths = new QuestAppPaths(activity);
+            var installer = new QuestGamePlatformInstaller(activity);
+            SharedPaths = paths;
+            SharedInstaller = installer;
+            vm = new MainViewModel(activity, paths, activity, installer);
+            SharedViewModel = vm;
+            activity.ViewModel = vm;
+            activity.Installer = installer;
             vm.LoadFromDisk();
+        }
+        else
+        {
+            vm = new MainViewModel();
+            SharedViewModel = vm;
         }
 
         if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
@@ -31,9 +51,9 @@ public sealed class App : Avalonia.Application
             var mainView = new MainView { DataContext = vm };
             SharedMainView = mainView;
             singleView.MainView = mainView;
-            if (MainActivity.CurrentInstance != null)
+            if (activity != null)
             {
-                MainActivity.CurrentInstance.RootVisual = mainView;
+                activity.RootVisual = mainView;
             }
         }
 

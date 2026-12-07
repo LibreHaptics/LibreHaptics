@@ -1,0 +1,61 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.UI.ViewModels"
+             xmlns:views="using:LibreHaptics.Player.UI.Views"
+             x:Class="LibreHaptics.Player.UI.Views.MainView"
+             x:DataType="vm:MainViewModel"
+             Background="{StaticResource LhBgCanvas}">
+
+  <Grid>
+    <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10" Margin="10">
+
+      <!-- Top Bar: Branding + Telemetry Strip + Master STOP/START -->
+      <views:TopBarView Grid.Row="0" />
+
+      <!-- Optional Error Banner -->
+      <Border Grid.Row="1"
+              Background="{StaticResource LhDangerSoft}"
+              BorderBrush="#7F1D1D"
+              BorderThickness="1"
+              CornerRadius="0"
+              Padding="12,8"
+              IsVisible="{Binding ErrorBanner, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+          <TextBlock Grid.Column="0" Text="{Binding ErrorBanner}" Foreground="#FCA5A5" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" />
+          <Button Grid.Column="1"
+                  Classes="lh-btn"
+                  Content="X"
+                  Padding="8,2"
+                  VerticalAlignment="Center"
+                  Command="{Binding DismissErrorBannerCommand}" />
+        </Grid>
+      </Border>
+
+      <!-- 2-Column Workspace: Fixed Hardware Sidebar (320px) + Browser-Tabbed Console (*) -->
+      <Grid Grid.Row="2" ColumnDefinitions="320,*" ColumnSpacing="10">
+        <views:DeviceSidebarView Grid.Column="0" />
+
+        <Border Grid.Column="1" Classes="panel" Padding="0">
+          <TabControl Classes="lh-browser-tabs"
+                      SelectedIndex="{Binding SelectedWorkspaceTabIndex, Mode=TwoWay}">
+            <TabItem Header="MODS">
+              <views:ModsTabView />
+            </TabItem>
+            <TabItem Header="ATH">
+              <views:AudioToHapticsTabView />
+            </TabItem>
+            <TabItem Header="DEBUG">
+              <views:DebugTabView />
+            </TabItem>
+            <TabItem Header="SETTINGS">
+              <views:SettingsTabView />
+            </TabItem>
+          </TabControl>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- Add Hardware Modal -->
+    <views:AddDeviceOverlayView />
+  </Grid>
+</UserControl>

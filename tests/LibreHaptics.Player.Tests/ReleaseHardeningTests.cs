@@ -1,10 +1,10 @@
 using System.Numerics;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
-using LibreHaptics.HAL.Android;
 using LibreHaptics.Loom.Lite;
-using LibreHaptics.Player.Quest.Models;
-using LibreHaptics.Player.Quest.Services;
+using LibreHaptics.Player.Core.Abstractions;
+using LibreHaptics.Player.Core.Models;
+using LibreHaptics.Player.Core.Services;
 
 namespace LibreHaptics.Player.Tests;
 

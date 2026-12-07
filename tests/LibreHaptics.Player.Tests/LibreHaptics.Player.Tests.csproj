@@ -19,22 +19,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Bezpośrednie testowanie czystych enkoderów BLE i modeli/ekstraktora instalatora na net8.0 -->
-    <Compile Include="..\..\src\LibreHaptics.HAL.Android\BhapticsBlePacketEncoder.cs"
-             Link="Linked\BhapticsBlePacketEncoder.cs" />
-    <Compile Include="..\..\src\LibreHaptics.HAL.Android\TrueGearBlePacketEncoder.cs"
-             Link="Linked\TrueGearBlePacketEncoder.cs" />
-    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Models\GameCatalogModels.cs"
-             Link="Linked\GameCatalogModels.cs" />
-    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\ModArchiveExtractor.cs"
-             Link="Linked\ModArchiveExtractor.cs" />
-    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\GameVersionComparer.cs"
-             Link="Linked\GameVersionComparer.cs" />
-    <Compile Include="..\..\src\LibreHaptics.Player.Quest\Services\GameInstallEvaluator.cs"
-             Link="Linked\GameInstallEvaluator.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\..\src\LibreHaptics.Common\LibreHaptics.Common.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
@@ -42,6 +26,7 @@
     <ProjectReference Include="..\..\src\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Ingress.Lite\LibreHaptics.Ingress.Lite.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Player.Core\LibreHaptics.Player.Core.csproj" />
   </ItemGroup>
 
 </Project>

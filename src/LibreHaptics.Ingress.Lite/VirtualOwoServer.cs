@@ -76,6 +76,7 @@ public sealed class VirtualOwoServer : IDisposable
         var client = new UdpClient(address.AddressFamily);
         try
         {
+            PacketBatchDispatcher.DisableWindowsUdpConnReset(client.Client);
             client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
             client.Client.Bind(new IPEndPoint(address, port));
             return client;

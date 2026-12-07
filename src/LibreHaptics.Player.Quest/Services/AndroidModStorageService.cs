@@ -1,34 +1,15 @@
 using Android.App;
 using Android.Content;
 using Android.Provider;
-using LibreHaptics.Player.Quest.Models;
+using LibreHaptics.Player.Core.Abstractions;
+using LibreHaptics.Player.Core.Models;
+using LibreHaptics.Player.Core.Services;
 using AndroidUri = Android.Net.Uri;
 
 namespace LibreHaptics.Player.Quest.Services;
 
 /// <summary>
-/// Wynik operacji zapisu pliku moda lub archiwum ZIP moda do katalogu gry.
-/// </summary>
-public sealed record ModInstallResult(
-    bool Success,
-    bool NeedsSafFolderSelection,
-    bool NeedsAllFilesPermission,
-    string TargetFolderDisplay,
-    IReadOnlyList<string> InstalledFiles,
-    string? ErrorMessage = null);
-
-/// <summary>
-/// Wynik deklaratywnego usunięcia plików moda (bezpośredni FS oraz SAF) z poszanowaniem <c>preservePaths</c>.
-/// </summary>
-public sealed record ModUninstallResult(
-    int DeletedFilesCount,
-    int SkippedProtectedCount,
-    string? WarningMessage = null);
-
-/// <summary>
-/// Serwis instalacji, detekcji i deinstalacji plików modów (<c>mod_file</c>, <c>mod_zip</c>) na Meta Quest / Android 10–14.
-/// Obsługuje trwały dostęp SAF (<c>content://...</c>), bezpośredni zapis/odczyt <c>/sdcard/...</c>,
-/// reguły JSON <c>detection</c> i <c>uninstall</c> (z twardą ochroną <c>preservePaths</c>) oraz ochronę przed atakiem Zip-Slip.
+/// Android/Meta Quest mod artifact installer, detector, and uninstaller (mod_file, mod_zip).
 /// </summary>
 public static class AndroidModStorageService
 {

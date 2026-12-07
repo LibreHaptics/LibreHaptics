@@ -10,17 +10,20 @@ using Avalonia.Android;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using LibreHaptics.HAL;
+using LibreHaptics.Player.Core;
+using LibreHaptics.Player.Core.Abstractions;
 using LibreHaptics.Player.Quest.Services;
-using LibreHaptics.Player.Quest.ViewModels;
+using LibreHaptics.Player.UI.ViewModels;
 using AndroidNet = Android.Net;
 using AndroidProvider = Android.Provider;
 
 namespace LibreHaptics.Player.Quest;
 
 /// <summary>
-/// Główna aktywność UI (Avalonia 2D Panel w oknie wielozadaniowym Meta Horizon OS).
-/// Zarządza uprawnieniami Android 12–14, zgodą MediaProjection dla Audio-to-Haptics,
-/// trwałym selektorem folderów SAF, sesjami PackageInstaller APK oraz komunikacją IPC z :loom_service.
+/// Main Meta Horizon OS Avalonia UI Activity.
+/// Manages Android 12-14 runtime permissions, MediaProjection Audio-to-Haptics consent,
+/// persistable SAF folder picks, PackageInstaller APK sessions, and :loom_service IPC.
 /// </summary>
 [Activity(
     Name = "org.librehaptics.player.quest.MainActivity",
@@ -30,7 +33,7 @@ namespace LibreHaptics.Player.Quest;
     ScreenOrientation = ScreenOrientation.Landscape,
     ResizeableActivity = true,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.Density | ConfigChanges.KeyboardHidden)]
-public sealed class MainActivity : AvaloniaMainActivity<App>
+public sealed class MainActivity : AvaloniaMainActivity<App>, IPlatformHost, ILoomRuntimeController
 {
     private const int PermissionRequestCode = 7001;
     private const int RecordAudioPermissionRequestCode = 7002;
@@ -58,7 +61,30 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
     internal static MainActivity? CurrentInstance { get; private set; }
     internal MainViewModel? ViewModel { get; set; }
+    internal QuestGamePlatformInstaller? Installer { get; set; }
     internal Visual? RootVisual { get; set; }
+
+    public PlatformCapabilities Capabilities => PlatformCapabilities.QuestStandalone;
+    public string UserAgentProduct => "LibreHapticsPlayerLite-Quest";
+    public LoomServiceStatusDto? LastStatus { get; private set; }
+    public event Action<LoomServiceStatusDto>? StatusUpdated;
+
+    void ILoomRuntimeController.Start() => EnsureLoomServiceStarted();
+    void ILoomRuntimeController.Stop() { }
+    void ILoomRuntimeController.SendCommand(string action, string? bleAddress, string? gameId, BhapticsDeviceModel? bhapticsModel)
+        => SendCommandToService(action, bleAddress, gameId, bhapticsModel);
+
+    string IPlatformHost.GetAppVersionDisplay() => GetAppVersionDisplay();
+    void IPlatformHost.OpenExternalUrl(string url) => OpenExternalUrl(url);
+    void IPlatformHost.OpenBatteryOptimizationSettings() => OpenBatteryOptimizationSettings();
+    Task<string?> IPlatformHost.PickFolderAsync(string gameId, string? packageNameOrHint, string? initialPath, CancellationToken ct)
+        => RequestSafFolderForGameAsync(gameId, packageNameOrHint);
+    void IPlatformHost.RequestAudioCaptureConsent(Action<bool> callback) => RequestAudioPlaybackCapture(callback);
+    bool IPlatformHost.SetAutostartEnabled(bool enabled, bool startMinimized, out string? errorMessage)
+    {
+        errorMessage = "Autostart toggle is only available on Desktop.";
+        return false;
+    }
 
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder)
     {
@@ -71,10 +97,13 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         CurrentInstance = this;
         base.OnCreate(savedInstanceState);
 
-        // Odtworzenie referencji ViewModel/RootVisual po rekreacji Activity w ciepłym procesie
         if (ViewModel == null && App.SharedViewModel != null)
         {
             ViewModel = App.SharedViewModel;
+        }
+        if (Installer == null && App.SharedInstaller != null)
+        {
+            Installer = App.SharedInstaller;
         }
         if (RootVisual == null && App.SharedMainView != null)
         {
@@ -92,7 +121,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         RegisterStatusReceiver();
         SendCommandToService(LoomIpcContract.ActionUiAttached);
         ResumePendingApkInstallIfAllowed();
-        ViewModel?.OnActivityResumed();
+        ViewModel?.OnHostActivated();
     }
 
     protected override void OnPause()
@@ -303,7 +332,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         return canV || canH;
     }
 
-    internal void SendCommandToService(string action, string? bleAddress = null, string? gameId = null)
+    internal void SendCommandToService(string action, string? bleAddress = null, string? gameId = null, BhapticsDeviceModel? bhapticsModel = null)
     {
         try
         {
@@ -317,12 +346,16 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             {
                 intent.PutExtra(LoomIpcContract.ExtraGameId, gameId);
             }
+            if (bhapticsModel.HasValue)
+            {
+                intent.PutExtra(LoomIpcContract.ExtraBhapticsModel, bhapticsModel.Value.ToString());
+            }
 
             StartLoomServiceIntentSafe(intent);
         }
         catch
         {
-            // Ochrona UI przed ForegroundServiceStartNotAllowedException przy przechodzeniu w tło
+            // Protect UI from ForegroundServiceStartNotAllowedException when backgrounded
         }
     }
 
@@ -451,7 +484,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             AndroidApkInstallerService.OpenUnknownSourcesSettings(this, UnknownSourcesRequestCode);
             Dispatcher.UIThread.Post(() =>
             {
-                ViewModel?.NotifyUnknownSourcesRequired(gameId);
+                Installer?.RaiseUnknownSourcesRequired(gameId);
             });
             return;
         }
@@ -475,7 +508,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
 
                 Dispatcher.UIThread.Post(() =>
                 {
-                    ViewModel?.OnApkInstallCompleted(new ApkOperationResult(gameId, Success: false, IsSignatureMismatch: false, ErrorMessage: ex.Message));
+                    Installer?.RaiseApkInstallCompleted(new ApkOperationResult(gameId, Success: false, IsSignatureMismatch: false, ErrorMessage: ex.Message));
                 });
             }
         });
@@ -694,7 +727,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
                     }
                     Dispatcher.UIThread.Post(() =>
                     {
-                        ViewModel?.OnApkInstallCompleted(new ApkOperationResult(
+                        Installer?.RaiseApkInstallCompleted(new ApkOperationResult(
                             pending.GameId,
                             Success: false,
                             IsSignatureMismatch: false,
@@ -713,7 +746,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             {
                 Dispatcher.UIThread.Post(() =>
                 {
-                    ViewModel?.OnApkInstallCompleted(result);
+                    Installer?.RaiseApkInstallCompleted(result);
                 });
             });
 
@@ -730,7 +763,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
             {
                 Dispatcher.UIThread.Post(() =>
                 {
-                    ViewModel?.OnApkUninstallCompleted(result);
+                    Installer?.RaiseApkUninstallCompleted(result);
                 });
             });
 
@@ -791,6 +824,8 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
                 {
                     Dispatcher.UIThread.Post(() =>
                     {
+                        activity.LastStatus = dto;
+                        activity.StatusUpdated?.Invoke(dto);
                         activity.ViewModel?.ApplyServiceStatus(dto);
                     });
                 }
