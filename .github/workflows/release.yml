@@ -9,18 +9,22 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: "Publish a signed GitHub Release (requires tag or uses csproj ApplicationDisplayVersion)"
+        description: "Publish a signed GitHub Release (requires matching tag or csproj version)"
         required: false
         default: false
         type: boolean
       tag:
-        description: "Optional explicit release tag (e.g. v0.5.1); defaults to v<ApplicationDisplayVersion>"
+        description: "Optional explicit release tag (e.g. v0.5.1); defaults to v<Version>"
         required: false
         default: ""
         type: string
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   test-and-validate:
@@ -36,30 +40,41 @@ jobs:
 
       - name: Verify no forbidden binary artifacts are committed
         run: |
-          if find . -maxdepth 6 \( -name "*.apk" -o -name "*.aab" -o -name "*.dll" -o -name "*.keystore" -o -name "*.jks" \) \
+          if find . -maxdepth 6 \( -name "*.apk" -o -name "*.aab" -o -name "*.dll" -o -name "*.exe" -o -name "*.AppImage" -o -name "*.keystore" -o -name "*.jks" -o -name "*.p12" -o -name "*.pfx" \) \
               -not -path "./.git/*" | grep -q .; then
             echo "::error::Found forbidden binary or keystore files committed in repository!"
             exit 1
           fi
 
-      - name: Resolve and validate version
+      - name: Resolve and validate Desktop & Quest versions
         id: meta
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
           INPUT_PUBLISH: ${{ github.event.inputs.publish_release }}
         run: |
-          CSPROJ="src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
-          CSPROJ_VER="$(python3 -c '
-          import xml.etree.ElementTree as ET
-          root = ET.parse("src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj").getroot()
-          el = root.find(".//ApplicationDisplayVersion")
-          print(el.text.strip() if el is not None and el.text else "")
-          ')"
+          QUEST_CSPROJ="src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
+          DESKTOP_CSPROJ="src/LibreHaptics.Player.Desktop/LibreHaptics.Player.Desktop.csproj"
 
-          if [[ -z "${CSPROJ_VER}" ]]; then
-            echo "::error::Missing <ApplicationDisplayVersion> in ${CSPROJ}"
-            exit 1
-          fi
+          VERSIONS="$(python3 - "${QUEST_CSPROJ}" "${DESKTOP_CSPROJ}" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+
+          def read_tag(path, tag):
+              root = ET.parse(path).getroot()
+              el = root.find(f".//{tag}")
+              return el.text.strip() if el is not None and el.text else ""
+
+          q_ver = read_tag(sys.argv[1], "ApplicationDisplayVersion")
+          d_ver = read_tag(sys.argv[2], "Version")
+          if not q_ver:
+              sys.exit(f"::error::Missing <ApplicationDisplayVersion> in {sys.argv[1]}")
+          if not d_ver:
+              sys.exit(f"::error::Missing <Version> in {sys.argv[2]}")
+          if q_ver != d_ver:
+              sys.exit(f"::error::Version mismatch: Quest ApplicationDisplayVersion ('{q_ver}') != Desktop Version ('{d_ver}')")
+          print(q_ver)
+          PY
+          )"
+          CSPROJ_VER="${VERSIONS}"
 
           SHOULD_PUBLISH="false"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -76,7 +91,7 @@ jobs:
           VERSION="${VERSION#V}"
 
           if [[ "${SHOULD_PUBLISH}" == "true" && "${VERSION}" != "${CSPROJ_VER}" ]]; then
-            echo "::error::Release tag version ('${VERSION}') does not match ApplicationDisplayVersion ('${CSPROJ_VER}') in ${CSPROJ}."
+            echo "::error::Release tag version ('${VERSION}') does not match project version ('${CSPROJ_VER}')."
             exit 1
           fi
 
@@ -91,16 +106,45 @@ jobs:
           echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
           echo "Resolved tag=${TAG}, version=${VERSION}, prerelease=${IS_PRERELEASE}, publish=${SHOULD_PUBLISH}"
 
+      - name: Validate shell scripts syntax
+        run: |
+          bash -n \
+            build-quest-apk.sh \
+            build-linux.sh \
+            build-windows.sh \
+            build-all.sh \
+            packaging/linux/AppRun \
+            packaging/linux/install-desktop-entry.sh
+
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
 
-      - name: Run unit tests
+      - name: Run unit tests (Linux)
         run: |
           dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj \
             -c Release \
             -p:ProduceReferenceAssembly=false \
+            --verbosity normal
+
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run unit tests (Windows)
+        shell: pwsh
+        run: |
+          dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj `
+            -c Release `
+            -p:ProduceReferenceAssembly=false `
             --verbosity normal
 
   build-apk:
@@ -218,7 +262,7 @@ jobs:
             fi
           fi
 
-          OUT_DIR="${RUNNER_TEMP}/release_assets"
+          OUT_DIR="${RUNNER_TEMP}/release_quest"
           mkdir -p "${OUT_DIR}"
           OUT_APK="${OUT_DIR}/LibreHapticsPlayerLite-${VERSION}-arm64.apk"
           cp -f "${SRC_APK}" "${OUT_APK}"
@@ -232,21 +276,148 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/librehaptics-release.keystore"
 
-      - name: Upload APK & SHA-256 workflow artifact
+      - name: Upload Quest APK workflow artifact
         uses: actions/upload-artifact@v7
         with:
-          name: LibreHapticsPlayerLite-${{ needs.test-and-validate.outputs.version }}-arm64
+          name: release-quest-arm64
           path: ${{ steps.stage.outputs.out_dir }}/*
           retention-days: 7
           if-no-files-found: error
 
+  build-linux:
+    needs: test-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Linux tar.gz & AppImage and run smoke test
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/release_linux"
+          bash ./build-linux.sh \
+            --configuration Release \
+            --runtime linux-x64 \
+            --output-dir "${OUT_DIR}" \
+            --download-appimagetool \
+            --require-appimage \
+            --smoke-test
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum -c "LibreHaptics-${VERSION}-linux-x64.tar.gz.sha256"
+            sha256sum -c "LibreHaptics-${VERSION}-x86_64.AppImage.sha256"
+          )
+
+          APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHaptics-${VERSION}-x86_64.AppImage" --help
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x64
+          path: ${{ runner.temp }}/release_linux/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-windows:
+    needs: [ test-and-validate, test-windows ]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Windows portable zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+        run: |
+          $OutDir = Join-Path $env:RUNNER_TEMP "release_windows"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1 `
+            -Configuration Release `
+            -Runtime win-x64 `
+            -OutputDir $OutDir
+
+          $ZipName = "LibreHaptics-$env:VERSION-win-x64.zip"
+          $ZipPath = Join-Path $OutDir $ZipName
+          $ShaPath = "$ZipPath.sha256"
+          if (-not (Test-Path $ZipPath) -or -not (Test-Path $ShaPath)) {
+            throw "Expected Windows release files missing in $OutDir"
+          }
+
+          $Expected = ((Get-Content -Path $ShaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($Expected -ne $Actual) {
+            throw "Windows SHA-256 verification failed: expected $Expected, got $Actual"
+          }
+          Write-Host "Verified $ZipName ($Actual)"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-win-x64
+          path: ${{ runner.temp }}/release_windows/*
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-release:
+    needs: [ test-and-validate, test-windows, build-apk, build-linux, build-windows ]
+    if: ${{ needs.test-and-validate.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/all_release_assets
+          merge-multiple: true
+
+      - name: Verify checksums and assemble unified SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+        run: |
+          ASSETS_DIR="${RUNNER_TEMP}/all_release_assets"
+          cd "${ASSETS_DIR}"
+
+          EXPECTED_FILES=(
+            "LibreHapticsPlayerLite-${VERSION}-arm64.apk"
+            "LibreHaptics-${VERSION}-x86_64.AppImage"
+            "LibreHaptics-${VERSION}-linux-x64.tar.gz"
+            "LibreHaptics-${VERSION}-win-x64.zip"
+          )
+
+          for f in "${EXPECTED_FILES[@]}"; do
+            if [[ ! -f "$f" ]]; then
+              echo "::error::Missing expected release asset: $f"
+              exit 1
+            fi
+            if [[ ! -f "${f}.sha256" ]]; then
+              echo "::error::Missing expected checksum file: ${f}.sha256"
+              exit 1
+            fi
+            sha256sum -c "${f}.sha256"
+          done
+
+          LC_ALL=C sha256sum "${EXPECTED_FILES[@]}" | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          ls -lh "${ASSETS_DIR}"
+          cat SHA256SUMS.txt
+
       - name: Publish GitHub Release
-        if: ${{ needs.test-and-validate.outputs.should_publish == 'true' }}
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.test-and-validate.outputs.tag }}
-          name: "LibreHaptics Player Lite ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && ' (Beta)' || '' }}"
+          name: "LibreHaptics Player ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && ' (Beta)' || '' }}"
           prerelease: ${{ needs.test-and-validate.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
-          files: |
-            ${{ steps.stage.outputs.out_dir }}/*
+          files: ${{ runner.temp }}/all_release_assets/*

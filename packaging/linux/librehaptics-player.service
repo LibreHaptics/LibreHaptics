@@ -1,0 +1,13 @@
+[Unit]
+Description=LibreHaptics Player (Headless Haptic Engine)
+After=graphical-session.target bluetooth.target sound.target pipewire.service pulseaudio.service
+Wants=bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/LibreHaptics --headless
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

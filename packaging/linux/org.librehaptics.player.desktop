@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LibreHaptics Player
+GenericName=Haptic Feedback Engine
+Comment=Cross-platform haptic engine, BLE device bridge, and mod manager
+Exec=LibreHaptics %U
+Icon=org.librehaptics.player
+Terminal=false
+Categories=Utility;
+Keywords=haptics;vr;bhaptics;truegear;bluetooth;steam;
+StartupNotify=true
+StartupWMClass=LibreHaptics

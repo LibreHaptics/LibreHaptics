@@ -23,6 +23,9 @@ coverage/
 local.properties
 dist/
 
+# Desktop packaging artifacts
+*.AppImage
+
 # Temporary / OS files
 *.tmp
 *.bak
