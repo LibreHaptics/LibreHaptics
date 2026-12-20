@@ -1918,7 +1918,7 @@ public sealed class LoomLiteEngine : IDisposable
         }
         else
         {
-            float safeDecay = float.IsFinite(packet.decay_ms) && packet.decay_ms > 1f
+            float safeDecay = float.IsFinite(packet.decay_ms) && packet.decay_ms >= 1f
                 ? Math.Clamp(packet.decay_ms, 1f, 10_000f)
                 : 60f;
             float safeSharpness = float.IsFinite(packet.attack_sharpness)

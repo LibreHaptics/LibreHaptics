@@ -147,7 +147,7 @@ public sealed class LoomRuntimeHost : IDisposable
             _packetLogCts = new CancellationTokenSource();
             _packetLogWriterTask = Task.Run(() => PacketLogWriterLoopAsync(_packetLogCts.Token));
 
-            var registry = new LhfxAssetRegistry(cfg.PacksDirectory, _paths.DefaultPacksDirectory);
+            var registry = new LhfxAssetRegistry(cfg.PacksDirectory, _paths.DefaultPacksDirectory, _paths.UserOverridesDirectory);
             registry.LoadFromDisk(_activeGameId);
             if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
             {
@@ -193,6 +193,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 _engine.Safety.UserMaxCurrentMa = cfg.EmsMaxCurrentMa;
                 ApplyBusGains(_engine, cfg);
                 _engine.Clock.SetFrequencies(cfg.DspNormalFrequencyHz, cfg.DspCombatFrequencyHz);
+                _engine.Assets.UpdateDirectories(cfg.PacksDirectory, _paths.DefaultPacksDirectory, _paths.UserOverridesDirectory);
                 _engine.Assets.LoadFromDisk(_activeGameId);
                 if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
                 {
@@ -283,6 +284,7 @@ public sealed class LoomRuntimeHost : IDisposable
             if (_engine != null)
             {
                 cfg ??= PlayerConfigStore.Load(_paths.ConfigDirectory, _capabilities, _paths.DefaultPacksDirectory);
+                _engine.Assets.UpdateDirectories(cfg.PacksDirectory, _paths.DefaultPacksDirectory, _paths.UserOverridesDirectory);
                 _engine.Assets.LoadFromDisk(_activeGameId);
                 if (!string.IsNullOrWhiteSpace(cfg.ActivePackPath) && File.Exists(cfg.ActivePackPath))
                 {

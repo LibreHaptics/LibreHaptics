@@ -689,8 +689,7 @@ public static partial class SemanticAnalyzer
         float freq = GetFloat(layer.Parameters, "base_freq_hz", 120f);
         var bus = ParseBusId(asset.Metadata.TargetBus);
 
-        LH_ZoneHint zone = !string.IsNullOrWhiteSpace(layer.ZoneHint) &&
-                           Enum.TryParse<LH_ZoneHint>(layer.ZoneHint, ignoreCase: true, out var parsedZone)
+        LH_ZoneHint zone = LhfxAssetRegistry.TryParseZoneHint(layer.ZoneHint, out var parsedZone)
             ? parsedZone
             : new Common.Coordinates.TcsVector3(x, y, z).DetermineZoneHint();
 

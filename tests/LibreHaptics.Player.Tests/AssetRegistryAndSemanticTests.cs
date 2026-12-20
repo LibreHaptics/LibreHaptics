@@ -1,7 +1,9 @@
+using System.Numerics;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.Core.LHFX.Compiler;
 using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.Core.LHFX.Serialization;
+using LibreHaptics.Creator.Converters.Legacy;
 using LibreHaptics.Creator.Converters.Packaging;
 using LibreHaptics.HAL;
 using LibreHaptics.Loom.Lite;
@@ -288,6 +290,171 @@ public sealed class AssetRegistryAndSemanticTests
         engine.ProcessTick(40.0); // t=120 (klatka 1 wygasła)
         engine.ProcessTick(40.0); // t=160 (klatka 2 aktywna na plecach!)
         Assert.True(mock.LastFrame.Gains.Skip(20).Take(20).Max() > 0.30f);
+    }
+
+    [Fact]
+    public void LhfxAssetRegistry_DesktopPacksDirectory_AvoidsDoubleNesting_AndSupportsUpdateDirectories()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"lh_desktop_packs_{Guid.NewGuid():N}");
+        try
+        {
+            string appDir = Path.Combine(tempRoot, "LibreHaptics");
+            string packsDir = Path.Combine(appDir, "packs");
+            string overridesDir = Path.Combine(appDir, "overrides");
+            string globalDir = Path.Combine(packsDir, "_global");
+            string gameDir = Path.Combine(packsDir, "demo");
+            Directory.CreateDirectory(globalDir);
+            Directory.CreateDirectory(gameDir);
+            Directory.CreateDirectory(overridesDir);
+
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("global_fx", "ENVIRONMENT", 0.4f),
+                Path.Combine(globalDir, "g.lhfx"));
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("game_fx", "WEAPON_RECOIL", 0.7f),
+                Path.Combine(gameDir, "game.lhfx"));
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("override_fx", "CRITICAL_IMPACT", 1.0f),
+                Path.Combine(overridesDir, "ov.lhfx"));
+
+            var registry = new LhfxAssetRegistry(packsDir, explicitOverridesDirectory: overridesDir);
+            registry.LoadFromDisk("demo");
+
+            Assert.False(Directory.Exists(Path.Combine(packsDir, "packs")));
+            registry.ResolveByName("global_fx", out string globalTier);
+            registry.ResolveByName("game_fx", out string gameTier);
+            registry.ResolveByName("override_fx", out string overrideTier);
+            Assert.Equal("global_pack", globalTier);
+            Assert.Equal("game_pack", gameTier);
+            Assert.Equal("user_override", overrideTier);
+
+            // Quest-style root (not ending in "packs") keeps nested packs/ and overrides/ layout.
+            string questRoot = Path.Combine(tempRoot, "quest_root");
+            Directory.CreateDirectory(Path.Combine(questRoot, "packs", "_global"));
+            Directory.CreateDirectory(Path.Combine(questRoot, "packs", "demo"));
+            Directory.CreateDirectory(Path.Combine(questRoot, "overrides"));
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("quest_global_fx", "ENVIRONMENT", 0.3f),
+                Path.Combine(questRoot, "packs", "_global", "qg.lhfx"));
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("quest_game_fx", "WEAPON_RECOIL", 0.6f),
+                Path.Combine(questRoot, "packs", "demo", "qgame.lhfx"));
+            LhfxSerializer.SerializeToFile(
+                CreateSampleAsset("quest_override_fx", "CRITICAL_IMPACT", 0.9f),
+                Path.Combine(questRoot, "overrides", "qov.lhfx"));
+
+            registry.UpdateDirectories(questRoot);
+            registry.LoadFromDisk("demo");
+
+            registry.ResolveByName("quest_global_fx", out string qGlobalTier);
+            registry.ResolveByName("quest_game_fx", out string qGameTier);
+            registry.ResolveByName("quest_override_fx", out string qOverrideTier);
+            Assert.Equal("global_pack", qGlobalTier);
+            Assert.Equal("game_pack", qGameTier);
+            Assert.Equal("user_override", qOverrideTier);
+
+            // Previously loaded Desktop assets are cleared on reload from the new root.
+            registry.ResolveByName("override_fx", out string oldTier);
+            Assert.Equal("semantic_analyzer", oldTier);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LoomLiteEngine_DecayMsBoundary_AcceptsExactOneMs_AndFallsBackBelowOneMs()
+    {
+        using var engine = new LoomLiteEngine();
+        using var mock = new MockHardwareBridge(DeviceTopologies.CreateBhapticsX40());
+        mock.Initialize();
+        engine.RegisterBridge(mock);
+
+        var oneMs = LH_EventPacket.CreateKinetic(
+            new Vector3(0f, 0.2f, 1.0f),
+            energy: 0.9f,
+            sharpness: 1.0f,
+            baseFreqHz: 150f,
+            decayMs: 1.0f,
+            spreadRadius: 0.35f);
+        engine.EnqueuePacket(in oneMs);
+        engine.ProcessTick(1.0);
+        engine.ProcessTick(12.0);
+        Assert.Equal(0f, mock.LastFrame!.Gains.Max());
+
+        var zeroMs = LH_EventPacket.CreateKinetic(
+            new Vector3(0f, 0.2f, 1.0f),
+            energy: 0.9f,
+            sharpness: 1.0f,
+            baseFreqHz: 150f,
+            decayMs: 0.0f,
+            spreadRadius: 0.35f);
+        engine.EnqueuePacket(in zeroMs);
+        engine.ProcessTick(15.0);
+        Assert.True(mock.LastFrame!.Gains.Max() > 0.1f);
+    }
+
+    [Fact]
+    public void TrueGearEffAssetConverter_EmitsCanonicalZoneHints_AndRegistryParsesLegacySnakeCase()
+    {
+        const string tgEmsJson = """
+        {
+          "name": "arm_shock_both",
+          "tracks": [
+            {
+              "action_type": 1,
+              "start_time": 0,
+              "end_time": 80,
+              "start_intensity": 80,
+              "end_intensity": 80,
+              "intensity_mode": "Const",
+              "index": [0, 100]
+            }
+          ]
+        }
+        """;
+
+        var converted = TrueGearEffAssetConverter.Convert(tgEmsJson, "arm_shock_both");
+        Assert.Equal(2, converted.Layers.Count);
+        Assert.Equal("ArmLeft", converted.Layers[0].ZoneHint);
+        Assert.Equal("arm_left", converted.Layers[0].Parameters["muscle_group_hint"]);
+        Assert.Equal("ArmRight", converted.Layers[1].ZoneHint);
+        Assert.Equal("arm_right", converted.Layers[1].Parameters["muscle_group_hint"]);
+
+        var convertedPackets = LhfxAssetRegistry.EvaluateAssetToPackets(converted);
+        Assert.Equal(2, convertedPackets.Count);
+        Assert.Equal(LH_ZoneHint.ArmLeft, convertedPackets[0].zone_hint);
+        Assert.Equal(LH_ZoneHint.ArmRight, convertedPackets[1].zone_hint);
+
+        var legacyAsset = new LhfxAsset
+        {
+            LhfxVersion = "1.1",
+            Metadata = new LhfxMetadata { Id = "legacy_arm_zones", Name = "Legacy Arm Zones", TargetBus = "CRITICAL_IMPACT" },
+            Spatial = new LhfxSpatial { Mode = "tcs_point", DefaultPosition = new LhfxPosition(0f, 0.2f, 1.0f), SpreadRadius = 0.2f },
+            Layers = new List<LhfxLayer>
+            {
+                new()
+                {
+                    Id = "legacy_left",
+                    Modality = "ems",
+                    ZoneHint = "arm_left",
+                    Parameters = new Dictionary<string, object> { ["intensity"] = 0.8f }
+                },
+                new()
+                {
+                    Id = "legacy_right",
+                    Modality = "ems",
+                    ZoneHint = "arm_right",
+                    Parameters = new Dictionary<string, object> { ["intensity"] = 0.8f }
+                }
+            }
+        };
+
+        var legacyPackets = LhfxAssetRegistry.EvaluateAssetToPackets(legacyAsset);
+        Assert.Equal(2, legacyPackets.Count);
+        Assert.Equal(LH_ZoneHint.ArmLeft, legacyPackets[0].zone_hint);
+        Assert.Equal(LH_ZoneHint.ArmRight, legacyPackets[1].zone_hint);
     }
 
     private static LhfxAsset CreateSampleAsset(string id, string bus, float intensity)

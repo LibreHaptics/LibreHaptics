@@ -13,12 +13,13 @@ using LibreHaptics.Loom.HVBAP;
 namespace LibreHaptics.Creator.Converters.Legacy
 {
     /// <summary>
-    /// Konwerter plików TrueGear (.eff_asset JSON) do otwartego, neutralnego sprzętowo standardu LHFX v1.1.
-    /// Zgodny z TrueGear v2.1:
-    /// - Shake (action_type = 0 / "Shake"): 0..19 = przód (5×4, Z = +1.0), 100..119 = tył (5×4, Z = -1.0) -> warstwa vibro.
-    /// - Electrical (action_type = 1 / "Electrical"): 0 = lewe ramię (-1.40, 0.35, 0.25, zone_hint = "arm_left"),
-    ///   100 = prawe ramię (+1.40, 0.35, 0.25, zone_hint = "arm_right"), [0, 100] = 2 osobne warstwy EMS.
-    /// Warstwy pozostają neutralne sprzętowo (device_filter = null), aby działały również na bHaptics/OWO.
+    /// Converts TrueGear (.eff_asset JSON) files into the hardware-agnostic LHFX v1.1 standard.
+    /// Compatible with TrueGear v2.1:
+    /// - Shake (action_type = 0 / "Shake"): 0..19 = front (5x4, Z = +1.0), 100..119 = back (5x4, Z = -1.0) -> vibro layer.
+    /// - Electrical (action_type = 1 / "Electrical"): 0 = left arm (-1.40, 0.35, 0.25, zone_hint = "ArmLeft",
+    ///   muscle_group_hint = "arm_left"), 100 = right arm (+1.40, 0.35, 0.25, zone_hint = "ArmRight",
+    ///   muscle_group_hint = "arm_right"), [0, 100] = 2 separate EMS layers.
+    /// Layers remain hardware-agnostic (device_filter = null) so they also play on bHaptics/OWO hardware.
     /// </summary>
     public static class TrueGearEffAssetConverter
     {
@@ -145,7 +146,8 @@ namespace LibreHaptics.Creator.Converters.Legacy
                         emsCounter++;
                         bool isLeft = ch == 0;
                         Vector3 armPos = isLeft ? LeftArmTcsPosition : RightArmTcsPosition;
-                        string zoneHint = isLeft ? "arm_left" : "arm_right";
+                        string zoneHint = isLeft ? "ArmLeft" : "ArmRight";
+                        string muscleGroupHint = isLeft ? "arm_left" : "arm_right";
                         string layerId = isLeft
                             ? (emsCounter == 1 ? "truegear_ems_arm_left" : $"truegear_ems_arm_left_{emsCounter}")
                             : (emsCounter == 1 ? "truegear_ems_arm_right" : $"truegear_ems_arm_right_{emsCounter}");
@@ -164,7 +166,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
                                 ["intensity"] = peakIntensity,
                                 ["pulse_width_us"] = SafeEmsPulseWidthUs,
                                 ["frequency_hz"] = 85.0f,
-                                ["muscle_group_hint"] = zoneHint
+                                ["muscle_group_hint"] = muscleGroupHint
                             }
                         };
                         asset.Layers.Add(layer);

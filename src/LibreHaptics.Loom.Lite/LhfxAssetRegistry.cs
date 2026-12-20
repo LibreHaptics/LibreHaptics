@@ -90,19 +90,40 @@ public sealed class LhfxAssetRegistry
     private readonly Dictionary<string, uint> _nameToHash = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sync = new();
 
-    public string BaseDirectory { get; }
-    public string? FallbackBaseDirectory { get; }
+    public string BaseDirectory { get; private set; } = DefaultAndroidBaseDirectory;
+    public string? FallbackBaseDirectory { get; private set; }
+    public string? ExplicitOverridesDirectory { get; private set; }
     public string ActiveGameId { get; private set; } = "*";
 
-    public LhfxAssetRegistry(string? baseDirectory = null, string? fallbackBaseDirectory = null)
+    public LhfxAssetRegistry(
+        string? baseDirectory = null,
+        string? fallbackBaseDirectory = null,
+        string? explicitOverridesDirectory = null)
     {
-        BaseDirectory = string.IsNullOrWhiteSpace(baseDirectory)
-            ? DefaultAndroidBaseDirectory
-            : baseDirectory;
-        FallbackBaseDirectory = string.IsNullOrWhiteSpace(fallbackBaseDirectory) ||
-                                string.Equals(fallbackBaseDirectory, BaseDirectory, StringComparison.OrdinalIgnoreCase)
-            ? null
-            : fallbackBaseDirectory;
+        UpdateDirectories(baseDirectory, fallbackBaseDirectory, explicitOverridesDirectory);
+    }
+
+    /// <summary>
+    /// Updates the asset lookup directories used by subsequent <see cref="LoadFromDisk"/> calls.
+    /// </summary>
+    public void UpdateDirectories(
+        string? baseDirectory,
+        string? fallbackBaseDirectory = null,
+        string? explicitOverridesDirectory = null)
+    {
+        lock (_sync)
+        {
+            BaseDirectory = string.IsNullOrWhiteSpace(baseDirectory)
+                ? DefaultAndroidBaseDirectory
+                : baseDirectory.Trim();
+            FallbackBaseDirectory = string.IsNullOrWhiteSpace(fallbackBaseDirectory) ||
+                                    string.Equals(fallbackBaseDirectory.Trim(), BaseDirectory, StringComparison.OrdinalIgnoreCase)
+                ? null
+                : fallbackBaseDirectory.Trim();
+            ExplicitOverridesDirectory = string.IsNullOrWhiteSpace(explicitOverridesDirectory)
+                ? null
+                : explicitOverridesDirectory.Trim();
+        }
     }
 
     /// <summary>
@@ -162,21 +183,48 @@ public sealed class LhfxAssetRegistry
             _gamePackAssets.Clear();
             _globalPackAssets.Clear();
 
-            // Najpierw fallback (wewnętrzny FilesDir), potem główny katalog (np. /sdcard/LibreHaptics), aby użytkownik miał pierwszeństwo
+            var scannedOverrideDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // Load fallback first, then the primary base directory so user-configured files take precedence.
             if (!string.IsNullOrWhiteSpace(FallbackBaseDirectory))
             {
-                LoadFromBaseDirectoryLocked(FallbackBaseDirectory);
+                LoadFromBaseDirectoryLocked(FallbackBaseDirectory, scannedOverrideDirs);
             }
-            LoadFromBaseDirectoryLocked(BaseDirectory);
+            LoadFromBaseDirectoryLocked(BaseDirectory, scannedOverrideDirs);
+
+            if (!string.IsNullOrWhiteSpace(ExplicitOverridesDirectory))
+            {
+                LoadOverridesDirOnce(ExplicitOverridesDirectory, scannedOverrideDirs);
+            }
         }
     }
 
-    private void LoadFromBaseDirectoryLocked(string rootDir)
+    private void LoadFromBaseDirectoryLocked(string rootDir, HashSet<string> scannedOverrideDirs)
     {
-        LoadLooseAndPacksInto(Path.Combine(rootDir, "overrides"), _userOverrides);
-        LoadLooseAndPacksInto(Path.Combine(rootDir, "packs", "_global"), _globalPackAssets);
+        string trimmedRoot = rootDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(trimmedRoot))
+            return;
 
-        string packsRoot = Path.Combine(rootDir, "packs");
+        bool rootIsPacksDir = string.Equals(Path.GetFileName(trimmedRoot), "packs", StringComparison.OrdinalIgnoreCase);
+        string packsRoot = rootIsPacksDir ? trimmedRoot : Path.Combine(trimmedRoot, "packs");
+
+        if (rootIsPacksDir)
+        {
+            // Keep backward compatibility with .../packs/overrides while also scanning sibling .../overrides.
+            LoadOverridesDirOnce(Path.Combine(trimmedRoot, "overrides"), scannedOverrideDirs);
+            string? parentDir = Path.GetDirectoryName(trimmedRoot);
+            if (!string.IsNullOrWhiteSpace(parentDir))
+            {
+                LoadOverridesDirOnce(Path.Combine(parentDir, "overrides"), scannedOverrideDirs);
+            }
+        }
+        else
+        {
+            LoadOverridesDirOnce(Path.Combine(trimmedRoot, "overrides"), scannedOverrideDirs);
+        }
+
+        LoadLooseAndPacksInto(Path.Combine(packsRoot, "_global"), _globalPackAssets);
+
         try
         {
             if (Directory.Exists(packsRoot))
@@ -189,13 +237,35 @@ public sealed class LhfxAssetRegistry
         }
         catch
         {
-            // Brak uprawnień Scoped Storage lub błąd I/O nie może zawiesić usługi
+            // Scoped Storage restrictions or transient I/O errors must not crash the service.
         }
 
         if (!string.Equals(ActiveGameId, "*", StringComparison.Ordinal))
         {
-            string gameDir = Path.Combine(rootDir, "packs", ActiveGameId);
+            string gameDir = Path.Combine(packsRoot, ActiveGameId);
             LoadLooseAndPacksInto(gameDir, _gamePackAssets);
+        }
+    }
+
+    private void LoadOverridesDirOnce(string dir, HashSet<string> scannedOverrideDirs)
+    {
+        string normalized = TryGetNormalizedPath(dir);
+        if (string.IsNullOrEmpty(normalized) || !scannedOverrideDirs.Add(normalized))
+            return;
+
+        LoadLooseAndPacksInto(dir, _userOverrides);
+    }
+
+    private static string TryGetNormalizedPath(string path)
+    {
+        string trimmed = path.Trim();
+        try
+        {
+            return Path.GetFullPath(trimmed).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch
+        {
+            return trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
     }
 
@@ -705,9 +775,7 @@ public sealed class LhfxAssetRegistry
             float pulseWidthUs = Math.Clamp(ReadStaticFloatParam(p, "pulse_width_us", 180f), 20f, 500f);
 
             LH_ZoneHint? explicitZone = null;
-            if (!string.IsNullOrWhiteSpace(layer.ZoneHint) &&
-                !string.Equals(layer.ZoneHint, "Auto", StringComparison.OrdinalIgnoreCase) &&
-                Enum.TryParse<LH_ZoneHint>(layer.ZoneHint, ignoreCase: true, out var parsedZone))
+            if (TryParseZoneHint(layer.ZoneHint, out var parsedZone))
             {
                 explicitZone = parsedZone;
             }
@@ -991,12 +1059,44 @@ public sealed class LhfxAssetRegistry
         return null;
     }
 
+    internal static bool TryParseZoneHint(string? rawZoneHint, out LH_ZoneHint parsedZone)
+    {
+        parsedZone = default;
+        if (string.IsNullOrWhiteSpace(rawZoneHint))
+            return false;
+
+        string trimmed = rawZoneHint.Trim();
+        if (string.Equals(trimmed, "Auto", StringComparison.OrdinalIgnoreCase) ||
+            int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        {
+            return false;
+        }
+
+        if (Enum.TryParse(trimmed, ignoreCase: true, out parsedZone) && Enum.IsDefined(parsedZone))
+            return true;
+
+        if (trimmed.IndexOfAny(['_', '-', ' ']) >= 0)
+        {
+            string normalized = trimmed.Replace("_", string.Empty, StringComparison.Ordinal)
+                                       .Replace("-", string.Empty, StringComparison.Ordinal)
+                                       .Replace(" ", string.Empty, StringComparison.Ordinal);
+            if (!string.IsNullOrEmpty(normalized) &&
+                !int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out _) &&
+                Enum.TryParse(normalized, ignoreCase: true, out parsedZone) &&
+                Enum.IsDefined(parsedZone))
+            {
+                return true;
+            }
+        }
+
+        parsedZone = default;
+        return false;
+    }
+
     private static LH_ZoneHint ResolveLayerZoneHint(LhfxLayer layer, TcsVector3 pos, bool hasPositionOverride)
     {
         if (!hasPositionOverride &&
-            !string.IsNullOrWhiteSpace(layer.ZoneHint) &&
-            !string.Equals(layer.ZoneHint, "Auto", StringComparison.OrdinalIgnoreCase) &&
-            Enum.TryParse<LH_ZoneHint>(layer.ZoneHint, ignoreCase: true, out var parsedZone))
+            TryParseZoneHint(layer.ZoneHint, out var parsedZone))
         {
             return parsedZone;
         }
