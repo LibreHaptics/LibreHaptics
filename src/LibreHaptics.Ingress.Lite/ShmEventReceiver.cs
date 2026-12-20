@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Collections.Concurrent;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
@@ -87,13 +91,24 @@ public sealed unsafe class ShmEventReceiver : IDisposable
         }
         else
         {
-            ChannelName = string.IsNullOrWhiteSpace(channelName)
-                ? LH_IpcConstants.PosixChannelName
-                : channelName.Trim();
-            string fileName = ChannelName.TrimStart('/').Replace('/', '_');
-            if (string.IsNullOrWhiteSpace(fileName))
-                fileName = LH_IpcConstants.PosixShmFileName;
-            BackingFilePath = Path.Combine("/dev/shm", fileName);
+            string? envShmPath = string.IsNullOrWhiteSpace(channelName)
+                ? Environment.GetEnvironmentVariable("LH_SHM_PATH")
+                : null;
+            if (!string.IsNullOrWhiteSpace(envShmPath))
+            {
+                BackingFilePath = Path.GetFullPath(envShmPath.Trim());
+                ChannelName = BackingFilePath;
+            }
+            else
+            {
+                ChannelName = string.IsNullOrWhiteSpace(channelName)
+                    ? LH_IpcConstants.PosixChannelName
+                    : channelName.Trim();
+                string fileName = ChannelName.TrimStart('/').Replace('/', '_');
+                if (string.IsNullOrWhiteSpace(fileName))
+                    fileName = LH_IpcConstants.PosixShmFileName;
+                BackingFilePath = Path.Combine("/dev/shm", fileName);
+            }
         }
 
         _channelOwnerKey = !string.IsNullOrEmpty(BackingFilePath)
@@ -142,7 +157,7 @@ public sealed unsafe class ShmEventReceiver : IDisposable
                         {
                             Mode = FileMode.OpenOrCreate,
                             Access = FileAccess.ReadWrite,
-                            Share = FileShare.ReadWrite,
+                            Share = FileShare.ReadWrite | FileShare.Delete,
                             UnixCreateMode = targetMode
                         };
                         _fileStream = new FileStream(BackingFilePath, options);
@@ -162,7 +177,7 @@ public sealed unsafe class ShmEventReceiver : IDisposable
                             BackingFilePath,
                             FileMode.OpenOrCreate,
                             FileAccess.ReadWrite,
-                            FileShare.ReadWrite);
+                            FileShare.ReadWrite | FileShare.Delete);
                     }
 
                     _fileStream.SetLength(LH_IpcConstants.TotalMemorySize);

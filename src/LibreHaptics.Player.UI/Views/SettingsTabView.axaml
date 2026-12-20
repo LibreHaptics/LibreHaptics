@@ -233,6 +233,44 @@
             </StackPanel>
           </Border>
 
+          <!-- About & License (Appropriate Legal Notice under GNU AGPLv3 Sections 5(d) & 7(b)) -->
+          <Border Classes="card">
+            <StackPanel Spacing="6">
+              <TextBlock Text="ABOUT &amp; LICENSE" Classes="section" />
+              <TextBlock Text="{Binding AppVersionText, StringFormat='LibreHaptics Player ({0})'}"
+                         FontSize="12"
+                         FontWeight="SemiBold"
+                         Foreground="{StaticResource LhTextPrimary}" />
+              <TextBlock Text="Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)"
+                         FontSize="12"
+                         Foreground="{StaticResource LhTextSecondary}" />
+              <TextBlock Text="https://github.com/LibreHaptics/LibreHaptics"
+                         FontSize="11"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhAccent}" />
+              <TextBlock Text="Licensed under GNU Affero General Public License v3.0 only (AGPL-3.0-only), subject to additional Section 7 attribution, origin, and trademark terms in NOTICE. Provided WITHOUT ANY WARRANTY."
+                         Classes="muted"
+                         TextWrapping="Wrap" />
+              <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                <Button Classes="lh-btn"
+                        Margin="0,0,8,6"
+                        Content="GITHUB REPOSITORY"
+                        Command="{Binding OpenRepositoryLinkCommand}"
+                        ToolTip.Tip="https://github.com/LibreHaptics/LibreHaptics" />
+                <Button Classes="lh-btn"
+                        Margin="0,0,8,6"
+                        Content="LICENSE (AGPL-3.0)"
+                        Command="{Binding OpenLicenseLinkCommand}"
+                        ToolTip.Tip="https://github.com/LibreHaptics/LibreHaptics/blob/main/LICENSE" />
+                <Button Classes="lh-btn"
+                        Margin="0,0,0,6"
+                        Content="NOTICE"
+                        Command="{Binding OpenNoticeLinkCommand}"
+                        ToolTip.Tip="https://github.com/LibreHaptics/LibreHaptics/blob/main/NOTICE" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
         </StackPanel>
       </ScrollViewer>
     </DockPanel>

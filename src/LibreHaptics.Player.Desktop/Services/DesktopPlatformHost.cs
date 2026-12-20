@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
@@ -104,5 +108,26 @@ public sealed class DesktopPlatformHost : IPlatformHost
     public bool SetAutostartEnabled(bool enabled, bool startMinimized, out string? errorMessage)
     {
         return DesktopAutostartService.SetAutostartEnabled(enabled, startMinimized, out errorMessage);
+    }
+
+    public async Task<bool> CopyTextToClipboardAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        try
+        {
+            Window? owner = _windowProvider();
+            TopLevel? topLevel = owner != null ? TopLevel.GetTopLevel(owner) : null;
+            if (topLevel?.Clipboard == null)
+                return false;
+
+            await topLevel.Clipboard.SetTextAsync(text);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

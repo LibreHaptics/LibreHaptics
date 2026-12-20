@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Collections.ObjectModel;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -968,6 +972,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _platformHost?.OpenExternalUrl("https://buymeacoffee.com/WeaVR");
     }
 
+    [RelayCommand]
+    private void OpenRepositoryLink()
+    {
+        _platformHost?.OpenExternalUrl("https://github.com/LibreHaptics/LibreHaptics");
+    }
+
+    [RelayCommand]
+    private void OpenLicenseLink()
+    {
+        _platformHost?.OpenExternalUrl("https://github.com/LibreHaptics/LibreHaptics/blob/main/LICENSE");
+    }
+
+    [RelayCommand]
+    private void OpenNoticeLink()
+    {
+        _platformHost?.OpenExternalUrl("https://github.com/LibreHaptics/LibreHaptics/blob/main/NOTICE");
+    }
+
     // --- Game Catalog & Installer ---
 
     public void OnHostActivated()
@@ -1067,7 +1089,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                         LaunchGame,
                         effectivePlatform,
                         ResetGameTargetFolderAsync,
-                        OpenGameReleases));
+                        OpenGameReleases,
+                        isLinuxDesktop: Capabilities.TargetKind == PlatformTargetKind.DesktopLinux,
+                        onApplyProtonOverrides: ApplyProtonOverridesAsync,
+                        onCopyProtonLaunchOption: CopyProtonLaunchOptionAsync));
                 }
 
                 _lastResumeRefreshTickMs = Environment.TickCount64;
@@ -1130,6 +1155,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             string installedPackPath = existingMeta?.LocalPackPath ?? string.Empty;
             string installedTargetFolder = existingMeta?.InstalledTargetFolder ?? string.Empty;
             var installedFiles = new List<string>();
+            var appliedProtonOverrides = existingMeta?.AppliedProtonDllOverrides != null
+                ? new List<string>(existingMeta.AppliedProtonDllOverrides)
+                : new List<string>();
+            string? protonNoticeMessage = null;
             bool triggeredApkInstaller = false;
             bool installedNonApkSteps = false;
             bool shouldAutoActivatePack = false;
@@ -1241,6 +1270,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                         installedTargetFolder = modResult.TargetFolderDisplay;
                         installedFiles.AddRange(modResult.InstalledFiles);
+                        if (modResult.AppliedProtonDllOverrides is { Count: > 0 } newlyApplied)
+                        {
+                            foreach (string dll in newlyApplied)
+                            {
+                                if (!appliedProtonOverrides.Contains(dll, StringComparer.OrdinalIgnoreCase))
+                                    appliedProtonOverrides.Add(dll);
+                            }
+                        }
+                        if (!string.IsNullOrWhiteSpace(modResult.ProtonNoticeMessage))
+                        {
+                            protonNoticeMessage = modResult.ProtonNoticeMessage;
+                        }
                         installedNonApkSteps = true;
                         executedRemoteSteps++;
                     }
@@ -1283,6 +1324,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 LocalPackPath = installedPackPath,
                 InstalledTargetFolder = installedTargetFolder,
                 InstalledArtifactFiles = installedFiles,
+                AppliedProtonDllOverrides = appliedProtonOverrides,
                 InstalledApkVersion = detectedAppVer ?? string.Empty,
                 InstalledUtc = DateTime.UtcNow
             };
@@ -1309,7 +1351,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 item.DownloadProgressPct = 100.0;
                 item.ProgressStepText = triggeredApkInstaller
                     ? "Waiting for Android APK install confirmation..."
-                    : "Installed successfully.";
+                    : (!string.IsNullOrWhiteSpace(protonNoticeMessage)
+                        ? $"Installed. {protonNoticeMessage}"
+                        : "Installed successfully.");
                 SaveConfigAndReload();
             });
 
@@ -1612,6 +1656,77 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
 
         _platformHost.OpenExternalUrl(item.ReleasesUrl);
+    }
+
+    private async Task ApplyProtonOverridesAsync(GameItemViewModel item)
+    {
+        if (_appPaths == null || _platformHost == null || _installer == null)
+            return;
+
+        try
+        {
+            ErrorBanner = string.Empty;
+            var cfg = PlayerConfigStore.Load(_appPaths.ConfigDirectory, _platformHost.Capabilities, _appPaths.DefaultPacksDirectory);
+            cfg.GameTargetFolders.TryGetValue(item.Id, out string? configuredFolder);
+
+            var applyRes = await _installer.ApplyProtonOverridesAsync(
+                item.Entry,
+                configuredFolder,
+                item.TargetPlatform).ConfigureAwait(false);
+
+            if (applyRes.NewlyAdded.Count > 0)
+            {
+                var meta = GitHubGameCatalogService.ReadInstalledMeta(_appPaths.ConfigDirectory, PacksDirectory, item.Entry, item.TargetPlatform)
+                    ?? new InstalledGameMeta
+                    {
+                        Id = item.Id,
+                        Version = item.InstalledVersion,
+                        InstalledTargetFolder = item.TargetFolderPath
+                    };
+
+                meta.AppliedProtonDllOverrides ??= new List<string>();
+                foreach (string dll in applyRes.NewlyAdded)
+                {
+                    if (!meta.AppliedProtonDllOverrides.Contains(dll, StringComparer.OrdinalIgnoreCase))
+                        meta.AppliedProtonDllOverrides.Add(dll);
+                }
+
+                await GitHubGameCatalogService.SaveInstalledMetaAsync(_appPaths.ConfigDirectory, PacksDirectory, meta).ConfigureAwait(false);
+            }
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                item.ProgressStepText = applyRes.Message ?? (applyRes.Success ? "Proton DLL overrides applied." : "Proton override failed.");
+                if (!applyRes.Success && !string.IsNullOrWhiteSpace(applyRes.Message))
+                {
+                    ErrorBanner = applyRes.Message;
+                }
+            });
+
+            await RefreshAllGameInstallStatesAsync();
+        }
+        catch (Exception ex)
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                item.ProgressStepText = string.Empty;
+                ErrorBanner = $"Apply Proton override ({item.Name}): {ex.Message}";
+            });
+        }
+    }
+
+    private async Task CopyProtonLaunchOptionAsync(GameItemViewModel item)
+    {
+        if (_platformHost == null || string.IsNullOrWhiteSpace(item.ProtonLaunchOptionFallback))
+            return;
+
+        bool copied = await _platformHost.CopyTextToClipboardAsync(item.ProtonLaunchOptionFallback);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            item.ProgressStepText = copied
+                ? $"Copied Launch Options: {item.ProtonLaunchOptionFallback}"
+                : $"Launch Options: {item.ProtonLaunchOptionFallback}";
+        });
     }
 
     private void LaunchGame(GameItemViewModel item)

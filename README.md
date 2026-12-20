@@ -4,7 +4,7 @@
 
 Open-source haptic app and mod manager for **Meta Quest Standalone VR**, **Linux**, and **Windows** that works across different haptic vests and accessories.
 
-[![Latest Release](https://img.shields.io/github/v/release/LibreHaptics/LibreHaptics?style=for-the-badge&label=Release)](https://github.com/LibreHaptics/LibreHaptics/releases/latest) [![BuyMeACoffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/weavr) [![Discord](https://img.shields.io/badge/Discord-%237289DA.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kvVzu2A9MP) [![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-orange?style=for-the-badge)](LICENSE-MIT)
+[![Latest Release](https://img.shields.io/github/v/release/LibreHaptics/LibreHaptics?style=for-the-badge&label=Release)](https://github.com/LibreHaptics/LibreHaptics/releases/latest) [![BuyMeACoffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/weavr) [![Discord](https://img.shields.io/badge/Discord-%237289DA.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kvVzu2A9MP) [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=for-the-badge)](LICENSE)
 
 ---
 
@@ -107,7 +107,18 @@ tests/
 
 ## License
 
-Dual-licensed under **[MIT](LICENSE-MIT)** or **[Apache-2.0](LICENSE-APACHE)** at your option.
+The **LibreHaptics** application (including Player Lite for Quest, Player Desktop, the Loom engine, HAL hardware bridges, converters, and GUI) is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**, subject to the additional attribution, origin-marking, and trademark terms under Section 7 specified in [`NOTICE`](NOTICE).
+
+- See [`LICENSE`](LICENSE) for the full GNU AGPLv3 text.
+- See [`NOTICE`](NOTICE) for required author attribution, modified-version marking, and trademark terms.
+- See [`CONTRIBUTING.md`](CONTRIBUTING.md) if you want to submit code or hardware support.
+
+### What this means for players, game mods, and game developers
+
+This `AGPL-3.0-only` license applies **only to the LibreHaptics application itself**.
+
+- **Players, streamers, and game studios:** Running LibreHaptics locally on your PC or Meta Quest to play, stream, or test games is completely free and does not require sharing any game or mod code.
+- **Game mods and commercial games:** Games, mods, and plugins that talk to LibreHaptics over its local IPC boundary (UDP on `127.0.0.1:19800` or Shared Memory) using the single-file client SDKs from [`LibreHaptics-Docs`](https://github.com/LibreHaptics/LibreHaptics-Docs) (dual-licensed under `MIT OR Apache-2.0`) are separate programs and are **not** subject to AGPLv3. Commercial, closed-source, and open-source games and mods of any license may freely integrate LibreHaptics support.
 
 ## Disclaimer
 

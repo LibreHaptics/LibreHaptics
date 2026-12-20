@@ -112,7 +112,7 @@ fi
 
 mkdir -p "$BUNDLE_DIR"
 cp -a "$PUBLISH_DIR/." "$BUNDLE_DIR/"
-cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE-MIT" "$SCRIPT_DIR/LICENSE-APACHE" "$BUNDLE_DIR/"
+cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$BUNDLE_DIR/"
 
 rm -f "$OUT_ZIP" "$OUT_ZIP.sha256"
 if command -v zip >/dev/null 2>&1; then

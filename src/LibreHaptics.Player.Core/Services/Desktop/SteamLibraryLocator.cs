@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using LibreHaptics.Player.Core.Models;
 
 namespace LibreHaptics.Player.Core.Services.Desktop;
@@ -158,6 +162,10 @@ public static class SteamLibraryLocator
         string folderName = DesktopKnownGameHints.GetEffectiveSteamFolderName(entry, platform);
         var pathHints = DesktopKnownGameHints.GetEffectiveInstallPathHints(entry, platform);
         string protonSupport = DesktopKnownGameHints.GetEffectiveProtonSupport(entry, platform);
+        if (string.IsNullOrWhiteSpace(protonSupport) && entry.GetEffectiveProtonSpec(platform) != null)
+        {
+            protonSupport = "proton";
+        }
         var executableNames = DesktopKnownGameHints.GetEffectiveExecutableNames(entry, platform);
 
         return FindGame(libraries, appId, folderName, pathHints, protonSupport, executableNames, overrideIsLinux);
@@ -196,7 +204,7 @@ public static class SteamLibraryLocator
                 if (gameDir == null)
                     continue;
 
-                return BuildGameInstallation(lib, id, acf.Name, gameDir, protonSupport, executableNames, isLinux);
+                return BuildGameInstallation(libraries, lib, id, acf.Name, gameDir, protonSupport, executableNames, isLinux);
             }
         }
 
@@ -212,6 +220,7 @@ public static class SteamLibraryLocator
                     if (candidateDir != null)
                     {
                         return BuildGameInstallation(
+                            libraries,
                             lib,
                             steamAppId ?? 0,
                             folderName,
@@ -234,6 +243,7 @@ public static class SteamLibraryLocator
                     if (resolved != null && Directory.Exists(resolved))
                     {
                         return BuildGameInstallation(
+                            libraries,
                             lib,
                             steamAppId ?? 0,
                             Path.GetFileName(resolved),
@@ -285,6 +295,7 @@ public static class SteamLibraryLocator
     }
 
     private static SteamGameInstallation BuildGameInstallation(
+        IReadOnlyList<SteamLibraryRoot> libraries,
         SteamLibraryRoot lib,
         int appId,
         string name,
@@ -302,6 +313,11 @@ public static class SteamLibraryLocator
                 string? appCompat = FindExistingSubDirectoryCaseInsensitive(compatDir, appId.ToString());
                 if (appCompat != null)
                     pfx = FindExistingSubDirectoryCaseInsensitive(appCompat, "pfx");
+            }
+
+            if (pfx == null)
+            {
+                pfx = FindProtonPrefixForGame(libraries, appId);
             }
         }
 

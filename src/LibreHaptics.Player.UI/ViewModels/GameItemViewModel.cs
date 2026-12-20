@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -19,6 +23,9 @@ public sealed partial class GameItemViewModel : ObservableObject
     private readonly Action<GameItemViewModel> _onLaunchGame;
     private readonly Func<GameItemViewModel, Task>? _onResetTargetFolder;
     private readonly Action<GameItemViewModel>? _onOpenReleases;
+    private readonly bool _isLinuxDesktop;
+    private readonly Func<GameItemViewModel, Task>? _onApplyProtonOverrides;
+    private readonly Func<GameItemViewModel, Task>? _onCopyProtonLaunchOption;
 
     public GameCatalogEntry Entry { get; }
     public CatalogTargetPlatform TargetPlatform => _targetPlatform;
@@ -33,6 +40,9 @@ public sealed partial class GameItemViewModel : ObservableObject
     [ObservableProperty] private string _runtimeBadgeText = string.Empty;
     [ObservableProperty] private string _protonPrefixPath = string.Empty;
     [ObservableProperty] private string _gameVersionWarning = string.Empty;
+    [ObservableProperty] private ProtonOverrideStatus _protonOverrideStatus = ProtonOverrideStatus.NotRequired;
+    [ObservableProperty] private string _protonLaunchOptionFallback = string.Empty;
+    [ObservableProperty] private string _missingModLoaderWarning = string.Empty;
     [ObservableProperty] private bool _canLaunchDesktopGame;
     [ObservableProperty] private bool _isAutoDetectedFolder;
     [ObservableProperty] private bool _hasCustomTargetFolder;
@@ -102,6 +112,35 @@ public sealed partial class GameItemViewModel : ObservableObject
     public string ProtonStatusText => !string.IsNullOrWhiteSpace(ProtonPrefixPath) ? $"Proton prefix: {ProtonPrefixPath}" : string.Empty;
     public bool HasProtonStatus => IsDesktop && !string.IsNullOrWhiteSpace(ProtonPrefixPath);
     public bool HasGameVersionWarning => !string.IsNullOrWhiteSpace(GameVersionWarning);
+    public bool HasMissingModLoaderWarning => IsDesktop && !string.IsNullOrWhiteSpace(MissingModLoaderWarning);
+    public bool HasProtonOverrideStatus => IsDesktop && ProtonOverrideStatus != ProtonOverrideStatus.NotRequired;
+    public bool IsProtonOverrideConfigured => HasProtonOverrideStatus && ProtonOverrideStatus == ProtonOverrideStatus.Configured;
+    public bool IsProtonOverrideWarning => HasProtonOverrideStatus && ProtonOverrideStatus != ProtonOverrideStatus.Configured;
+
+    public string ProtonOverrideStatusText => ProtonOverrideStatus switch
+    {
+        ProtonOverrideStatus.Configured => "Proton DLL overrides: configured (user.reg)",
+        ProtonOverrideStatus.NeedsApply => string.IsNullOrWhiteSpace(ProtonLaunchOptionFallback)
+            ? "Proton DLL overrides: not configured in user.reg"
+            : $"Proton DLL overrides: missing in user.reg - click APPLY PROTON OVERRIDE or use {ProtonLaunchOptionFallback}",
+        ProtonOverrideStatus.PrefixMissing => string.IsNullOrWhiteSpace(ProtonLaunchOptionFallback)
+            ? "Proton prefix missing - launch the game once via Proton first"
+            : $"Proton prefix missing - launch game once via Proton or add Launch Options: {ProtonLaunchOptionFallback}",
+        ProtonOverrideStatus.GameRunning => "Game is running - close it before updating Proton user.reg",
+        _ => string.Empty
+    };
+
+    public bool CanApplyProtonOverride => _isLinuxDesktop &&
+                                          IsDesktop &&
+                                          ProtonOverrideStatus == ProtonOverrideStatus.NeedsApply &&
+                                          _onApplyProtonOverrides != null;
+
+    public bool CanCopyProtonLaunchOption => _isLinuxDesktop &&
+                                             IsDesktop &&
+                                             !string.IsNullOrWhiteSpace(ProtonLaunchOptionFallback) &&
+                                             ProtonOverrideStatus != ProtonOverrideStatus.NotRequired &&
+                                             _onCopyProtonLaunchOption != null;
+
     public bool CanResetTargetFolder => IsDesktop && HasModArtifacts && HasCustomTargetFolder;
     public string ReleasesUrl => Entry.GetEffectiveReleasesUrl(_targetPlatform);
     public bool HasReleasesUrl => IsDesktop && !string.IsNullOrWhiteSpace(ReleasesUrl);
@@ -236,7 +275,10 @@ public sealed partial class GameItemViewModel : ObservableObject
         Action<GameItemViewModel> onLaunchGame,
         CatalogTargetPlatform targetPlatform = CatalogTargetPlatform.Standalone,
         Func<GameItemViewModel, Task>? onResetTargetFolder = null,
-        Action<GameItemViewModel>? onOpenReleases = null)
+        Action<GameItemViewModel>? onOpenReleases = null,
+        bool isLinuxDesktop = false,
+        Func<GameItemViewModel, Task>? onApplyProtonOverrides = null,
+        Func<GameItemViewModel, Task>? onCopyProtonLaunchOption = null)
     {
         Entry = entry;
         _targetPlatform = targetPlatform;
@@ -247,6 +289,9 @@ public sealed partial class GameItemViewModel : ObservableObject
         _onLaunchGame = onLaunchGame;
         _onResetTargetFolder = onResetTargetFolder;
         _onOpenReleases = onOpenReleases;
+        _isLinuxDesktop = isLinuxDesktop;
+        _onApplyProtonOverrides = onApplyProtonOverrides;
+        _onCopyProtonLaunchOption = onCopyProtonLaunchOption;
         ApplyInstallState(installed, evaluation, activePackPath, systemApkVersion, configuredTargetFolder);
     }
 
@@ -302,6 +347,9 @@ public sealed partial class GameItemViewModel : ObservableObject
         RuntimeBadgeText = evaluation.RuntimeBadge ?? string.Empty;
         ProtonPrefixPath = evaluation.ProtonPrefixPath ?? string.Empty;
         GameVersionWarning = evaluation.GameVersionWarning ?? string.Empty;
+        ProtonOverrideStatus = evaluation.ProtonOverrideStatus;
+        ProtonLaunchOptionFallback = evaluation.ProtonLaunchOptionFallback ?? string.Empty;
+        MissingModLoaderWarning = evaluation.MissingModLoaderWarning ?? string.Empty;
         CanLaunchDesktopGame = evaluation.CanLaunchDesktopGame;
 
         Status = evaluation.Status;
@@ -315,6 +363,13 @@ public sealed partial class GameItemViewModel : ObservableObject
         OnPropertyChanged(nameof(HasDetectionSummary));
         OnPropertyChanged(nameof(HasMissingGameData));
         OnPropertyChanged(nameof(HasGameVersionWarning));
+        OnPropertyChanged(nameof(HasMissingModLoaderWarning));
+        OnPropertyChanged(nameof(HasProtonOverrideStatus));
+        OnPropertyChanged(nameof(IsProtonOverrideConfigured));
+        OnPropertyChanged(nameof(IsProtonOverrideWarning));
+        OnPropertyChanged(nameof(ProtonOverrideStatusText));
+        OnPropertyChanged(nameof(CanApplyProtonOverride));
+        OnPropertyChanged(nameof(CanCopyProtonLaunchOption));
     }
 
     private void NotifyTargetPlatformDependentProperties()
@@ -344,6 +399,13 @@ public sealed partial class GameItemViewModel : ObservableObject
         OnPropertyChanged(nameof(HasRuntimeBadge));
         OnPropertyChanged(nameof(ProtonStatusText));
         OnPropertyChanged(nameof(HasProtonStatus));
+        OnPropertyChanged(nameof(HasMissingModLoaderWarning));
+        OnPropertyChanged(nameof(HasProtonOverrideStatus));
+        OnPropertyChanged(nameof(IsProtonOverrideConfigured));
+        OnPropertyChanged(nameof(IsProtonOverrideWarning));
+        OnPropertyChanged(nameof(ProtonOverrideStatusText));
+        OnPropertyChanged(nameof(CanApplyProtonOverride));
+        OnPropertyChanged(nameof(CanCopyProtonLaunchOption));
         OnPropertyChanged(nameof(CanResetTargetFolder));
         OnPropertyChanged(nameof(ReleasesUrl));
         OnPropertyChanged(nameof(HasReleasesUrl));
@@ -424,5 +486,28 @@ public sealed partial class GameItemViewModel : ObservableObject
     {
         if (!CanLaunchGame) return;
         _onLaunchGame(this);
+    }
+
+    [RelayCommand]
+    private async Task ApplyProtonOverridesAsync()
+    {
+        if (IsBusy || !CanApplyProtonOverride || _onApplyProtonOverrides == null) return;
+        IsBusy = true;
+        ProgressStepText = "Applying Proton DLL overrides...";
+        try
+        {
+            await _onApplyProtonOverrides(this);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task CopyProtonLaunchOptionAsync()
+    {
+        if (!CanCopyProtonLaunchOption || _onCopyProtonLaunchOption == null) return;
+        await _onCopyProtonLaunchOption(this);
     }
 }

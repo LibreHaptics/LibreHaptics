@@ -263,7 +263,7 @@ fi
 # 1) Build portable .tar.gz archive
 mkdir -p "$TAR_BUNDLE_DIR/share"
 cp -a "$PUBLISH_DIR/." "$TAR_BUNDLE_DIR/"
-cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE-MIT" "$SCRIPT_DIR/LICENSE-APACHE" "$TAR_BUNDLE_DIR/"
+cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$TAR_BUNDLE_DIR/"
 cp -f "$PACKAGING_DIR/org.librehaptics.player.desktop" "$TAR_BUNDLE_DIR/share/org.librehaptics.player.desktop"
 cp -f "$PACKAGING_DIR/librehaptics-player.service" "$TAR_BUNDLE_DIR/share/librehaptics-player.service"
 cp -f "$ICON_SOURCE" "$TAR_BUNDLE_DIR/share/org.librehaptics.player.png"
@@ -377,7 +377,7 @@ cp -f "$ICON_SOURCE" "$APPDIR/org.librehaptics.player.png"
 ln -sf "org.librehaptics.player.png" "$APPDIR/.DirIcon"
 cp -f "$ICON_SOURCE" "$APPDIR/usr/share/icons/hicolor/256x256/apps/org.librehaptics.player.png"
 cp -f "$PACKAGING_DIR/librehaptics-player.service" "$APPDIR/usr/share/systemd/user/librehaptics-player.service"
-cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE-MIT" "$SCRIPT_DIR/LICENSE-APACHE" "$APPDIR/usr/share/doc/librehaptics/"
+cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$APPDIR/usr/share/doc/librehaptics/"
 
 rm -f "$OUT_APPIMAGE" "$OUT_APPIMAGE.sha256"
 ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$OUT_APPIMAGE"

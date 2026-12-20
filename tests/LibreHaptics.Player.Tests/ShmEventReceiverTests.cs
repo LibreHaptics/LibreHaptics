@@ -528,6 +528,60 @@ public sealed class ShmEventReceiverTests : IDisposable
         await disposeTask;
     }
 
+    [Fact]
+    public void EnvShmPath_And_FileShareDelete_WorkOnLinux()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        string shmPath = CreateTempShmPath("env_override.shm");
+        string? prevEnv = Environment.GetEnvironmentVariable("LH_SHM_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("LH_SHM_PATH", shmPath);
+            using var engine = new LoomLiteEngine();
+            using var receiver = new ShmEventReceiver(engine);
+
+            Assert.Equal(Path.GetFullPath(shmPath), receiver.BackingFilePath);
+            receiver.Start();
+            Assert.True(File.Exists(shmPath));
+
+            UnixFileMode mode = File.GetUnixFileMode(shmPath);
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+
+            // Verify concurrent producer can open backing file with ReadWrite | Delete while receiver owns it
+            using (var fs = new FileStream(shmPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            using (var mmf = MemoryMappedFile.CreateFromFile(fs, null, LH_IpcConstants.TotalMemorySize, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, leaveOpen: false))
+            using (var view = mmf.CreateViewAccessor(0, LH_IpcConstants.TotalMemorySize, MemoryMappedFileAccess.ReadWrite))
+            {
+                Assert.Equal(LH_IpcConstants.MagicSignature, view.ReadUInt32(4));
+                var pkt = LH_EventPacket.CreateKinetic(
+                    new Vector3(0f, 0f, 1f),
+                    energy: 0.5f,
+                    decayMs: 60f,
+                    spreadRadius: 0.3f);
+                byte[] raw = new byte[LH_EventPacket.PacketSizeBytes];
+                MemoryMarshal.Write(raw, in pkt);
+                view.WriteArray(LH_IpcConstants.RingOffset, raw, 0, raw.Length);
+                Thread.MemoryBarrier();
+                view.Write(8, 1u);
+                Thread.MemoryBarrier();
+
+                Assert.True(SpinWait.SpinUntil(() => receiver.ReceivedPacketCount >= 1, 1500));
+
+                // Stopping zeroes magic signature before unlinking so mapped producers detach immediately
+                receiver.Stop();
+                Assert.Equal(0u, view.ReadUInt32(4));
+            }
+
+            Assert.False(File.Exists(shmPath));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("LH_SHM_PATH", prevEnv);
+        }
+    }
+
     private static void WriteSinglePacketToBackingFile(string shmPath, in LH_EventPacket packet)
     {
         byte[] raw = new byte[LH_EventPacket.PacketSizeBytes];

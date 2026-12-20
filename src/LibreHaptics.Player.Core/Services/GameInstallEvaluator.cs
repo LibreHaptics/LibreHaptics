@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using LibreHaptics.Player.Core.Models;
 
 namespace LibreHaptics.Player.Core.Services;
@@ -72,7 +76,10 @@ public static class GameInstallEvaluator
                 ProtonPrefixPath: snapshot.ProtonPrefixPath,
                 GameVersionWarning: snapshot.GameVersionWarning,
                 IsAutoDetected: snapshot.IsAutoDetected,
-                CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame);
+                CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame,
+                ProtonOverrideStatus: snapshot.ProtonOverrideStatus,
+                ProtonLaunchOptionFallback: snapshot.ProtonLaunchOptionFallback,
+                MissingModLoaderWarning: snapshot.MissingModLoaderWarning);
         }
 
         var detectionSpec = entry.GetEffectiveDetectionSpec(platform);
@@ -107,7 +114,10 @@ public static class GameInstallEvaluator
                 ProtonPrefixPath: snapshot.ProtonPrefixPath,
                 GameVersionWarning: snapshot.GameVersionWarning,
                 IsAutoDetected: snapshot.IsAutoDetected,
-                CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame);
+                CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame,
+                ProtonOverrideStatus: snapshot.ProtonOverrideStatus,
+                ProtonLaunchOptionFallback: snapshot.ProtonLaunchOptionFallback,
+                MissingModLoaderWarning: snapshot.MissingModLoaderWarning);
         }
 
         string effectiveVersion = ResolveEffectiveInstalledVersion(entry, snapshot, versionSource, metaHasPhysicalEvidence, platform);
@@ -133,7 +143,10 @@ public static class GameInstallEvaluator
             ProtonPrefixPath: snapshot.ProtonPrefixPath,
             GameVersionWarning: snapshot.GameVersionWarning,
             IsAutoDetected: snapshot.IsAutoDetected,
-            CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame);
+            CanLaunchDesktopGame: snapshot.CanLaunchDesktopGame,
+            ProtonOverrideStatus: snapshot.ProtonOverrideStatus,
+            ProtonLaunchOptionFallback: snapshot.ProtonLaunchOptionFallback,
+            MissingModLoaderWarning: snapshot.MissingModLoaderWarning);
     }
 
     public static string FormatPrimaryActionLabel(GameDownloadStatus status, string? remoteVersion)

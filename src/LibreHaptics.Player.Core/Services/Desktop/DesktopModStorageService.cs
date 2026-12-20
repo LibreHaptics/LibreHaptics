@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LibreHaptics.Player.Core.Abstractions;
@@ -142,9 +146,12 @@ public static class DesktopModStorageService
         string? configuredFolder,
         CatalogTargetPlatform platform,
         SteamGameInstallation? steamGame = null,
-        MinecraftInstanceInfo? minecraftInstance = null)
+        MinecraftInstanceInfo? minecraftInstance = null,
+        Func<bool>? isGameRunning = null,
+        bool? overrideIsLinux = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
+        bool isLinux = overrideIsLinux ?? OperatingSystem.IsLinux();
 
         string? resolvedRoot = ResolveEffectiveGameRoot(
             entry,
@@ -213,6 +220,54 @@ public static class DesktopModStorageService
         bool canLaunchDesktop = DesktopKnownGameHints.GetEffectiveSteamAppId(entry, platform) is > 0 &&
                                 (steamGame != null || (!string.IsNullOrWhiteSpace(resolvedRoot) && Directory.Exists(resolvedRoot)));
 
+        ProtonOverrideStatus protonOverrideStatus = ProtonOverrideStatus.NotRequired;
+        string? protonLaunchOptionFallback = null;
+        string? missingModLoaderWarning = null;
+
+        if (isLinux && steamGame?.UsesProton == true)
+        {
+            var protonSpec = entry.GetEffectiveProtonSpec(platform);
+            if (protonSpec?.RequiredLoader != null &&
+                !string.IsNullOrWhiteSpace(protonSpec.RequiredLoader.DetectPath) &&
+                !string.IsNullOrWhiteSpace(resolvedRoot) &&
+                Directory.Exists(resolvedRoot))
+            {
+                string detectPath = protonSpec.RequiredLoader.DetectPath.Trim();
+                bool loaderPresent = false;
+                try
+                {
+                    string? foundLoader = SteamLibraryLocator.ResolveRelativeCaseInsensitive(resolvedRoot, detectPath);
+                    if (foundLoader != null && (File.Exists(foundLoader) || Directory.Exists(foundLoader)))
+                    {
+                        ModArchiveExtractor.EnsureNoSymlinkEscape(foundLoader, resolvedRoot);
+                        loaderPresent = true;
+                    }
+                }
+                catch
+                {
+                    loaderPresent = false;
+                }
+
+                if (!loaderPresent)
+                {
+                    string loaderName = string.IsNullOrWhiteSpace(protonSpec.RequiredLoader.Name)
+                        ? "Required mod loader"
+                        : protonSpec.RequiredLoader.Name.Trim();
+                    missingModLoaderWarning =
+                        $"Required mod loader '{loaderName}' not found (missing '{detectPath}'). Install it before launching.";
+                }
+            }
+
+            if (protonSpec?.DllOverrides is { Count: > 0 } rawDlls)
+            {
+                var inspect = ProtonPrefixRegistryService.InspectOverrides(protonPrefixPath, rawDlls, isGameRunning);
+                protonOverrideStatus = inspect.Status;
+                protonLaunchOptionFallback = string.IsNullOrWhiteSpace(inspect.LaunchOptionFallback)
+                    ? null
+                    : inspect.LaunchOptionFallback;
+            }
+        }
+
         return new GameInstallDetectionSnapshot(
             Meta: meta,
             MetaPackExists: metaPackExists,
@@ -225,7 +280,10 @@ public static class DesktopModStorageService
             ProtonPrefixPath: protonPrefixPath,
             GameVersionWarning: versionWarning,
             IsAutoDetected: isAutoDetected,
-            CanLaunchDesktopGame: canLaunchDesktop);
+            CanLaunchDesktopGame: canLaunchDesktop,
+            ProtonOverrideStatus: protonOverrideStatus,
+            ProtonLaunchOptionFallback: protonLaunchOptionFallback,
+            MissingModLoaderWarning: missingModLoaderWarning);
     }
 
     public static async Task<ModInstallResult> InstallModArtifactAsync(
@@ -236,10 +294,13 @@ public static class DesktopModStorageService
         CatalogTargetPlatform platform,
         SteamGameInstallation? steamGame = null,
         MinecraftInstanceInfo? minecraftInstance = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<bool>? isGameRunning = null,
+        bool? overrideIsLinux = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ArgumentNullException.ThrowIfNull(artifact);
+        bool isLinux = overrideIsLinux ?? OperatingSystem.IsLinux();
 
         if (string.IsNullOrWhiteSpace(localArtifactPath) || !File.Exists(localArtifactPath))
         {
@@ -375,12 +436,45 @@ public static class DesktopModStorageService
                 }
             }
 
+            IReadOnlyList<string>? appliedProtonOverrides = null;
+            ProtonOverrideStatus protonOverrideStatus = ProtonOverrideStatus.NotRequired;
+            string? protonNotice = null;
+
+            if (isLinux && steamGame?.UsesProton == true)
+            {
+                var protonSpec = entry.GetEffectiveProtonSpec(platform);
+                var normalizedDlls = ProtonPrefixRegistryService.NormalizeDllNames(protonSpec?.DllOverrides);
+                if (normalizedDlls.Count > 0)
+                {
+                    if (!string.IsNullOrWhiteSpace(steamGame.ProtonPrefixPath))
+                    {
+                        var applyRes = ProtonPrefixRegistryService.ApplyOverrides(
+                            steamGame.ProtonPrefixPath,
+                            normalizedDlls,
+                            isGameRunning);
+                        appliedProtonOverrides = applyRes.NewlyAdded;
+                        protonOverrideStatus = applyRes.Status;
+                        protonNotice = applyRes.Status == ProtonOverrideStatus.Configured ? null : applyRes.Message;
+                    }
+                    else
+                    {
+                        string fallback = ProtonPrefixRegistryService.BuildLaunchOptionFallback(normalizedDlls);
+                        protonOverrideStatus = ProtonOverrideStatus.PrefixMissing;
+                        protonNotice =
+                            $"Proton prefix not found (launch the game once through Proton first). Steam Launch Options fallback: {fallback}";
+                    }
+                }
+            }
+
             return new ModInstallResult(
                 Success: true,
                 NeedsSafFolderSelection: false,
                 NeedsAllFilesPermission: false,
                 TargetFolderDisplay: rootFull,
-                InstalledFiles: installedFiles);
+                InstalledFiles: installedFiles,
+                AppliedProtonDllOverrides: appliedProtonOverrides,
+                ProtonOverrideStatus: protonOverrideStatus,
+                ProtonNoticeMessage: protonNotice);
         }
         catch (OperationCanceledException)
         {
@@ -405,10 +499,13 @@ public static class DesktopModStorageService
         CatalogTargetPlatform platform,
         SteamGameInstallation? steamGame = null,
         MinecraftInstanceInfo? minecraftInstance = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<bool>? isGameRunning = null,
+        bool? overrideIsLinux = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         ct.ThrowIfCancellationRequested();
+        bool isLinux = overrideIsLinux ?? OperatingSystem.IsLinux();
 
         string? resolvedRoot = ResolveEffectiveGameRoot(
             entry,
@@ -418,7 +515,7 @@ public static class DesktopModStorageService
             minecraftInstance,
             out _,
             out _,
-            out _);
+            out string? protonPrefixPath);
 
         if (string.IsNullOrWhiteSpace(resolvedRoot) && !string.IsNullOrWhiteSpace(existingMeta?.InstalledTargetFolder))
             resolvedRoot = existingMeta.InstalledTargetFolder;
@@ -595,6 +692,55 @@ public static class DesktopModStorageService
                     catch
                     {
                     }
+                }
+            }
+        }
+
+        // Step 6: Safely revert Proton DLL overrides added by LibreHaptics (respecting shared loaders)
+        if (isLinux &&
+            existingMeta?.AppliedProtonDllOverrides is { Count: > 0 } appliedOverrides &&
+            !string.IsNullOrWhiteSpace(protonPrefixPath) &&
+            (steamGame == null || steamGame.UsesProton))
+        {
+            var protonSpec = entry.GetEffectiveProtonSpec(platform);
+            bool sharedLoaderStillInUse = false;
+            string? pluginsRelPath = protonSpec?.RequiredLoader?.PluginsPath?.Trim();
+
+            if (!string.IsNullOrWhiteSpace(pluginsRelPath) && rootFull != null)
+            {
+                try
+                {
+                    string pluginsDir = ResolveAnchoredDirectory(rootFull, pluginsRelPath);
+                    if (Directory.Exists(pluginsDir))
+                    {
+                        ModArchiveExtractor.EnsureNoSymlinkEscape(pluginsDir, rootFull);
+                        sharedLoaderStillInUse = Directory
+                            .EnumerateFiles(pluginsDir, "*", SearchOption.AllDirectories)
+                            .Any(path => !Path.GetFileName(path).Contains(".lh_tmp_", StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+                catch
+                {
+                    // Err on the side of keeping shared overrides if inspection fails
+                    sharedLoaderStillInUse = true;
+                }
+            }
+
+            if (sharedLoaderStillInUse)
+            {
+                string keptList = string.Join(", ", ProtonPrefixRegistryService.NormalizeDllNames(appliedOverrides));
+                warnings.Add(
+                    $"Kept Proton DLL override(s) ({keptList}) because other mods remain in '{pluginsRelPath}'.");
+            }
+            else
+            {
+                var removeRes = ProtonPrefixRegistryService.RemoveOverrides(
+                    protonPrefixPath,
+                    appliedOverrides,
+                    isGameRunning);
+                if (!string.IsNullOrWhiteSpace(removeRes.WarningMessage))
+                {
+                    warnings.Add(removeRes.WarningMessage);
                 }
             }
         }

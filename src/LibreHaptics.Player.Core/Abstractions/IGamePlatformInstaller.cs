@@ -1,4 +1,9 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using LibreHaptics.Player.Core.Models;
+using LibreHaptics.Player.Core.Services.Desktop;
 
 namespace LibreHaptics.Player.Core.Abstractions;
 
@@ -8,7 +13,10 @@ public sealed record ModInstallResult(
     bool NeedsAllFilesPermission,
     string TargetFolderDisplay,
     IReadOnlyList<string> InstalledFiles,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    IReadOnlyList<string>? AppliedProtonDllOverrides = null,
+    ProtonOverrideStatus ProtonOverrideStatus = ProtonOverrideStatus.NotRequired,
+    string? ProtonNoticeMessage = null);
 
 public sealed record ModUninstallResult(
     int DeletedFilesCount,
@@ -79,6 +87,18 @@ public interface IGamePlatformInstaller
         CatalogTargetPlatform platform,
         CancellationToken ct = default)
         => UninstallModArtifactsAsync(entry, existingMeta, configuredFolder, ct);
+
+    Task<ProtonOverrideApplyResult> ApplyProtonOverridesAsync(
+        GameCatalogEntry entry,
+        string? configuredFolder,
+        CatalogTargetPlatform platform,
+        CancellationToken ct = default)
+        => Task.FromResult(new ProtonOverrideApplyResult(
+            Success: true,
+            ProtonOverrideStatus.NotRequired,
+            Array.Empty<string>(),
+            Array.Empty<string>(),
+            string.Empty));
 
     bool TryLaunchGame(GameCatalogEntry entry, string? configuredFolder, out string? errorMessage);
 

@@ -1,0 +1,28 @@
+LibreHaptics
+Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+https://github.com/LibreHaptics/LibreHaptics
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published
+by the Free Software Foundation, version 3 only (AGPL-3.0-only).
+
+Additional Terms under Section 7 of the GNU Affero General Public License v3.0:
+
+1. Preservation of Attribution and Legal Notices (Section 7(b)):
+   All copyright notices, author attributions, and Appropriate Legal Notices
+   (including the About / License attribution displayed in the application
+   user interface and this NOTICE file) must be preserved in all copies and
+   modified versions of this software.
+
+2. Origin and Modified Versions (Section 7(c)):
+   Modified versions of this software must be clearly marked as changed
+   (for example, by using a distinct application name, version suffix, and
+   clear notice in the user interface and documentation) so that their
+   problems will not be attributed erroneously to the original author or
+   the official LibreHaptics project.
+
+3. Trademarks (Section 7(e)):
+   This license does not grant permission to use the trade names, trademarks,
+   service marks, or product names of "LibreHaptics" or its logos, except as
+   required for reasonable and customary use in describing the origin of the
+   Work and reproducing the content of this NOTICE file.

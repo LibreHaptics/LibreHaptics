@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 namespace LibreHaptics.Player.Core.Abstractions;
 
 /// <summary>
@@ -14,4 +18,5 @@ public interface IPlatformHost
     void RequestAudioCaptureConsent(Action<bool> callback);
     bool SetAutostartEnabled(bool enabled, bool startMinimized, out string? errorMessage);
     string GlobalHotkeySummary => "Ctrl+Alt+Shift+Escape";
+    Task<bool> CopyTextToClipboardAsync(string text) => Task.FromResult(false);
 }

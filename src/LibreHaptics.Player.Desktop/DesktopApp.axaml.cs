@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -50,9 +54,9 @@ public sealed class DesktopApp : Application
 
             _paths = _bootstrap?.Paths ?? new DesktopAppPaths();
             _platformHost = new DesktopPlatformHost(_paths, () => _mainWindow);
-            _installer = new DesktopGamePlatformInstaller();
             _controller = new InProcessLoomController(_paths, _platformHost.Capabilities);
             _controller.StatusUpdated += OnControllerStatusUpdated;
+            _installer = new DesktopGamePlatformInstaller(() => _controller?.ProcessWatcher);
 
             _viewModel = new MainViewModel(_platformHost, _paths, _controller, _installer);
             _viewModel.LoadFromDisk();

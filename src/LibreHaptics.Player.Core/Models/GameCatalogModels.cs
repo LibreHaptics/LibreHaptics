@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -326,6 +330,58 @@ public sealed class GameUninstallSpec
 }
 
 /// <summary>
+/// Status of Wine/Proton DLL overrides in <c>user.reg</c> for a catalog entry on Linux.
+/// </summary>
+public enum ProtonOverrideStatus
+{
+    NotRequired = 0,
+    Configured = 1,
+    NeedsApply = 2,
+    PrefixMissing = 3,
+    GameRunning = 4
+}
+
+/// <summary>
+/// Declarative specification of a required mod loader (e.g. BepInEx, MelonLoader, UE4SS)
+/// for Windows games launched through Steam Proton on Linux.
+/// </summary>
+public sealed class GameProtonRequiredLoaderSpec
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("detectPath")]
+    public string DetectPath { get; set; } = string.Empty;
+
+    [JsonPropertyName("pluginsPath")]
+    public string? PluginsPath { get; set; }
+
+    [JsonPropertyName("downloadUrl")]
+    public string? DownloadUrl { get; set; }
+
+    [JsonPropertyName("sha256")]
+    public string? Sha256 { get; set; }
+
+    [JsonPropertyName("targetPath")]
+    public string? TargetPath { get; set; }
+
+    [JsonPropertyName("stripTopDirectory")]
+    public bool StripTopDirectory { get; set; }
+}
+
+/// <summary>
+/// Declarative Steam Proton configuration inside <c>targets.pcvr</c> / <c>targets.pc</c> (Schema v3).
+/// </summary>
+public sealed class GameProtonSpec
+{
+    [JsonPropertyName("dllOverrides")]
+    public List<string> DllOverrides { get; set; } = new();
+
+    [JsonPropertyName("requiredLoader")]
+    public GameProtonRequiredLoaderSpec? RequiredLoader { get; set; }
+}
+
+/// <summary>
 /// Per-platform target configuration (standalone, pcvr, pc).
 /// </summary>
 public sealed class GamePlatformTargetSpec
@@ -389,6 +445,9 @@ public sealed class GamePlatformTargetSpec
 
     [JsonPropertyName("requiredGameDataPaths")]
     public List<string>? RequiredGameDataPaths { get; set; }
+
+    [JsonPropertyName("proton")]
+    public GameProtonSpec? Proton { get; set; }
 }
 
 /// <summary>
@@ -704,6 +763,14 @@ public sealed class GameCatalogEntry
             return string.Empty;
 
         return ResolveTargetSpec(platform)?.ProtonSupport?.Trim() ?? string.Empty;
+    }
+
+    public GameProtonSpec? GetEffectiveProtonSpec(CatalogTargetPlatform platform = CatalogTargetPlatform.DesktopAny)
+    {
+        if (platform == CatalogTargetPlatform.Standalone)
+            return null;
+
+        return ResolveTargetSpec(platform)?.Proton;
     }
 
     public string GetEffectiveReleasesUrl(CatalogTargetPlatform platform = CatalogTargetPlatform.DesktopAny)
@@ -1035,6 +1102,10 @@ public sealed class GameCatalogEntry
             spec.ReleaseUrl = ResolveOptionalUrl(b, spec.ReleaseUrl);
             spec.ExternalUrl = ResolveOptionalUrl(b, spec.ExternalUrl);
             spec.ModPageUrl = ResolveOptionalUrl(b, spec.ModPageUrl);
+            if (spec.Proton?.RequiredLoader != null)
+            {
+                spec.Proton.RequiredLoader.DownloadUrl = ResolveOptionalUrl(b, spec.Proton.RequiredLoader.DownloadUrl);
+            }
             ResolveList(b, spec.Install?.Steps);
             ResolveList(b, spec.Artifacts);
         }
@@ -1126,6 +1197,7 @@ public sealed class InstalledGameMeta
     public string LocalPackPath { get; set; } = string.Empty;
     public string InstalledTargetFolder { get; set; } = string.Empty;
     public List<string> InstalledArtifactFiles { get; set; } = new();
+    public List<string> AppliedProtonDllOverrides { get; set; } = new();
     public string InstalledApkVersion { get; set; } = string.Empty;
     public DateTime InstalledUtc { get; set; } = DateTime.UtcNow;
 }
@@ -1148,7 +1220,10 @@ public sealed record GameInstallDetectionSnapshot(
     string? ProtonPrefixPath = null,
     string? GameVersionWarning = null,
     bool IsAutoDetected = false,
-    bool CanLaunchDesktopGame = false);
+    bool CanLaunchDesktopGame = false,
+    ProtonOverrideStatus ProtonOverrideStatus = ProtonOverrideStatus.NotRequired,
+    string? ProtonLaunchOptionFallback = null,
+    string? MissingModLoaderWarning = null);
 
 public sealed record GameInstallEvaluation(
     GameDownloadStatus Status,
@@ -1162,4 +1237,7 @@ public sealed record GameInstallEvaluation(
     string? ProtonPrefixPath = null,
     string? GameVersionWarning = null,
     bool IsAutoDetected = false,
-    bool CanLaunchDesktopGame = false);
+    bool CanLaunchDesktopGame = false,
+    ProtonOverrideStatus ProtonOverrideStatus = ProtonOverrideStatus.NotRequired,
+    string? ProtonLaunchOptionFallback = null,
+    string? MissingModLoaderWarning = null);

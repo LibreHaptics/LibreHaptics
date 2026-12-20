@@ -1,3 +1,7 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
 using System.Diagnostics;
 using LibreHaptics.Player.Core.Abstractions;
 using LibreHaptics.Player.Core.Models;
@@ -18,9 +22,15 @@ public sealed class DesktopGamePlatformInstaller : IGamePlatformInstaller
     private static readonly TimeSpan DiscoveryCacheTtl = TimeSpan.FromSeconds(4);
 
     private readonly object _discoveryLock = new();
+    private readonly Func<IProcessWatcher?> _processWatcherProvider;
     private IReadOnlyList<SteamLibraryRoot>? _cachedSteamLibraries;
     private IReadOnlyList<MinecraftInstanceInfo>? _cachedMinecraftInstances;
     private DateTime _discoveryExpiresUtc = DateTime.MinValue;
+
+    public DesktopGamePlatformInstaller(Func<IProcessWatcher?>? processWatcherProvider = null)
+    {
+        _processWatcherProvider = processWatcherProvider ?? (() => null);
+    }
 
     public bool SupportsApkWorkflow => false;
 
@@ -79,7 +89,12 @@ public sealed class DesktopGamePlatformInstaller : IGamePlatformInstaller
             configuredFolder,
             platform,
             steamGame,
-            mcInstance);
+            mcInstance,
+            isGameRunning: () => ProtonPrefixRegistryService.IsGameRunning(
+                entry,
+                platform,
+                steamGame?.ProtonPrefixPath,
+                _processWatcherProvider()));
     }
 
     public Task<ModInstallResult> InstallModArtifactAsync(
@@ -110,7 +125,12 @@ public sealed class DesktopGamePlatformInstaller : IGamePlatformInstaller
             platform,
             steamGame,
             mcInstance,
-            ct).ConfigureAwait(false);
+            ct,
+            isGameRunning: () => ProtonPrefixRegistryService.IsGameRunning(
+                entry,
+                platform,
+                steamGame?.ProtonPrefixPath,
+                _processWatcherProvider())).ConfigureAwait(false);
 
         InvalidateDiscoveryCache();
         return result;
@@ -140,10 +160,69 @@ public sealed class DesktopGamePlatformInstaller : IGamePlatformInstaller
             platform,
             steamGame,
             mcInstance,
-            ct).ConfigureAwait(false);
+            ct,
+            isGameRunning: () => ProtonPrefixRegistryService.IsGameRunning(
+                entry,
+                platform,
+                steamGame?.ProtonPrefixPath,
+                _processWatcherProvider())).ConfigureAwait(false);
 
         InvalidateDiscoveryCache();
         return result;
+    }
+
+    public Task<ProtonOverrideApplyResult> ApplyProtonOverridesAsync(
+        GameCatalogEntry entry,
+        string? configuredFolder,
+        CatalogTargetPlatform platform,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        ct.ThrowIfCancellationRequested();
+
+        if (!OperatingSystem.IsLinux())
+        {
+            return Task.FromResult(new ProtonOverrideApplyResult(
+                Success: true,
+                ProtonOverrideStatus.NotRequired,
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                string.Empty));
+        }
+
+        InvalidateDiscoveryCache();
+        var (steamGame, _, _) = ResolveDiscoveryForEntry(entry, platform);
+        if (steamGame?.UsesProton != true)
+        {
+            return Task.FromResult(new ProtonOverrideApplyResult(
+                Success: true,
+                ProtonOverrideStatus.NotRequired,
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                string.Empty));
+        }
+
+        var normalizedDlls = ProtonPrefixRegistryService.NormalizeDllNames(entry.GetEffectiveProtonSpec(platform)?.DllOverrides);
+        if (normalizedDlls.Count == 0)
+        {
+            return Task.FromResult(new ProtonOverrideApplyResult(
+                Success: true,
+                ProtonOverrideStatus.NotRequired,
+                Array.Empty<string>(),
+                Array.Empty<string>(),
+                string.Empty));
+        }
+
+        var applyRes = ProtonPrefixRegistryService.ApplyOverrides(
+            steamGame.ProtonPrefixPath,
+            normalizedDlls,
+            isGameRunning: () => ProtonPrefixRegistryService.IsGameRunning(
+                entry,
+                platform,
+                steamGame.ProtonPrefixPath,
+                _processWatcherProvider()));
+        InvalidateDiscoveryCache();
+        return Task.FromResult(applyRes);
     }
 
     public bool TryLaunchGame(GameCatalogEntry entry, string? configuredFolder, out string? errorMessage)

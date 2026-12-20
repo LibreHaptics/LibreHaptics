@@ -230,6 +230,27 @@
                                Foreground="{StaticResource LhWarning}"
                                TextWrapping="Wrap" />
 
+                    <TextBlock Text="{Binding MissingModLoaderWarning}"
+                               IsVisible="{Binding HasMissingModLoaderWarning}"
+                               FontSize="11"
+                               FontFamily="monospace"
+                               Foreground="{StaticResource LhWarning}"
+                               TextWrapping="Wrap" />
+
+                    <TextBlock Text="{Binding ProtonOverrideStatusText}"
+                               IsVisible="{Binding IsProtonOverrideConfigured}"
+                               FontSize="11"
+                               FontFamily="monospace"
+                               Foreground="{StaticResource LhSuccess}"
+                               TextWrapping="Wrap" />
+
+                    <TextBlock Text="{Binding ProtonOverrideStatusText}"
+                               IsVisible="{Binding IsProtonOverrideWarning}"
+                               FontSize="11"
+                               FontFamily="monospace"
+                               Foreground="{StaticResource LhWarning}"
+                               TextWrapping="Wrap" />
+
                     <TextBlock Text="{Binding ProtonStatusText}"
                                IsVisible="{Binding HasProtonStatus}"
                                FontSize="11"
@@ -282,6 +303,18 @@
                                 Margin="6,4,0,0"
                                 IsVisible="{Binding HasReleasesUrl}"
                                 Command="{Binding OpenReleasesCommand}" />
+
+                        <Button Classes="lh-btn"
+                                Content="COPY LAUNCH OPTION"
+                                Margin="6,4,0,0"
+                                IsVisible="{Binding CanCopyProtonLaunchOption}"
+                                Command="{Binding CopyProtonLaunchOptionCommand}" />
+
+                        <Button Classes="lh-btn-primary"
+                                Content="APPLY PROTON OVERRIDE"
+                                Margin="6,4,0,0"
+                                IsVisible="{Binding CanApplyProtonOverride}"
+                                Command="{Binding ApplyProtonOverridesCommand}" />
 
                         <Button Classes="lh-btn"
                                 Content="LAUNCH"

@@ -71,8 +71,8 @@ try {
 
     Copy-Item -Path (Join-Path $PublishDir "*") -Destination $BundleDir -Recurse -Force
     Copy-Item -Path (Join-Path $ScriptDir "README.md") -Destination $BundleDir -Force
-    Copy-Item -Path (Join-Path $ScriptDir "LICENSE-MIT") -Destination $BundleDir -Force
-    Copy-Item -Path (Join-Path $ScriptDir "LICENSE-APACHE") -Destination $BundleDir -Force
+    Copy-Item -Path (Join-Path $ScriptDir "LICENSE") -Destination $BundleDir -Force
+    Copy-Item -Path (Join-Path $ScriptDir "NOTICE") -Destination $BundleDir -Force
 
     if (Test-Path $OutZip) { Remove-Item -Force $OutZip }
     if (Test-Path $OutSha) { Remove-Item -Force $OutSha }
