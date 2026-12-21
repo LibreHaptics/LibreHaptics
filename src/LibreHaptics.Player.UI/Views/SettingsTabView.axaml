@@ -76,22 +76,6 @@
               <CheckBox Content="Auto-start Counter-Strike 2 GSI bridge (:3000) when CS2 runs"
                         IsChecked="{Binding EnableCs2GsiBridge}"
                         Foreground="{StaticResource LhTextPrimary}" />
-              <WrapPanel Orientation="Horizontal">
-                <CheckBox Content="bHaptics Emulator (:15881)"
-                          Margin="0,0,16,4"
-                          IsChecked="{Binding EnableBhapticsEmulator}"
-                          Foreground="{StaticResource LhTextPrimary}" />
-                <CheckBox Content="TrueGear Emulator (:18233)"
-                          Margin="0,0,0,4"
-                          IsChecked="{Binding EnableTrueGearEmulator}"
-                          Foreground="{StaticResource LhTextPrimary}" />
-                <!-- Hidden until OWO emulator and hardware verification is completed -->
-                <CheckBox Content="OWO Emulator (:54020)"
-                          Margin="0,0,0,4"
-                          IsChecked="{Binding EnableOwoEmulator}"
-                          IsVisible="False"
-                          Foreground="{StaticResource LhTextPrimary}" />
-              </WrapPanel>
               <TextBlock Text="{Binding GlobalHotkeyStatusText, StringFormat='Global Emergency Stop Hotkey: {0}'}"
                          Classes="muted"
                          FontSize="11"
@@ -251,7 +235,7 @@
                          Foreground="{StaticResource LhWarning}"
                          TextWrapping="Wrap" />
 
-              <TextBlock Text="Ports: UDP 19800 · WS 15881 / 18233"
+              <TextBlock Text="Ingress: UDP 19800 · 128 KB SHM (Desktop)"
                          TextWrapping="Wrap"
                          Classes="muted" />
               <Grid ColumnDefinitions="*,Auto">

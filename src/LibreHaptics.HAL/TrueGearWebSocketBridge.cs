@@ -50,8 +50,8 @@ public sealed class TrueGearWebSocketBridge : IHardwareBridge
     /// </summary>
     /// <param name="targetUrl">Adres WebSocket serwera Truegear_player (np. ws://192.168.1.60:18233/v1/tact/).</param>
     /// <param name="guardedLocalVirtualTrueGearPort">
-    /// Port lokalnego VirtualTrueGearServer (domyślnie 18233). Jeśli podany, połączenie z loopback na ten sam port zostanie zablokowane.
-    /// Ustaw <c>null</c>, gdy lokalny emulator TrueGear jest wyłączony i chcesz łączyć się z lokalnym Truegear_player.
+    /// Optional local port guarded against loopback connections (default 18233).
+    /// Set to <c>null</c> to allow connecting to a local Truegear_player instance.
     /// </param>
     public TrueGearWebSocketBridge(
         string targetUrl = "ws://192.168.1.60:18233/v1/tact/",
@@ -81,7 +81,7 @@ public sealed class TrueGearWebSocketBridge : IHardwareBridge
             if (isLoopback)
             {
                 throw new InvalidOperationException(
-                    $"Loopback Guard: docelowy endpoint '{uri}' koliduje z lokalnym VirtualTrueGearServer na porcie {guardedLocalVirtualTrueGearPort.Value}.");
+                    $"Loopback Guard: target endpoint '{uri}' conflicts with guarded local port {guardedLocalVirtualTrueGearPort.Value}.");
             }
         }
 

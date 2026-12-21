@@ -86,7 +86,7 @@ public sealed class OwoUdpBridge : IHardwareBridge
 
         string trimmed = targetHost.Trim();
         if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Loopback Guard: adres 'localhost' jest zablokowany dla OwoUdpBridge, aby zapobiec zapętleniu z VirtualOwoServer.");
+            throw new InvalidOperationException("Loopback Guard: 'localhost' is blocked for OwoUdpBridge.");
 
         if (IPAddress.TryParse(trimmed, out var ip))
         {
@@ -109,7 +109,7 @@ public sealed class OwoUdpBridge : IHardwareBridge
 
         if (localVirtualOwoPort.HasValue && targetPort == localVirtualOwoPort.Value && IsLocalMachineAddress(trimmed))
         {
-            throw new InvalidOperationException($"Loopback Guard: docelowy endpoint {trimmed}:{targetPort} koliduje z lokalnym VirtualOwoServer.");
+            throw new InvalidOperationException($"Loopback Guard: target endpoint {trimmed}:{targetPort} resolves to a local machine address on guarded port {localVirtualOwoPort.Value}.");
         }
     }
 

@@ -1,4 +1,3 @@
-using System.Net.WebSockets;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,7 +16,6 @@ public sealed class IngressAndBridgeTests
     public void OwoUdpBridge_DefaultPortIs54020_AndBlocksLoopbackAddresses()
     {
         Assert.Equal(54020, OwoUdpBridge.DefaultPort);
-        Assert.Equal(54020, VirtualOwoServer.DefaultPort);
 
         Assert.Throws<InvalidOperationException>(() => new OwoUdpBridge("127.0.0.1", 54020));
         Assert.Throws<InvalidOperationException>(() => new OwoUdpBridge("localhost", 54020));
@@ -25,103 +23,6 @@ public sealed class IngressAndBridgeTests
 
         using var validBridge = new OwoUdpBridge("192.168.1.99");
         Assert.Equal(54020, validBridge.TargetPort);
-    }
-
-    [Fact]
-    public async Task VirtualBhapticsServer_SpoofsDevicePresence_AndComputesDotModeCentroid()
-    {
-        using var engine = new LoomLiteEngine();
-        using var mock = new MockHardwareBridge(DeviceTopologies.CreateBhapticsX40());
-        mock.Initialize();
-        engine.RegisterBridge(mock);
-
-        using var server = new VirtualBhapticsServer(engine, primaryPort: 0, secondaryPort: 0, legacyPort: 0);
-        server.Start();
-
-        using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.BoundPrimaryPort}/"), CancellationToken.None);
-
-        // 1. Po połączeniu serwer musi natychmiast wysłać Device Presence Spoofing (wszystkie urządzenia podłączone)
-        var recvBuffer = new byte[16 * 1024];
-        var res = await ws.ReceiveAsync(recvBuffer, CancellationToken.None);
-        string spoofJson = Encoding.UTF8.GetString(recvBuffer, 0, res.Count);
-
-        using (var doc = JsonDocument.Parse(spoofJson))
-        {
-            Assert.True(doc.RootElement.GetProperty("connected").GetBoolean());
-            var devices = doc.RootElement.GetProperty("DeviceList");
-            Assert.True(devices.GetArrayLength() >= 6);
-            Assert.All(devices.EnumerateArray(), d => Assert.True(d.GetProperty("IsConnected").GetBoolean()));
-        }
-
-        // 2. Wysłanie Dot-Mode dla przedniej prawej górnej części kamizelki (indeksy 2 i 3 w siatce 4x5: X=+0.25/+0.75, Y=+0.80, Z=+1.0)
-        string dotMsg = """
-        {
-          "Submit": [
-            {
-              "Type": "dot",
-              "Key": "chest_hit_dot",
-              "Position": "VestFront",
-              "DotPoints": [
-                {"Index": 2, "Intensity": 50},
-                {"Index": 3, "Intensity": 100}
-              ]
-            }
-          ]
-        }
-        """;
-        await ws.SendAsync(Encoding.UTF8.GetBytes(dotMsg), WebSocketMessageType.Text, true, CancellationToken.None);
-
-        bool processed = SpinWait.SpinUntil(() => server.ProcessedMessageCount >= 1, 1500);
-        Assert.True(processed);
-
-        // Przetworzenie zakolejkowanego pakietu przez LoomLiteEngine (7 ms osiąga szczyt po 6.25 ms Attack)
-        engine.ProcessTick(7.0);
-        Assert.True(engine.ActiveVoiceCount > 0);
-        Assert.NotNull(mock.LastFrame);
-        // Silnik index 3 (prawy górny przód) musi mieć wyraźne pobudzenie
-        Assert.True(mock.LastFrame!.Gains[3] > 0.4f);
-
-        // Test czystej funkcji Centroidu Masowego
-        var centroidPkt = VirtualBhapticsServer.ComputeDotModeCentroidPacket(
-            "VestFront",
-            [(2, 50f), (3, 100f)]);
-        // Ważona średnia X: (0.25*50 + 0.75*100) / 150 = 87.5 / 150 = 0.5833
-        Assert.InRange(centroidPkt.entry_pos_x, 0.57f, 0.59f);
-        Assert.Equal(0.80f, centroidPkt.entry_pos_y, 2);
-        Assert.Equal(1.0f, centroidPkt.entry_pos_z, 2);
-        Assert.Equal(1.0f, centroidPkt.energy, 2);
-
-        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None);
-    }
-
-    [Fact]
-    public void VirtualOwoServer_HandlesGameAuth_MuscleParity_AndQuadrants()
-    {
-        using var engine = new LoomLiteEngine();
-        using var owoServer = new VirtualOwoServer(engine, listenPort: 0);
-
-        // GameAuth
-        string? authResp = owoServer.ProcessMessage("GameAuth:12345:secret");
-        Assert.Equal("CONNECTED", authResp);
-
-        // Reguła parzystości mięśni: 0 = Pectoral_R (X > 0), 1 = Pectoral_L (X < 0)
-        var (rightPos, _) = VirtualOwoServer.MapOwoMuscleWithParity(0);
-        var (leftPos, _) = VirtualOwoServer.MapOwoMuscleWithParity(1);
-        Assert.True(rightPos.X > 0f);
-        Assert.True(leftPos.X < 0f);
-
-        // Kwadranty _FL / _BR
-        var (flPos, _) = VirtualOwoServer.ResolveQuadrantOrName("Impact_FL");
-        var (brPos, _) = VirtualOwoServer.ResolveQuadrantOrName("Impact_BR");
-        Assert.True(flPos.X < 0f && flPos.Z > 0f);
-        Assert.True(brPos.X > 0f && brPos.Z < 0f);
-
-        // Przetworzenie sensacji .owo do silnika
-        owoServer.ProcessMessage("0~Gunshot~100,2,80,0,0,0|0%100,2%50");
-        Assert.Equal(2, engine.ActiveVoiceCount + 2 - engine.ActiveVoiceCount); // pakiety trafiły do kolejki
-        engine.ProcessTick(2.0);
-        Assert.True(engine.ActiveVoiceCount >= 1);
     }
 
     [Fact]
@@ -369,103 +270,6 @@ public sealed class IngressAndBridgeTests
             remainingErmHoldMs: 10,
             nextKeepaliveRemainingMs: 10);
         Assert.Equal(Timeout.Infinite, disconnected);
-    }
-
-    [Fact]
-    public async Task VirtualBhapticsServer_SupportsLegacyPort14801_StopCommands_AndLiveActiveKeys()
-    {
-        using var engine = new LoomLiteEngine();
-        using var mock = new MockHardwareBridge(DeviceTopologies.CreateBhapticsX40());
-        mock.Initialize();
-        engine.RegisterBridge(mock);
-
-        Assert.Equal(14801, VirtualBhapticsServer.DefaultLegacyPort);
-
-        using var server = new VirtualBhapticsServer(engine, primaryPort: 0, secondaryPort: 0, legacyPort: 0);
-        server.Start();
-        Assert.NotNull(server.BoundLegacyPort);
-        Assert.True(server.BoundLegacyPort > 0);
-
-        // Połączenie przez port legacy (jak starsze mody Bhaptics.Tact.dll)
-        using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.BoundLegacyPort}/"), CancellationToken.None);
-
-        var recvBuf = new byte[16 * 1024];
-        var hello = await ws.ReceiveAsync(recvBuf, CancellationToken.None);
-        Assert.True(hello.Count > 0);
-
-        // Wysłanie efektu HeartBeat
-        string playMsg = """{"Play":{"eventName":"HeartBeat","intensity":0.9,"duration":1.5}}""";
-        await ws.SendAsync(Encoding.UTF8.GetBytes(playMsg), WebSocketMessageType.Text, true, CancellationToken.None);
-        Assert.True(SpinWait.SpinUntil(() => server.ProcessedMessageCount >= 1, 1500));
-
-        engine.ProcessTick(5.0);
-        Assert.True(engine.IsKeyActive("HeartBeat"));
-
-        // Zapytanie IsPlaying -> true + ActiveKeys zawiera HeartBeat
-        string? playingJson = server.ProcessMessageJson("""{"IsPlaying":"HeartBeat"}""");
-        Assert.NotNull(playingJson);
-        using (var doc = JsonDocument.Parse(playingJson!))
-        {
-            Assert.True(doc.RootElement.GetProperty("isPlaying").GetBoolean());
-            var keys = doc.RootElement.GetProperty("ActiveKeys").EnumerateArray().Select(e => e.GetString()).ToList();
-            Assert.Contains("HeartBeat", keys);
-        }
-
-        // Zatrzymanie przez SDK1 Submit turnOff
-        server.ProcessMessageJson("""{"Submit":[{"Type":"turnOff","Key":"HeartBeat"}]}""");
-        Assert.False(engine.IsKeyActive("HeartBeat"));
-        Assert.Equal(0, engine.ActiveVoiceCount);
-
-        string? afterStopJson = server.ProcessMessageJson("""{"IsPlaying":"HeartBeat"}""");
-        using (var doc = JsonDocument.Parse(afterStopJson!))
-        {
-            Assert.False(doc.RootElement.GetProperty("isPlaying").GetBoolean());
-            Assert.Equal(0, doc.RootElement.GetProperty("ActiveKeys").GetArrayLength());
-        }
-
-        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None);
-    }
-
-    [Fact]
-    public void VirtualOwoServer_HandlesPingPong_StopAll_AndMultiSegmentDelay()
-    {
-        using var engine = new LoomLiteEngine();
-        using var mock = new MockHardwareBridge(DeviceTopologies.CreateOwoSkin10());
-        mock.Initialize();
-        engine.RegisterBridge(mock);
-
-        using var owoServer = new VirtualOwoServer(engine, listenPort: 0);
-
-        // 1. ping -> pong
-        Assert.Equal("pong", owoServer.ProcessMessage("ping"));
-        Assert.Equal("pong", owoServer.ProcessMessage("PING"));
-
-        // 2. Wieloetapowa sensacja .owo (&): segment 1 (t=0, przód prawy mięsień 0) + segment 2 (n5=250 ms, plecy prawy mięsień 6)
-        owoServer.ProcessMessage("1~Explosion~100,1,90,0,0,0|0%100&80,1,85,0,250,0|6%100~impact-5~Damage");
-        engine.ProcessTick(10.0);
-
-        Assert.NotNull(mock.LastFrame);
-        // W t=10 ms aktywny powinien być przód (0..5), a tył (6..9) jeszcze opóźniony
-        float frontAt10 = mock.LastFrame!.Gains.Take(6).Max();
-        float backAt10 = mock.LastFrame.Gains.Skip(6).Max();
-        Assert.True(frontAt10 > 0.25f, $"Expected front muscle active at t=10ms, got {frontAt10}");
-        Assert.True(backAt10 < 0.05f, $"Expected delayed back muscle inactive at t=10ms, got {backAt10}");
-
-        // Przesuwamy czas poza 250 ms opóźnienia (kroki 50 ms)
-        for (int step = 0; step < 5; step++)
-            engine.ProcessTick(50.0); // t=60, 110, 160, 210, 260 (tu startuje fala nr 2!)
-
-        float backAt260 = mock.LastFrame.Gains.Skip(6).Max();
-        Assert.True(backAt260 > 0.25f, $"Expected second wave back muscle active at t=260ms, got {backAt260}");
-        Assert.False(engine.Safety.IsWatchdogTimedOut);
-
-        // 3. STOP czyści aktywne i zaplanowane fale
-        owoServer.ProcessMessage("1~Explosion~100,1,90,0,0,0|0%100&80,1,85,0,400,0|6%100");
-        engine.ProcessTick(5.0);
-        Assert.True(engine.ActiveVoiceCount >= 2);
-        Assert.Equal("STOPPED", owoServer.ProcessMessage("STOP"));
-        Assert.Equal(0, engine.ActiveVoiceCount);
     }
 
     [Fact]

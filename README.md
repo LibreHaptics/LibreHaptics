@@ -96,13 +96,13 @@ src/
 ├── LibreHaptics.HAL.Linux/            # BlueZ D-Bus BLE, PulseAudio loopback, hotkeys, autostart
 ├── LibreHaptics.HAL.Windows/          # WinRT BLE, WASAPI loopback, Steam discovery, hotkeys
 ├── LibreHaptics.Loom.Lite/            # Adaptive DSP clock, mixer, SafetyGuard, Audio-to-Haptics
-├── LibreHaptics.Ingress.Lite/         # Shared Memory (128 KB ABI), UDP, and emulator ingress servers
+├── LibreHaptics.Ingress.Lite/         # Shared Memory (128 KB ABI) and UDP native ingress receivers
 ├── LibreHaptics.Player.Core/          # Shared runtime host, config store, catalog, mod installers
 ├── LibreHaptics.Player.UI/            # Shared Avalonia UI views, viewmodels, and live vest matrix
 ├── LibreHaptics.Player.Desktop/       # Linux & Windows Desktop app (--minimized, --headless, --estop)
 └── LibreHaptics.Player.Quest/         # Meta Quest Avalonia app + :loom_service ForegroundService
 tests/
-└── LibreHaptics.Player.Tests/         # xUnit test suite (196 tests)
+└── LibreHaptics.Player.Tests/         # xUnit test suite
 ```
 
 ## License

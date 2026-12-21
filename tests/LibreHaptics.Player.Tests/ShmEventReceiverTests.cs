@@ -266,9 +266,6 @@ public sealed class ShmEventReceiverTests : IDisposable
         using var host = new LoomRuntimeHost(appPaths, caps);
         var cfg = PlayerConfigStore.CreateDefault(caps, appPaths.DefaultPacksDirectory);
         cfg.EnableSharedMemoryIpc = true;
-        cfg.EnableBhapticsEmulator = false;
-        cfg.EnableTrueGearEmulator = false;
-        cfg.EnableOwoEmulator = false;
         cfg.LocalUdpEventPort = 0;
 
         host.Initialize(cfg);
@@ -484,9 +481,6 @@ public sealed class ShmEventReceiverTests : IDisposable
         using var host = new LoomRuntimeHost(appPaths, caps);
         var cfg = PlayerConfigStore.CreateDefault(caps, appPaths.DefaultPacksDirectory);
         cfg.EnableSharedMemoryIpc = true;
-        cfg.EnableBhapticsEmulator = false;
-        cfg.EnableTrueGearEmulator = false;
-        cfg.EnableOwoEmulator = false;
         cfg.LocalUdpEventPort = 0;
 
         host.Initialize(cfg);

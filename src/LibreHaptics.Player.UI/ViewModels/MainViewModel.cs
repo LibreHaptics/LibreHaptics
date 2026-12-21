@@ -108,9 +108,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _startMinimized;
     [ObservableProperty] private bool _autostartWithOs;
     [ObservableProperty] private bool _enableSharedMemoryIpc = true;
-    [ObservableProperty] private bool _enableBhapticsEmulator = true;
-    [ObservableProperty] private bool _enableTrueGearEmulator = true;
-    [ObservableProperty] private bool _enableOwoEmulator = true;
     [ObservableProperty] private bool _enableCs2GsiBridge = true;
 
     private static readonly int[] NormalClockHzValues = [100, 125, 200, 250, 350, 500];
@@ -181,7 +178,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<GameItemViewModel> FilteredGames { get; } = new();
     public ObservableCollection<string> RecentPacketLogs { get; } = new();
     public ObservableCollection<PackSelectionOption> AvailablePackOptions { get; } = new();
-    public ObservableCollection<string> EmulatorPortWarnings { get; } = new();
+    public ObservableCollection<string> IngressPortWarnings { get; } = new();
 
     public PlatformCapabilities Capabilities => _platformHost?.Capabilities ?? PlatformCapabilities.QuestStandalone;
     public string PlatformBadgeText => Capabilities.BadgeLabel;
@@ -198,7 +195,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool IsCatalogUnavailable => _allGames.Count == 0 && !IsCatalogLoading;
     public bool HasNoMatchingFilteredGames => _allGames.Count > 0 && FilteredGames.Count == 0 && !IsCatalogLoading;
     public bool HasNoPacketLogs => RecentPacketLogs.Count == 0;
-    public bool HasEmulatorPortWarnings => EmulatorPortWarnings.Count > 0;
+    public bool HasIngressPortWarnings => IngressPortWarnings.Count > 0;
     public bool HasSettingsFeedback => !string.IsNullOrWhiteSpace(SettingsFeedbackText);
 
     public bool HasActiveGame => !string.IsNullOrWhiteSpace(ActiveGameId) && !string.Equals(ActiveGameId, "*", StringComparison.Ordinal);
@@ -453,9 +450,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StartMinimized = cfg.StartMinimized;
         AutostartWithOs = cfg.AutostartWithOs;
         EnableSharedMemoryIpc = cfg.EnableSharedMemoryIpc;
-        EnableBhapticsEmulator = cfg.EnableBhapticsEmulator;
-        EnableTrueGearEmulator = cfg.EnableTrueGearEmulator;
-        EnableOwoEmulator = cfg.EnableOwoEmulator;
         EnableCs2GsiBridge = cfg.EnableCs2GsiBridge;
     }
 
@@ -518,7 +512,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ? "No devices connected"
             : dto.RoutingSummary;
 
-        SyncStringList(EmulatorPortWarnings, dto.EmulatorPortWarnings, () => OnPropertyChanged(nameof(HasEmulatorPortWarnings)));
+        SyncStringList(IngressPortWarnings, dto.IngressPortWarnings, () => OnPropertyChanged(nameof(HasIngressPortWarnings)));
 
         if (!string.Equals(_lastServiceError, dto.LastError, StringComparison.Ordinal))
         {
@@ -945,9 +939,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         cfg.StartMinimized = StartMinimized;
         cfg.AutostartWithOs = AutostartWithOs;
         cfg.EnableSharedMemoryIpc = EnableSharedMemoryIpc;
-        cfg.EnableBhapticsEmulator = EnableBhapticsEmulator;
-        cfg.EnableTrueGearEmulator = EnableTrueGearEmulator;
-        cfg.EnableOwoEmulator = EnableOwoEmulator;
         cfg.EnableCs2GsiBridge = EnableCs2GsiBridge;
 
         AudioToHaptics.WriteToConfig(cfg);

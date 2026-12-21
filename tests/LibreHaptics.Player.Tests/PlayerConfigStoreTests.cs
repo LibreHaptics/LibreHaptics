@@ -60,9 +60,6 @@ public sealed class PlayerConfigStoreTests : IDisposable
         original.StartMinimized = true;
         original.AutostartWithOs = true;
         original.EnableSharedMemoryIpc = false;
-        original.EnableBhapticsEmulator = false;
-        original.EnableTrueGearEmulator = true;
-        original.EnableOwoEmulator = false;
         original.WindowWidth = 1440;
         original.WindowHeight = 900;
 
@@ -75,11 +72,33 @@ public sealed class PlayerConfigStoreTests : IDisposable
         Assert.True(reloaded.StartMinimized);
         Assert.True(reloaded.AutostartWithOs);
         Assert.False(reloaded.EnableSharedMemoryIpc);
-        Assert.False(reloaded.EnableBhapticsEmulator);
-        Assert.True(reloaded.EnableTrueGearEmulator);
-        Assert.False(reloaded.EnableOwoEmulator);
         Assert.Equal(1440, reloaded.WindowWidth);
         Assert.Equal(900, reloaded.WindowHeight);
+    }
+
+    [Fact]
+    public void Load_IgnoresRemovedLegacyEmulatorFieldsWithoutError()
+    {
+        string cfgDir = Path.Combine(_tempDir, "legacy_emulators");
+        Directory.CreateDirectory(cfgDir);
+        string cfgPath = PlayerConfigStore.GetConfigFilePath(cfgDir);
+
+        File.WriteAllText(
+            cfgPath,
+            """
+            {
+              "EnableBhapticsEmulator": true,
+              "EnableTrueGearEmulator": true,
+              "EnableOwoEmulator": true,
+              "VirtualTrueGearListenPort": 18233,
+              "VirtualOwoListenPort": 54020,
+              "EmsMaxCurrentMa": 32.0
+            }
+            """);
+
+        PlayerConfig loaded = PlayerConfigStore.Load(cfgDir);
+        Assert.Equal(32.0f, loaded.EmsMaxCurrentMa, 2);
+        Assert.False(File.Exists(cfgPath + ".corrupt"));
     }
 
     [Fact]

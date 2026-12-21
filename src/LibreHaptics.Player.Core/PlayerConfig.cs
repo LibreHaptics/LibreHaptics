@@ -35,7 +35,6 @@ public sealed class PlayerConfig
     public bool TrueGearBleEnabled { get; set; } = true;
     public byte TrueGearVestIntensityPct { get; set; } = 80;
     public byte TrueGearEmsIntensityPct { get; set; } = 30;
-    public int VirtualTrueGearListenPort { get; set; } = VirtualTrueGearServer.DefaultPort;
 
     /// <summary>Installed hardware cards displayed in the left device sidebar.</summary>
     public List<string> InstalledDeviceModules { get; set; } = new() { "TrueGearBle" };
@@ -85,16 +84,12 @@ public sealed class PlayerConfig
     public string ActivePackPath { get; set; } = string.Empty;
 
     public int LocalUdpEventPort { get; set; } = UdpEventReceiver.DefaultPort;
-    public int VirtualOwoListenPort { get; set; } = VirtualOwoServer.DefaultPort;
 
     // Desktop behavior and ingress toggles
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
     public bool AutostartWithOs { get; set; } = false;
     public bool EnableSharedMemoryIpc { get; set; } = true;
-    public bool EnableBhapticsEmulator { get; set; } = true;
-    public bool EnableTrueGearEmulator { get; set; } = true;
-    public bool EnableOwoEmulator { get; set; } = true;
     public bool EnableCs2GsiBridge { get; set; } = true;
     public int Cs2GsiListenPort { get; set; } = 3000;
     public int WindowWidth { get; set; } = 1280;

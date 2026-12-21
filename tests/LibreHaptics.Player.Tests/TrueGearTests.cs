@@ -1,10 +1,6 @@
-using System.Net.WebSockets;
-using System.Text;
 using System.Text.Json;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
-using LibreHaptics.Ingress.Lite;
-using LibreHaptics.Loom.Lite;
 
 namespace LibreHaptics.Player.Tests;
 
@@ -57,12 +53,6 @@ public sealed class TrueGearTests
         Assert.Equal(10, ems.Interval);
         Assert.Equal(new[] { 0, 100 }, ems.Index);
 
-        // Konwersja na pakiety LH: 1 pakiet Shake + 2 pakiety EMS (ArmLeft + ArmRight)
-        var packets = VirtualTrueGearServer.ConvertEffectObjectToPackets(effect);
-        Assert.Equal(3, packets.Count);
-        Assert.Contains(packets, p => p.Packet.zone_hint == LH_ZoneHint.ArmLeft && p.Packet.entry_pos_x < -1.0f && p.Ems is { Enabled: true });
-        Assert.Contains(packets, p => p.Packet.zone_hint == LH_ZoneHint.ArmRight && p.Packet.entry_pos_x > 1.0f && p.Ems is { Enabled: true });
-
         // Test jednorazowego impulsu EMS z end_time == 0 i once == "True" (MindDeathWave z §6.3)
         const string mindDeathWaveJson = """
         {
@@ -83,9 +73,6 @@ public sealed class TrueGearTests
         var mindWave = TrueGearProtocol.DecodeEffectBody(mindDeathWaveJson);
         Assert.NotNull(mindWave);
         Assert.True(mindWave!.EffectiveTracks[0].Once);
-        var mindPackets = VirtualTrueGearServer.ConvertEffectObjectToPackets(mindWave);
-        Assert.Equal(2, mindPackets.Count);
-        Assert.All(mindPackets, p => Assert.Equal(40.0f, p.Packet.decay_ms));
     }
 
     [Fact]
@@ -154,46 +141,6 @@ public sealed class TrueGearTests
             Assert.Contains(100, emsZero.Index);
             Assert.Equal(0, emsZero.StartIntensity);
         }
-    }
-
-    [Fact]
-    public async Task VirtualTrueGearServer_ReceivesOfficialPlayNoRegisteredOverWebSocket_AndRoutesToLoomEngine()
-    {
-        using var engine = new LoomLiteEngine();
-        using var mockBridge = new MockHardwareBridge(DeviceTopologies.CreateTrueGearVest());
-        mockBridge.Initialize();
-        engine.RegisterBridge(mockBridge);
-
-        using var server = new VirtualTrueGearServer(engine, listenPort: 0);
-        server.Start();
-
-        // Dokładny komunikat play_no_registered z dokumentacja TrueGear.md §6.2
-        const string officialWireMsg = """
-        {
-          "Method": "play_no_registered",
-          "Body": "eyJuYW1lIjoiTGVmdEhhbmRQaWNrdXBJdGVtIiwidXVpZCI6IkxlZnRIYW5kUGlja3VwSXRlbSIsImtlZXAiOiJGYWxzZSIsInByaW9yaXR5IjowLCJ0cmFja3MiOlt7InN0YXJ0X3RpbWUiOjAsImVuZF90aW1lIjoxMDAsInN0b3BfbmFtZSI6IiIsInN0YXJ0X2ludGVuc2l0eSI6MzAsImVuZF9pbnRlbnNpdHkiOjUsImludGVuc2l0eV9tb2RlIjoiQ29uc3QiLCJhY3Rpb25fdHlwZSI6IlNoYWtlIiwib25jZSI6IkZhbHNlIiwiaW50ZXJ2YWwiOjAsImluZGV4IjpbMCw0XX0seyJzdGFydF90aW1lIjowLCJlbmRfdGltZSI6MjAwLCJzdG9wX25hbWUiOiIiLCJzdGFydF9pbnRlbnNpdHkiOjEwLCJlbmRfaW50ZW5zaXR5Ijo1LCJpbnRlbnNpdHlfbW9kZSI6IkNvbnN0IiwiYWN0aW9uX3R5cGUiOiJFbGVjdHJpY2FsIiwib25jZSI6IkZhbHNlIiwiaW50ZXJ2YWwiOjEwLCJpbmRleCI6WzAsMTAwXX1dfQ=="
-        }
-        """;
-
-        using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.BoundPort}/v1/tact/"), CancellationToken.None);
-        await ws.SendAsync(Encoding.UTF8.GetBytes(officialWireMsg), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
-
-        bool processed = SpinWait.SpinUntil(() => server.ProcessedMessageCount >= 1, 1500);
-        Assert.True(processed);
-
-        engine.ProcessTick(8.0);
-        Assert.True(engine.ActiveVoiceCount >= 3);
-        Assert.NotNull(mockBridge.LastFrame);
-        // Przód lewa góra (silniki 0 i 4) oraz obie opaski EMS ramion (40 i 41) powinny być pobudzone
-        Assert.True(mockBridge.LastFrame!.Gains[0] > 0.1f);
-        Assert.True(mockBridge.LastFrame.Gains[4] > 0.1f);
-        Assert.True(mockBridge.LastFrame.Gains[40] > 0.03f);
-        Assert.True(mockBridge.LastFrame.Gains[41] > 0.03f);
-        Assert.NotNull(mockBridge.LastFrame.Ems);
-        Assert.True(mockBridge.LastFrame.Ems!.Value.Enabled);
-
-        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None);
     }
 
     [Fact]
@@ -300,157 +247,6 @@ public sealed class TrueGearTests
         Assert.True(telemetry.LeftArmEmsConnected);
         Assert.Equal(100, telemetry.LeftArmBatteryPct);
         Assert.False(telemetry.RightArmEmsConnected);
-    }
-
-    [Fact]
-    public void VirtualTrueGearServer_PlayMethod_ResolvesEffAssetFromDisk_AndFallsBackToSemanticAnalyzer()
-    {
-        string tempDir = Path.Combine(Path.GetTempPath(), $"lh_tg_eff_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-
-        try
-        {
-            var heartBeat = new TrueGearEffectObject
-            {
-                Name = "HeartBeat",
-                Tracks = new List<TrueGearTrackObject>
-                {
-                    new()
-                    {
-                        ActionType = TrueGearActionType.Shake,
-                        IntensityMode = TrueGearIntensityMode.Const,
-                        StartTime = 0,
-                        EndTime = 150,
-                        StartIntensity = 80,
-                        EndIntensity = 80,
-                        Index = new List<int> { 5, 9 }
-                    }
-                }
-            };
-            File.WriteAllText(Path.Combine(tempDir, "HeartBeat.eff_asset"), JsonSerializer.Serialize(heartBeat));
-
-            using var engine = new LoomLiteEngine();
-            using var mock = new MockHardwareBridge(DeviceTopologies.CreateBhapticsX40());
-            mock.Initialize();
-            engine.RegisterBridge(mock);
-
-            using var server = new VirtualTrueGearServer(engine, listenPort: 0);
-            int loaded = server.LoadEffAssetsFromDirectory(tempDir);
-            Assert.Equal(1, loaded);
-
-            server.ProcessMessageJson("""{"Method":"play","EventName":"HeartBeat"}""");
-            engine.ProcessTick(8.0);
-            Assert.NotNull(mock.LastFrame);
-            Assert.True(mock.LastFrame!.Gains.Take(20).Max() > 0.3f);
-
-            server.ProcessMessageJson("""{"Method":"play","EventName":"Zombie_Bite_Head"}""");
-            engine.ProcessTick(4.0);
-            Assert.True(engine.ActiveVoiceCount >= 2);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public async Task VirtualTrueGearServer_HandlesSeekByUuid_PlayEffectByUuid_ScheduledStartTime_AndStop()
-    {
-        using var engine = new LoomLiteEngine();
-        using var mock = new MockHardwareBridge(DeviceTopologies.CreateTrueGearVest());
-        mock.Initialize();
-        engine.RegisterBridge(mock);
-
-        using var server = new VirtualTrueGearServer(engine, listenPort: 0);
-        var stagedEffect = new TrueGearEffectObject
-        {
-            Name = "StagedBlast",
-            Uuid = "uuid-staged-blast",
-            Tracks = new List<TrueGearTrackObject>
-            {
-                new()
-                {
-                    ActionType = TrueGearActionType.Shake,
-                    IntensityMode = TrueGearIntensityMode.Const,
-                    StartTime = 0,
-                    EndTime = 60,
-                    StartIntensity = 90,
-                    EndIntensity = 90,
-                    Index = new List<int> { 5, 6 } // Przód środek
-                },
-                new()
-                {
-                    ActionType = TrueGearActionType.Shake,
-                    IntensityMode = TrueGearIntensityMode.Const,
-                    StartTime = 140,
-                    EndTime = 220,
-                    StartIntensity = 95,
-                    EndIntensity = 95,
-                    Index = new List<int> { 105, 106 } // Tył środek — opóźniony o 140 ms
-                }
-            }
-        };
-        server.RegisterEffAsset("StagedBlast", stagedEffect);
-        server.Start();
-
-        using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.BoundPort}/v1/tact/"), CancellationToken.None);
-
-        // 1. seek_by_uuid dla zarejestrowanego UUID -> zwraca zakodowany Base64 EffectObject
-        string seekMsg = """{"Method":"seek_by_uuid","Uuid":"uuid-staged-blast"}""";
-        await ws.SendAsync(Encoding.UTF8.GetBytes(seekMsg), WebSocketMessageType.Text, true, CancellationToken.None);
-
-        var recvBuf = new byte[16 * 1024];
-        var res = await ws.ReceiveAsync(recvBuf, CancellationToken.None);
-        string seekResp = Encoding.UTF8.GetString(recvBuf, 0, res.Count);
-        using (var doc = JsonDocument.Parse(seekResp))
-        {
-            Assert.Equal("seek_by_uuid", doc.RootElement.GetProperty("Method").GetString());
-            string b64 = doc.RootElement.GetProperty("Result").GetString()!;
-            var decoded = TrueGearProtocol.DecodeEffectBody(b64);
-            Assert.NotNull(decoded);
-            Assert.Equal("uuid-staged-blast", decoded!.Uuid);
-            Assert.Equal(2, decoded.EffectiveTracks.Count);
-        }
-
-        // 2. seek_by_uuid dla niezarejestrowanego UUID -> syntetyczny fallback (mod nie dostaje nulla dla PlayAngle)
-        string? fallbackResp = server.ProcessMessageJson("""{"Method":"seek_by_uuid","Uuid":"Unknown_Shotgun_Hit"}""");
-        Assert.NotNull(fallbackResp);
-        using (var doc = JsonDocument.Parse(fallbackResp!))
-        {
-            var decodedFallback = TrueGearProtocol.DecodeEffectBody(doc.RootElement.GetProperty("Result").GetString()!);
-            Assert.NotNull(decodedFallback);
-            Assert.Equal("Unknown_Shotgun_Hit", decodedFallback!.Uuid);
-            Assert.NotEmpty(decodedFallback.EffectiveTracks);
-        }
-
-        // 3. play_effect_by_uuid -> pierwszy track startuje w t=0 (przód), drugi dopiero po 140 ms (tył)
-        server.ProcessMessageJson("""{"Method":"play_effect_by_uuid","Uuid":"uuid-staged-blast"}""");
-        engine.ProcessTick(10.0);
-        Assert.NotNull(mock.LastFrame);
-        float frontAt10 = mock.LastFrame!.Gains.Take(20).Max();
-        float backAt10 = mock.LastFrame.Gains.Skip(20).Take(20).Max();
-        Assert.True(frontAt10 > 0.3f, $"Expected front active at t=10ms, got {frontAt10}");
-        Assert.True(backAt10 < 0.05f, $"Expected back still delayed at t=10ms, got {backAt10}");
-
-        // Przesuwamy zegar w krokach po 40 ms (40+40+40+25 = +145 ms ➔ t = 155 ms, po 140 ms opóźnienia)
-        engine.ProcessTick(40.0); // t=50
-        engine.ProcessTick(40.0); // t=90 (track 1 wygasł, track 2 nadal czeka)
-        engine.ProcessTick(40.0); // t=130 (track 2 nadal czeka)
-        engine.ProcessTick(25.0); // t=155 (track 2 właśnie aktywny na plecach!)
-
-        float backAt155 = mock.LastFrame.Gains.Skip(20).Take(20).Max();
-        Assert.True(backAt155 > 0.3f, $"Expected delayed back track active at t=155ms, got {backAt155}");
-        Assert.False(engine.Safety.IsWatchdogTimedOut);
-
-        // 4. stop anuluje oczekujący/aktywny efekt
-        server.ProcessMessageJson("""{"Method":"play_effect_by_uuid","Uuid":"uuid-staged-blast"}""");
-        engine.ProcessTick(5.0);
-        Assert.True(engine.ActiveVoiceCount >= 2);
-        server.ProcessMessageJson("""{"Method":"stop","Uuid":"uuid-staged-blast"}""");
-        Assert.Equal(0, engine.ActiveVoiceCount);
-
-        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Done", CancellationToken.None);
     }
 
     [Fact]

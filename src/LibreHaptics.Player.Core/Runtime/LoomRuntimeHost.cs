@@ -68,7 +68,7 @@ public sealed record RuntimeHardwareStatusSnapshot
 }
 
 /// <summary>
-/// Platform-neutral core runtime host managing LoomLiteEngine, UDP/emulator ingress servers,
+/// Platform-neutral core runtime host managing LoomLiteEngine, native UDP/SHM ingress receivers,
 /// OWO UDP bridge, LHFX assets, async JSONL packet history, ATH telemetry recording, and status DTO assembly.
 /// </summary>
 public sealed class LoomRuntimeHost : IDisposable
@@ -82,7 +82,7 @@ public sealed class LoomRuntimeHost : IDisposable
     private readonly object _runtimeLock = new();
     private readonly object _athTelemetryFileLock = new();
     private readonly byte[] _liveVestPreviewScratch = new byte[42];
-    private readonly List<string> _emulatorWarnings = new();
+    private readonly List<string> _ingressWarnings = new();
     private readonly Channel<string> _packetLogChannel = Channel.CreateBounded<string>(
         new BoundedChannelOptions(256)
         {
@@ -94,9 +94,6 @@ public sealed class LoomRuntimeHost : IDisposable
     private LoomLiteEngine? _engine;
     private UdpEventReceiver? _udpReceiver;
     private ShmEventReceiver? _shmReceiver;
-    private VirtualBhapticsServer? _bhapticsServer;
-    private VirtualOwoServer? _owoServer;
-    private VirtualTrueGearServer? _trueGearServer;
     private OwoUdpBridge? _owoBridge;
 
     private CancellationTokenSource? _packetLogCts;
@@ -104,9 +101,6 @@ public sealed class LoomRuntimeHost : IDisposable
     private long _cachedHistoryGeneration = -1;
     private List<string> _cachedRecentLogLines = new();
     private int _udpPort = -1;
-    private int _bhapticsEnabledState = -1;
-    private int _owoIngressPort = -1;
-    private int _trueGearPort = -1;
     private volatile int _lastAthPacketsPerSec;
     private volatile bool _debugLogPacketsToDisk;
     private volatile string _activeGameId = "*";
@@ -517,11 +511,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 ClockFrequencyHz = _engine?.Clock.CurrentFrequencyHz ?? 0,
                 ActiveGameId = _activeGameId,
                 ActiveVoices = activeVoices,
-                ReceivedPackets = (_udpReceiver?.ReceivedPacketCount ?? 0)
-                                + shmReceived
-                                + (_bhapticsServer?.ProcessedMessageCount ?? 0)
-                                + (_owoServer?.ReceivedMessageCount ?? 0)
-                                + (_trueGearServer?.ProcessedMessageCount ?? 0),
+                ReceivedPackets = (_udpReceiver?.ReceivedPacketCount ?? 0) + shmReceived,
                 PeakChargeUc = stats.PeakChargeUc,
                 LastError = _lastError,
                 PacketHistoryFilePath = PacketHistoryFilePath,
@@ -532,7 +522,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 ShmChannelName = shmChannel,
                 ShmDroppedPackets = shmDropped,
                 UdpBoundPort = _udpReceiver?.BoundPort ?? 0,
-                EmulatorPortWarnings = _emulatorWarnings.ToList(),
+                IngressPortWarnings = _ingressWarnings.ToList(),
                 SafetyClampedCount = stats.ClampedPulseCount,
                 SafetyAntiTetanusCount = stats.AntiTetanusCutoffs,
                 SafetyWatchdogCount = stats.WatchdogTimeouts,
@@ -755,7 +745,7 @@ public sealed class LoomRuntimeHost : IDisposable
                     cfg.OwoTargetIp,
                     cfg.OwoTargetPort,
                     OwoUdpBridge.DefaultDiscoveryPort,
-                    cfg.VirtualOwoListenPort);
+                    virtualOwoServerPort: null);
                 _owoBridge.Initialize();
                 _engine.RegisterBridge(_owoBridge);
             }
@@ -774,7 +764,7 @@ public sealed class LoomRuntimeHost : IDisposable
     private void ApplyIngressServersLocked(PlayerConfig cfg, List<IDisposable> toDispose)
     {
         if (_engine == null) return;
-        _emulatorWarnings.Clear();
+        _ingressWarnings.Clear();
 
         // 1. UDP ABI ingress
         if (_udpReceiver == null || _udpPort != cfg.LocalUdpEventPort)
@@ -794,7 +784,7 @@ public sealed class LoomRuntimeHost : IDisposable
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
             {
-                _emulatorWarnings.Add($"UDP ingress port {cfg.LocalUdpEventPort} is already in use.");
+                _ingressWarnings.Add($"UDP ingress port {cfg.LocalUdpEventPort} is already in use.");
                 if (_udpReceiver != null)
                 {
                     toDispose.Add(_udpReceiver);
@@ -831,150 +821,11 @@ public sealed class LoomRuntimeHost : IDisposable
             }
             catch (Exception ex)
             {
-                _emulatorWarnings.Add($"Shared Memory IPC unavailable: {ex.Message}");
+                _ingressWarnings.Add($"Shared Memory IPC unavailable: {ex.Message}");
                 if (_shmReceiver != null)
                 {
                     toDispose.Add(_shmReceiver);
                     _shmReceiver = null;
-                }
-            }
-        }
-
-        // 2. bHaptics emulator
-        int wantBhaptics = cfg.EnableBhapticsEmulator ? 1 : 0;
-        if (wantBhaptics == 0)
-        {
-            if (_bhapticsServer != null)
-            {
-                toDispose.Add(_bhapticsServer);
-                _bhapticsServer = null;
-            }
-            _bhapticsEnabledState = 0;
-        }
-        else if (_bhapticsServer == null || _bhapticsEnabledState != 1)
-        {
-            if (_bhapticsServer != null)
-            {
-                toDispose.Add(_bhapticsServer);
-                _bhapticsServer = null;
-            }
-            try
-            {
-                _bhapticsServer = new VirtualBhapticsServer(_engine);
-                _bhapticsServer.Start();
-                _bhapticsEnabledState = 1;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
-            {
-                _emulatorWarnings.Add("bHaptics emulator port 15881 is busy (close official bHaptics Player?).");
-                if (_bhapticsServer != null)
-                {
-                    toDispose.Add(_bhapticsServer);
-                    _bhapticsServer = null;
-                }
-                _bhapticsEnabledState = -1;
-            }
-            catch (Exception ex)
-            {
-                _emulatorWarnings.Add($"bHaptics emulator unavailable: {ex.Message}");
-                if (_bhapticsServer != null)
-                {
-                    toDispose.Add(_bhapticsServer);
-                    _bhapticsServer = null;
-                }
-                _bhapticsEnabledState = -1;
-            }
-        }
-
-        // 3. OWO emulator
-        if (!cfg.EnableOwoEmulator)
-        {
-            if (_owoServer != null)
-            {
-                toDispose.Add(_owoServer);
-                _owoServer = null;
-            }
-            _owoIngressPort = -1;
-        }
-        else if (_owoServer == null || _owoIngressPort != cfg.VirtualOwoListenPort)
-        {
-            if (_owoServer != null)
-            {
-                toDispose.Add(_owoServer);
-                _owoServer = null;
-            }
-            _owoIngressPort = -1;
-            try
-            {
-                _owoServer = new VirtualOwoServer(_engine, cfg.VirtualOwoListenPort, OwoUdpBridge.DefaultDiscoveryPort);
-                _owoServer.Start();
-                _owoIngressPort = cfg.VirtualOwoListenPort;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
-            {
-                _emulatorWarnings.Add($"OWO emulator port {cfg.VirtualOwoListenPort} is busy (close official OWO app?).");
-                if (_owoServer != null)
-                {
-                    toDispose.Add(_owoServer);
-                    _owoServer = null;
-                }
-            }
-            catch (Exception ex)
-            {
-                _emulatorWarnings.Add($"OWO emulator unavailable: {ex.Message}");
-                if (_owoServer != null)
-                {
-                    toDispose.Add(_owoServer);
-                    _owoServer = null;
-                }
-            }
-        }
-
-        // 4. TrueGear emulator
-        if (!cfg.EnableTrueGearEmulator)
-        {
-            if (_trueGearServer != null)
-            {
-                toDispose.Add(_trueGearServer);
-                _trueGearServer = null;
-            }
-            _trueGearPort = -1;
-        }
-        else if (_trueGearServer != null && _trueGearPort == cfg.VirtualTrueGearListenPort)
-        {
-            _trueGearServer.LoadEffAssetsFromDirectory(Path.Combine(cfg.PacksDirectory, "GeneralEffect"));
-        }
-        else
-        {
-            if (_trueGearServer != null)
-            {
-                toDispose.Add(_trueGearServer);
-                _trueGearServer = null;
-            }
-            _trueGearPort = -1;
-            try
-            {
-                _trueGearServer = new VirtualTrueGearServer(_engine, cfg.VirtualTrueGearListenPort);
-                _trueGearServer.LoadEffAssetsFromDirectory(Path.Combine(cfg.PacksDirectory, "GeneralEffect"));
-                _trueGearServer.Start();
-                _trueGearPort = cfg.VirtualTrueGearListenPort;
-            }
-            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
-            {
-                _emulatorWarnings.Add($"TrueGear emulator port {cfg.VirtualTrueGearListenPort} is busy (close official TrueGear app?).");
-                if (_trueGearServer != null)
-                {
-                    toDispose.Add(_trueGearServer);
-                    _trueGearServer = null;
-                }
-            }
-            catch (Exception ex)
-            {
-                _emulatorWarnings.Add($"TrueGear emulator unavailable: {ex.Message}");
-                if (_trueGearServer != null)
-                {
-                    toDispose.Add(_trueGearServer);
-                    _trueGearServer = null;
                 }
             }
         }
@@ -1060,14 +911,11 @@ public sealed class LoomRuntimeHost : IDisposable
         {
         }
 
-        var toDispose = new List<IDisposable>(7);
+        var toDispose = new List<IDisposable>(4);
         lock (_runtimeLock)
         {
             if (_shmReceiver != null) { toDispose.Add(_shmReceiver); _shmReceiver = null; }
             if (_udpReceiver != null) { toDispose.Add(_udpReceiver); _udpReceiver = null; }
-            if (_bhapticsServer != null) { toDispose.Add(_bhapticsServer); _bhapticsServer = null; }
-            if (_owoServer != null) { toDispose.Add(_owoServer); _owoServer = null; }
-            if (_trueGearServer != null) { toDispose.Add(_trueGearServer); _trueGearServer = null; }
             if (_owoBridge != null) { toDispose.Add(_owoBridge); _owoBridge = null; }
             if (_engine != null) { toDispose.Add(_engine); _engine = null; }
         }

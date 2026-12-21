@@ -114,7 +114,7 @@ public sealed class LoomServiceStatusDto
     public string ShmChannelName { get; set; } = string.Empty;
     public long ShmDroppedPackets { get; set; }
     public int UdpBoundPort { get; set; }
-    public List<string> EmulatorPortWarnings { get; set; } = new();
+    public List<string> IngressPortWarnings { get; set; } = new();
     public int SafetyClampedCount { get; set; }
     public int SafetyAntiTetanusCount { get; set; }
     public int SafetyWatchdogCount { get; set; }

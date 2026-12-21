@@ -11,9 +11,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
-    <ProjectReference Include="..\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
-    <ProjectReference Include="..\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
-    <ProjectReference Include="..\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
     <ProjectReference Include="..\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
   </ItemGroup>
 

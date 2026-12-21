@@ -52,20 +52,20 @@
           </Border>
         </Grid>
 
-        <!-- Emulator Port Conflict Warnings -->
+        <!-- Ingress Port & IPC Warnings -->
         <Border Background="#241900"
                 BorderBrush="#B45309"
                 BorderThickness="1"
                 CornerRadius="0"
                 Padding="10,8"
-                IsVisible="{Binding HasEmulatorPortWarnings}">
+                IsVisible="{Binding HasIngressPortWarnings}">
           <StackPanel Spacing="4">
             <TextBlock Text="PORT CONFLICTS DETECTED"
                        FontSize="10"
                        FontFamily="monospace"
                        FontWeight="Bold"
                        Foreground="#FBBF24" />
-            <ItemsControl ItemsSource="{Binding EmulatorPortWarnings}">
+            <ItemsControl ItemsSource="{Binding IngressPortWarnings}">
               <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="x:String">
                   <TextBlock Text="{Binding}" FontSize="11" FontFamily="monospace" Foreground="#FDE68A" TextWrapping="Wrap" />
