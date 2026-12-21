@@ -45,7 +45,8 @@ public readonly record struct AudioToHapticsSettings(
     float SubBandGain = 1.0f,     // 0.0f .. 2.0f (EQ 20–70 Hz)
     float BassBandGain = 1.0f,    // 0.0f .. 2.0f (EQ 70–185 Hz)
     float MidBandGain = 1.0f,     // 0.0f .. 2.0f (EQ 185–950 Hz)
-    float HiBandGain = 1.0f);     // 0.0f .. 2.0f (EQ 1200–4800 Hz)
+    float HiBandGain = 1.0f,      // 0.0f .. 2.0f (EQ 1200–4800 Hz)
+    int OutputDelayMs = 0);       // 0 .. 300 ms output delay calibration
 
 /// <summary>
 /// Bezalokacyjny, 4-pasmowy procesor DSP Audio-to-Haptics v3 dla profilu Loom Lite.
@@ -57,6 +58,7 @@ public sealed class AudioToHapticsProcessor
 {
     public const string AudioSourceKey = "ATH:SystemAudio";
     public const int HopFrames = 256;
+    public const int MaxOutputDelayMs = 300;
     public const long AutoPauseHoldMs = 1500;
     public const long EmsImpactCooldownMs = 180;
 
@@ -229,6 +231,7 @@ public sealed class AudioToHapticsProcessor
     public float CurrentMidLevel { get; private set; }
     public float CurrentHiLevel { get; private set; }
     public float CurrentEffectiveGain { get; private set; } = 1.0f;
+    public int CurrentOutputDelayMs => _settingsBox.Value.OutputDelayMs;
     public float LastRmsLeft { get; private set; }
     public float LastRmsRight { get; private set; }
     public bool IsAutoPausedByMod { get; private set; }
@@ -289,7 +292,8 @@ public sealed class AudioToHapticsProcessor
             SubBandGain: Math.Clamp(settings.SubBandGain, 0f, 2.0f),
             BassBandGain: Math.Clamp(settings.BassBandGain, 0f, 2.0f),
             MidBandGain: Math.Clamp(settings.MidBandGain, 0f, 2.0f),
-            HiBandGain: Math.Clamp(settings.HiBandGain, 0f, 2.0f));
+            HiBandGain: Math.Clamp(settings.HiBandGain, 0f, 2.0f),
+            OutputDelayMs: Math.Clamp(settings.OutputDelayMs, 0, MaxOutputDelayMs));
         _settingsBox = new SettingsSnapshot(sanitized);
 
         if (!sanitized.Enabled)

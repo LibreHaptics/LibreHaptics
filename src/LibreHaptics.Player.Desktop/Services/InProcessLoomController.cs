@@ -231,7 +231,8 @@ public sealed class InProcessLoomController : ILoomRuntimeController
         string action,
         string? bleAddress = null,
         string? gameId = null,
-        BhapticsDeviceModel? bhapticsModel = null)
+        BhapticsDeviceModel? bhapticsModel = null,
+        int? actuatorChannel = null)
     {
         if (string.IsNullOrWhiteSpace(action))
             return;
@@ -391,6 +392,14 @@ public sealed class InProcessLoomController : ILoomRuntimeController
             case LoomIpcContract.ActionTestPulse:
                 _host.TriggerTestPulse();
                 BroadcastImmediateStatus();
+                return;
+
+            case LoomIpcContract.ActionTestActuatorChannel:
+                if (actuatorChannel.HasValue)
+                {
+                    _host.TriggerTestActuatorChannel(actuatorChannel.Value);
+                    BroadcastImmediateStatus();
+                }
                 return;
 
             case LoomIpcContract.ActionTestTactosyArms:

@@ -61,6 +61,7 @@ public readonly record struct VoiceEnvelopeOverride(
 public sealed class LoomLiteEngine : IDisposable
 {
     public const int MaxPolyphonyPerBus = 16;
+    public const int MaxDelayedVoicesPerBus = 64;
     public const int DefaultMaxPendingEvents = 512;
     public const int MaxPacketHistoryEntries = 200;
     public const float MinEffectiveGridSpreadRadius = 0.55f;
@@ -2160,27 +2161,41 @@ public sealed class LoomLiteEngine : IDisposable
             }
         }
 
-        int onBus = 0;
-        int oldestIdx = -1;
+        // Separate active and delayed voice caps so delayed ATH streams (up to 300 ms)
+        // never evict active voices or starve playback.
+        bool isDelayed = startDelayMs > 0.0;
+        int countOnBus = 0;
+        int evictIdx = -1;
         double maxAge = -1.0;
 
         for (int i = 0; i < _voices.Count; i++)
         {
-            if (_voices[i].Packet.bus_id == packet.bus_id)
+            var existing = _voices[i];
+            if (existing.Packet.bus_id != packet.bus_id)
+                continue;
+
+            bool existingDelayed = existing.DelayRemainingMs > 0.0;
+            if (existingDelayed != isDelayed)
+                continue;
+
+            countOnBus++;
+            if (isDelayed)
             {
-                onBus++;
-                if (_voices[i].AgeMs > maxAge)
-                {
-                    maxAge = _voices[i].AgeMs;
-                    oldestIdx = i;
-                }
+                if (evictIdx < 0)
+                    evictIdx = i; // Oldest queued delayed voice (FIFO)
+            }
+            else if (existing.AgeMs > maxAge)
+            {
+                maxAge = existing.AgeMs;
+                evictIdx = i;
             }
         }
 
-        if (onBus >= MaxPolyphonyPerBus && oldestIdx >= 0)
+        int cap = isDelayed ? MaxDelayedVoicesPerBus : MaxPolyphonyPerBus;
+        if (countOnBus >= cap && evictIdx >= 0)
         {
-            ReleaseVoiceBuffers(_voices[oldestIdx]);
-            _voices.RemoveAt(oldestIdx);
+            ReleaseVoiceBuffers(_voices[evictIdx]);
+            _voices.RemoveAt(evictIdx);
         }
 
         float attack;

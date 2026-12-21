@@ -312,10 +312,11 @@ public sealed class DesktopAudioToHapticsRunner : IDisposable
 
     private void EmitPackets(int count)
     {
+        int delayMs = _processor?.CurrentOutputDelayMs ?? Math.Clamp(_settings.OutputDelayMs, 0, AudioToHapticsProcessor.MaxOutputDelayMs);
         for (int i = 0; i < count; i++)
         {
             ref readonly LH_EventPacket pkt = ref _packetScratch[i];
-            _engine.EnqueuePacket(in pkt, sourceKey: AudioToHapticsProcessor.AudioSourceKey);
+            _engine.EnqueuePacket(in pkt, startDelayMs: delayMs, sourceKey: AudioToHapticsProcessor.AudioSourceKey);
             Interlocked.Increment(ref _emittedTotalWindow);
             if (pkt.entry_pos_z >= 0f)
                 Interlocked.Increment(ref _emittedFrontWindow);

@@ -630,6 +630,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
+    private void TestActuatorChannel(int channelIndex)
+    {
+        if (channelIndex is < 0 or > 41)
+            return;
+
+        _runtime?.SendCommand(LoomIpcContract.ActionTestActuatorChannel, actuatorChannel: channelIndex);
+    }
+
+    [RelayCommand]
     private void ClearPacketHistory()
     {
         RecentPacketLogs.Clear();

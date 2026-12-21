@@ -193,9 +193,10 @@ public sealed class AndroidAudioPlaybackCapturer : IDisposable
                 long nowTickMs = System.Environment.TickCount64;
                 int emitted = _processor.ProcessPcm16Stereo(pcmBuffer.AsSpan(0, readShorts), nowTickMs, packetBuffer);
 
+                int delayMs = _processor.CurrentOutputDelayMs;
                 for (int i = 0; i < emitted; i++)
                 {
-                    _engine.EnqueuePacket(in packetBuffer[i], sourceKey: AudioToHapticsProcessor.AudioSourceKey);
+                    _engine.EnqueuePacket(in packetBuffer[i], startDelayMs: delayMs, sourceKey: AudioToHapticsProcessor.AudioSourceKey);
                     Interlocked.Increment(ref _emittedTotalWindow);
                     if (packetBuffer[i].entry_pos_z >= 0f)
                         Interlocked.Increment(ref _emittedFrontWindow);

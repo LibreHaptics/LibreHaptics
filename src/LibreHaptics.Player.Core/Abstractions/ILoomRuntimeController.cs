@@ -21,7 +21,8 @@ public interface ILoomRuntimeController : IDisposable
         string action,
         string? bleAddress = null,
         string? gameId = null,
-        BhapticsDeviceModel? bhapticsModel = null);
+        BhapticsDeviceModel? bhapticsModel = null,
+        int? actuatorChannel = null);
 
     void UpdateWatchedExecutables(IReadOnlyDictionary<string, IReadOnlyList<string>> gameExecutables)
     {

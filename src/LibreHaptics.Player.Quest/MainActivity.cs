@@ -75,8 +75,8 @@ public sealed class MainActivity : AvaloniaMainActivity<App>, IPlatformHost, ILo
 
     void ILoomRuntimeController.Start() => EnsureLoomServiceStarted();
     void ILoomRuntimeController.Stop() { }
-    void ILoomRuntimeController.SendCommand(string action, string? bleAddress, string? gameId, BhapticsDeviceModel? bhapticsModel)
-        => SendCommandToService(action, bleAddress, gameId, bhapticsModel);
+    void ILoomRuntimeController.SendCommand(string action, string? bleAddress, string? gameId, BhapticsDeviceModel? bhapticsModel, int? actuatorChannel)
+        => SendCommandToService(action, bleAddress, gameId, bhapticsModel, actuatorChannel);
 
     string IPlatformHost.GetAppVersionDisplay() => GetAppVersionDisplay();
     void IPlatformHost.OpenExternalUrl(string url) => OpenExternalUrl(url);
@@ -336,7 +336,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>, IPlatformHost, ILo
         return canV || canH;
     }
 
-    internal void SendCommandToService(string action, string? bleAddress = null, string? gameId = null, BhapticsDeviceModel? bhapticsModel = null)
+    internal void SendCommandToService(string action, string? bleAddress = null, string? gameId = null, BhapticsDeviceModel? bhapticsModel = null, int? actuatorChannel = null)
     {
         try
         {
@@ -353,6 +353,10 @@ public sealed class MainActivity : AvaloniaMainActivity<App>, IPlatformHost, ILo
             if (bhapticsModel.HasValue)
             {
                 intent.PutExtra(LoomIpcContract.ExtraBhapticsModel, bhapticsModel.Value.ToString());
+            }
+            if (actuatorChannel.HasValue)
+            {
+                intent.PutExtra(LoomIpcContract.ExtraActuatorChannel, actuatorChannel.Value);
             }
 
             StartLoomServiceIntentSafe(intent);

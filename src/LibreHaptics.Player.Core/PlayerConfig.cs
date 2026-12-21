@@ -54,6 +54,7 @@ public sealed class PlayerConfig
     public int AudioToHapticsManualGainPct { get; set; } = 150;
     public byte AudioToHapticsManualGatePct { get; set; } = 8;
     public int AudioToHapticsPulseHoldPct { get; set; } = 100;
+    public int AudioToHapticsDelayMs { get; set; } = 0;
     public int AudioToHapticsSubEqPct { get; set; } = 100;
     public int AudioToHapticsBassEqPct { get; set; } = 100;
     public int AudioToHapticsMidEqPct { get; set; } = 100;

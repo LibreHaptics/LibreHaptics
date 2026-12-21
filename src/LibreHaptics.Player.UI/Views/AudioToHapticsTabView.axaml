@@ -122,7 +122,8 @@
             <StackPanel Spacing="6" VerticalAlignment="Center">
               <controls:VestMatrixControl Width="204"
                                           Height="150"
-                                          VestLevels="{Binding LiveVestLevels}" />
+                                          VestLevels="{Binding LiveVestLevels}"
+                                          ChannelClickedCommand="{Binding TestActuatorChannelCommand}" />
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Grid.Column="0"
                            Text="{Binding ActiveVestChannelsText}"
@@ -172,10 +173,10 @@
           </StackPanel>
         </Border>
 
-        <!-- Full Console Deck: Directly Visible Dynamics + 4-Band EQ Side-by-Side -->
-        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+        <!-- Full Console Deck: Dynamics + 4-Band EQ (stacks vertically on narrow windows) -->
+        <Grid x:Name="DynamicsEqGrid" ColumnDefinitions="*,*" ColumnSpacing="12">
 
-          <Border Grid.Column="0" Classes="card" Padding="12">
+          <Border x:Name="DynamicsCard" Grid.Column="0" Classes="card" Padding="12">
             <StackPanel Spacing="8">
               <TextBlock Text="DYNAMICS" Classes="section" />
               <TextBlock Text="Disable Auto-AGC above to unlock Gain &amp; Noise Gate."
@@ -183,27 +184,33 @@
                          FontSize="11"
                          TextWrapping="Wrap" />
 
-              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+              <Grid ColumnDefinitions="84,*,48" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
                 <TextBlock Grid.Column="0" Text="GAIN" Classes="fader-label" />
                 <Slider Grid.Column="1" Minimum="50" Maximum="400" Value="{Binding AudioToHaptics.ManualGainPct}" />
                 <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGainPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
               </Grid>
 
-              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
+              <Grid ColumnDefinitions="84,*,48" ColumnSpacing="8" IsEnabled="{Binding AudioToHaptics.IsManualMode}">
                 <TextBlock Grid.Column="0" Text="NOISE GATE" Classes="fader-label" />
                 <Slider Grid.Column="1" Minimum="0" Maximum="45" Value="{Binding AudioToHaptics.ManualGatePct}" />
                 <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.ManualGatePct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
               </Grid>
 
-              <Grid ColumnDefinitions="84,*,44" ColumnSpacing="8">
+              <Grid ColumnDefinitions="84,*,48" ColumnSpacing="8">
                 <TextBlock Grid.Column="0" Text="PULSE HOLD" Classes="fader-label" />
                 <Slider Grid.Column="1" Minimum="50" Maximum="200" Value="{Binding AudioToHaptics.PulseHoldPct}" />
                 <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.PulseHoldPct, StringFormat='{}{0:F0}%'}" Classes="fader-value" />
               </Grid>
+
+              <Grid ColumnDefinitions="84,*,48" ColumnSpacing="8">
+                <TextBlock Grid.Column="0" Text="DELAY" Classes="fader-label" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="300" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding AudioToHaptics.OutputDelayMs}" />
+                <TextBlock Grid.Column="2" Text="{Binding AudioToHaptics.OutputDelayMs, StringFormat='{}{0:F0} ms'}" Classes="fader-value" />
+              </Grid>
             </StackPanel>
           </Border>
 
-          <Border Grid.Column="1" Classes="card" Padding="12">
+          <Border x:Name="EqCard" Grid.Column="1" Classes="card" Padding="12">
             <StackPanel Spacing="8">
               <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Grid.Column="0" Text="4-BAND EQ" Classes="section" VerticalAlignment="Center" />

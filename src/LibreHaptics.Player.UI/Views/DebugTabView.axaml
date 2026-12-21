@@ -84,7 +84,12 @@
             <TextBlock Text="LIVE MATRIX" Classes="section" HorizontalAlignment="Center" />
             <controls:VestMatrixControl Width="204"
                                         Height="150"
-                                        VestLevels="{Binding LiveVestLevels}" />
+                                        VestLevels="{Binding LiveVestLevels}"
+                                        ChannelClickedCommand="{Binding TestActuatorChannelCommand}" />
+            <TextBlock Text="Click any motor or L/R bar to test"
+                       FontSize="9"
+                       Foreground="{StaticResource LhTextMuted}"
+                       HorizontalAlignment="Center" />
             <TextBlock Text="{Binding ActiveVestChannelsText}"
                        FontSize="10"
                        FontFamily="monospace"

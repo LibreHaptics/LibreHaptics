@@ -466,6 +466,14 @@ public sealed class LoomForegroundService : Service
                 _host?.TriggerTestPulse();
                 break;
 
+            case LoomIpcContract.ActionTestActuatorChannel:
+                int actuatorChannel = intent?.GetIntExtra(LoomIpcContract.ExtraActuatorChannel, -1) ?? -1;
+                if (actuatorChannel >= 0)
+                {
+                    _host?.TriggerTestActuatorChannel(actuatorChannel);
+                }
+                break;
+
             case LoomIpcContract.ActionClearPacketHistory:
                 _host?.ClearPacketHistoryOnDisk();
                 BroadcastStatusIfUiAttached();

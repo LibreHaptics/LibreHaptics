@@ -32,6 +32,7 @@ public static class LoomIpcContract
     public const string ActionTestTrueGearVibro = "org.librehaptics.action.TEST_TRUEGEAR_VIBRO";
     public const string ActionTestTrueGearEms = "org.librehaptics.action.TEST_TRUEGEAR_EMS";
     public const string ActionTestPulse = "org.librehaptics.action.TEST_PULSE";
+    public const string ActionTestActuatorChannel = "org.librehaptics.action.TEST_ACTUATOR_CHANNEL";
     public const string ActionClearPacketHistory = "org.librehaptics.action.CLEAR_PACKET_HISTORY";
     public const string ActionStartAudioCapture = "org.librehaptics.action.START_AUDIO_CAPTURE";
     public const string ActionStopAudioCapture = "org.librehaptics.action.STOP_AUDIO_CAPTURE";
@@ -53,6 +54,7 @@ public static class LoomIpcContract
     public const string ExtraProjectionData = "projection_data";
     public const string ExtraGameId = "game_id";
     public const string ExtraPackageName = "package_name";
+    public const string ExtraActuatorChannel = "actuator_channel";
 }
 
 /// <summary>

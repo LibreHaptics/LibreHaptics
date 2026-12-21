@@ -6,6 +6,7 @@ using System.Collections.ObjectModel;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LibreHaptics.Loom.Lite;
 using LibreHaptics.Player.Core;
 using LibreHaptics.Player.Core.Abstractions;
 
@@ -42,6 +43,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
     [ObservableProperty] private double _manualGainPct = 150;
     [ObservableProperty] private double _manualGatePct = 8;
     [ObservableProperty] private double _pulseHoldPct = 100;
+    [ObservableProperty] private double _outputDelayMs;
     [ObservableProperty] private double _subEqPct = 100;
     [ObservableProperty] private double _bassEqPct = 100;
     [ObservableProperty] private double _midEqPct = 100;
@@ -191,6 +193,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
     partial void OnManualGainPctChanged(double value) => ScheduleDebouncedApply();
     partial void OnManualGatePctChanged(double value) => ScheduleDebouncedApply();
     partial void OnPulseHoldPctChanged(double value) => ScheduleDebouncedApply();
+    partial void OnOutputDelayMsChanged(double value) => ScheduleDebouncedApply();
     partial void OnSubEqPctChanged(double value) => ScheduleDebouncedApply();
     partial void OnBassEqPctChanged(double value) => ScheduleDebouncedApply();
     partial void OnMidEqPctChanged(double value) => ScheduleDebouncedApply();
@@ -268,6 +271,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
             ManualGainPct = Math.Clamp(cfg.AudioToHapticsManualGainPct, 50, 400);
             ManualGatePct = Math.Clamp((int)cfg.AudioToHapticsManualGatePct, 0, 45);
             PulseHoldPct = Math.Clamp(cfg.AudioToHapticsPulseHoldPct, 50, 200);
+            OutputDelayMs = Math.Clamp(cfg.AudioToHapticsDelayMs, 0, AudioToHapticsProcessor.MaxOutputDelayMs);
             SubEqPct = Math.Clamp(cfg.AudioToHapticsSubEqPct, 0, 200);
             BassEqPct = Math.Clamp(cfg.AudioToHapticsBassEqPct, 0, 200);
             MidEqPct = Math.Clamp(cfg.AudioToHapticsMidEqPct, 0, 200);
@@ -322,6 +326,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
         cfg.AudioToHapticsManualGainPct = Math.Clamp((int)Math.Round(ManualGainPct), 50, 400);
         cfg.AudioToHapticsManualGatePct = (byte)Math.Clamp((int)Math.Round(ManualGatePct), 0, 45);
         cfg.AudioToHapticsPulseHoldPct = Math.Clamp((int)Math.Round(PulseHoldPct), 50, 200);
+        cfg.AudioToHapticsDelayMs = Math.Clamp((int)Math.Round(OutputDelayMs), 0, AudioToHapticsProcessor.MaxOutputDelayMs);
         cfg.AudioToHapticsSubEqPct = Math.Clamp((int)Math.Round(SubEqPct), 0, 200);
         cfg.AudioToHapticsBassEqPct = Math.Clamp((int)Math.Round(BassEqPct), 0, 200);
         cfg.AudioToHapticsMidEqPct = Math.Clamp((int)Math.Round(MidEqPct), 0, 200);
@@ -503,6 +508,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
             ManualGainPct = 150;
             ManualGatePct = 8;
             PulseHoldPct = 100;
+            OutputDelayMs = 0;
             SubEqPct = 100;
             BassEqPct = 100;
             MidEqPct = 100;

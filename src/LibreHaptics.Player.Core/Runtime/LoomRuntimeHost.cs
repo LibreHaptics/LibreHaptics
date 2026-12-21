@@ -10,6 +10,7 @@ using System.Threading.Channels;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
 using LibreHaptics.Ingress.Lite;
+using LibreHaptics.Loom.HVBAP;
 using LibreHaptics.Loom.Lite;
 using LibreHaptics.Player.Core.Abstractions;
 
@@ -308,6 +309,74 @@ public sealed class LoomRuntimeHost : IDisposable
             decayMs: 120f,
             spreadRadius: 0.30f);
         engine.EnqueuePacket(in pkt);
+    }
+
+    public static bool TryCreateTestActuatorChannelPacket(
+        int channelIndex,
+        out LH_EventPacket packet,
+        out string sourceKey)
+    {
+        if (channelIndex is >= 0 and <= 39)
+        {
+            bool isFront = channelIndex < 20;
+            int local = isFront ? channelIndex : channelIndex - 20;
+            int row = local / 4;
+            int col = local % 4;
+            float x = HardwareTopologyPresets.Torso4x5ColsX[col];
+            float y = HardwareTopologyPresets.Torso4x5RowsY[row];
+            float z = isFront ? 1.0f : -1.0f;
+
+            packet = LH_EventPacket.CreateKinetic(
+                new Vector3(x, y, z),
+                energy: 0.85f,
+                sharpness: 0.90f,
+                baseFreqHz: 120f,
+                decayMs: 140f,
+                spreadRadius: 0.12f,
+                bus: LH_BusID.UiFeedback,
+                zone: LH_ZoneHint.Torso,
+                flags: LH_Flags.ActiveBraking | LH_Flags.SuppressEms);
+            sourceKey = $"Test:{(isFront ? "Front" : "Back")}_R{row}C{col}";
+            return true;
+        }
+
+        if (channelIndex is 40 or 41)
+        {
+            bool isLeft = channelIndex == 40;
+            float x = isLeft ? -HardwareTopologyPresets.TrueGearArmEmsX : HardwareTopologyPresets.TrueGearArmEmsX;
+            float y = HardwareTopologyPresets.TrueGearArmEmsY;
+            float z = HardwareTopologyPresets.TrueGearArmEmsZ;
+
+            packet = LH_EventPacket.CreateKinetic(
+                new Vector3(x, y, z),
+                energy: 0.75f,
+                sharpness: 0.85f,
+                baseFreqHz: 110f,
+                decayMs: 150f,
+                spreadRadius: 0.25f,
+                bus: LH_BusID.WeaponRecoil,
+                zone: isLeft ? LH_ZoneHint.ArmLeft : LH_ZoneHint.ArmRight,
+                flags: LH_Flags.ActiveBraking | LH_Flags.PreferEms | LH_Flags.SuppressVibro);
+            sourceKey = isLeft ? "Test:ArmLeft" : "Test:ArmRight";
+            return true;
+        }
+
+        packet = default;
+        sourceKey = string.Empty;
+        return false;
+    }
+
+    public bool TriggerTestActuatorChannel(int channelIndex)
+    {
+        var engine = _engine;
+        if (engine == null || engine.Safety.IsKillSwitchActive)
+            return false;
+
+        if (!TryCreateTestActuatorChannelPacket(channelIndex, out var pkt, out string sourceKey))
+            return false;
+
+        engine.EnqueuePacket(in pkt, sourceKey: sourceKey);
+        return true;
     }
 
     public void TriggerTestTactosyArms()
@@ -691,7 +760,8 @@ public sealed class LoomRuntimeHost : IDisposable
             SubBandGain: Math.Clamp(cfg.AudioToHapticsSubEqPct / 100f, 0f, 2.0f),
             BassBandGain: Math.Clamp(cfg.AudioToHapticsBassEqPct / 100f, 0f, 2.0f),
             MidBandGain: Math.Clamp(cfg.AudioToHapticsMidEqPct / 100f, 0f, 2.0f),
-            HiBandGain: Math.Clamp(cfg.AudioToHapticsHiEqPct / 100f, 0f, 2.0f));
+            HiBandGain: Math.Clamp(cfg.AudioToHapticsHiEqPct / 100f, 0f, 2.0f),
+            OutputDelayMs: Math.Clamp(cfg.AudioToHapticsDelayMs, 0, AudioToHapticsProcessor.MaxOutputDelayMs));
     }
 
     private void QueueActiveGameIdChange(string gameId)

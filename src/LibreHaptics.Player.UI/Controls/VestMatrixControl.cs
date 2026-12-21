@@ -3,8 +3,10 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System.Globalization;
+using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
 
 namespace LibreHaptics.Player.UI.Controls;
@@ -12,16 +14,34 @@ namespace LibreHaptics.Player.UI.Controls;
 /// <summary>
 /// Lightweight, zero-allocation 2D hardware matrix visualizing live haptic vest output:
 /// 20 Front motors (5x4), 20 Back motors (5x4), and Left/Right Arm EMS channels.
+/// Supports optional click-to-test interaction via <see cref="ChannelClickedCommand"/>.
 /// </summary>
 public sealed class VestMatrixControl : Control
 {
     public static readonly StyledProperty<byte[]?> VestLevelsProperty =
         AvaloniaProperty.Register<VestMatrixControl, byte[]?>(nameof(VestLevels));
 
+    public static readonly StyledProperty<ICommand?> ChannelClickedCommandProperty =
+        AvaloniaProperty.Register<VestMatrixControl, ICommand?>(nameof(ChannelClickedCommand));
+
+    private readonly record struct MatrixLayout(
+        double LeftEmsX,
+        double FrontX,
+        double BackX,
+        double RightEmsX,
+        double GridY,
+        double GridW,
+        double GridH,
+        double CellSize,
+        double CellGap,
+        double EmsWidth);
+
     private static readonly IBrush CanvasBrush = new SolidColorBrush(Color.Parse("#000000"));
     private static readonly IBrush CellIdleBrush = new SolidColorBrush(Color.Parse("#141414"));
     private static readonly IPen FramePen = new Pen(new SolidColorBrush(Color.Parse("#262626")), 1);
     private static readonly IPen ActiveFramePen = new Pen(new SolidColorBrush(Color.Parse("#FF5500")), 1);
+    private static readonly IPen HoverFramePen = new Pen(new SolidColorBrush(Color.Parse("#FFFFFF")), 1.5);
+    private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
     private static readonly IBrush LabelBrush = new SolidColorBrush(Color.Parse("#737373"));
     private static readonly Typeface MonoTypeface = new("monospace", FontStyle.Normal, FontWeight.Bold);
 
@@ -32,9 +52,11 @@ public sealed class VestMatrixControl : Control
     private static FormattedText? _headerBack;
     private static FormattedText? _headerR;
 
+    private int _hoveredChannel = -1;
+
     static VestMatrixControl()
     {
-        AffectsRender<VestMatrixControl>(VestLevelsProperty);
+        AffectsRender<VestMatrixControl>(VestLevelsProperty, ChannelClickedCommandProperty);
     }
 
     public byte[]? VestLevels
@@ -43,15 +65,107 @@ public sealed class VestMatrixControl : Control
         set => SetValue(VestLevelsProperty, value);
     }
 
+    public ICommand? ChannelClickedCommand
+    {
+        get => GetValue(ChannelClickedCommandProperty);
+        set => SetValue(ChannelClickedCommandProperty, value);
+    }
+
+    public static int HitTestChannel(Size size, Point point)
+    {
+        if (!TryComputeLayout(size, out var layout))
+            return -1;
+
+        var leftEmsRect = new Rect(layout.LeftEmsX, layout.GridY, layout.EmsWidth, layout.GridH);
+        if (leftEmsRect.Contains(point))
+            return 40;
+
+        var rightEmsRect = new Rect(layout.RightEmsX, layout.GridY, layout.EmsWidth, layout.GridH);
+        if (rightEmsRect.Contains(point))
+            return 41;
+
+        int frontHit = HitTestGrid(layout.FrontX, layout.GridY, layout.CellSize, layout.CellGap, point, offset: 0);
+        if (frontHit >= 0)
+            return frontHit;
+
+        return HitTestGrid(layout.BackX, layout.GridY, layout.CellSize, layout.CellGap, point, offset: 20);
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+
+        int hit = ChannelClickedCommand != null
+            ? HitTestChannel(Bounds.Size, e.GetPosition(this))
+            : -1;
+
+        Cursor = hit >= 0 ? HandCursor : Cursor.Default;
+        if (hit != _hoveredChannel)
+        {
+            _hoveredChannel = hit;
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+
+        Cursor = Cursor.Default;
+        if (_hoveredChannel != -1)
+        {
+            _hoveredChannel = -1;
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+
+        var cmd = ChannelClickedCommand;
+        if (cmd == null || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+
+        int hit = HitTestChannel(Bounds.Size, e.GetPosition(this));
+        if (hit >= 0 && cmd.CanExecute(hit))
+        {
+            cmd.Execute(hit);
+            e.Handled = true;
+        }
+    }
+
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(Bounds.Size);
-        if (bounds.Width < 40 || bounds.Height < 40) return;
+        if (!TryComputeLayout(bounds.Size, out var layout)) return;
 
         context.FillRectangle(CanvasBrush, bounds);
         context.DrawRectangle(null, FramePen, bounds.Deflate(0.5));
 
         byte[]? levels = VestLevels;
+
+        DrawHeader(context, _headerL ??= CreateHeaderText("L"), layout.LeftEmsX, 3, layout.EmsWidth);
+        DrawHeader(context, _headerFront ??= CreateHeaderText("FRONT"), layout.FrontX, 3, layout.GridW);
+        DrawHeader(context, _headerBack ??= CreateHeaderText("BACK"), layout.BackX, 3, layout.GridW);
+        DrawHeader(context, _headerR ??= CreateHeaderText("R"), layout.RightEmsX, 3, layout.EmsWidth);
+
+        byte leftEms = levels is { Length: >= 42 } ? levels[40] : (byte)0;
+        byte rightEms = levels is { Length: >= 42 } ? levels[41] : (byte)0;
+        DrawEmsBar(context, new Rect(layout.LeftEmsX, layout.GridY, layout.EmsWidth, layout.GridH), leftEms, _hoveredChannel == 40);
+        DrawEmsBar(context, new Rect(layout.RightEmsX, layout.GridY, layout.EmsWidth, layout.GridH), rightEms, _hoveredChannel == 41);
+
+        DrawMotorGrid(context, layout.FrontX, layout.GridY, layout.CellSize, layout.CellGap, levels, offset: 0, _hoveredChannel);
+        DrawMotorGrid(context, layout.BackX, layout.GridY, layout.CellSize, layout.CellGap, levels, offset: 20, _hoveredChannel);
+    }
+
+    private static bool TryComputeLayout(Size size, out MatrixLayout layout)
+    {
+        if (size.Width < 40 || size.Height < 40)
+        {
+            layout = default;
+            return false;
+        }
 
         const double padX = 8;
         const double padTop = 18;
@@ -59,19 +173,19 @@ public sealed class VestMatrixControl : Control
         const double gapBetweenPanels = 12;
         const double emsWidth = 7;
         const double emsGap = 5;
+        const double cellGap = 3;
 
-        double usableH = Math.Max(20, bounds.Height - padTop - padBottom);
-        double gridAreaW = Math.Max(40, (bounds.Width - padX * 2 - gapBetweenPanels - (emsWidth + emsGap) * 2) * 0.5);
+        double usableH = Math.Max(20, size.Height - padTop - padBottom);
+        double gridAreaW = Math.Max(40, (size.Width - padX * 2 - gapBetweenPanels - (emsWidth + emsGap) * 2) * 0.5);
 
         double cellSize = Math.Floor(Math.Min((gridAreaW - 9) / 4.0, (usableH - 12) / 5.0));
         cellSize = Math.Clamp(cellSize, 6, 18);
-        const double cellGap = 3;
 
         double gridW = cellSize * 4 + cellGap * 3;
         double gridH = cellSize * 5 + cellGap * 4;
         double totalContentW = emsWidth + emsGap + gridW + gapBetweenPanels + gridW + emsGap + emsWidth;
 
-        double startX = Math.Floor((bounds.Width - totalContentW) * 0.5);
+        double startX = Math.Floor((size.Width - totalContentW) * 0.5);
         double gridY = Math.Floor(padTop + (usableH - gridH) * 0.5);
 
         double leftEmsX = startX;
@@ -79,18 +193,26 @@ public sealed class VestMatrixControl : Control
         double backX = frontX + gridW + gapBetweenPanels;
         double rightEmsX = backX + gridW + emsGap;
 
-        DrawHeader(context, _headerL ??= CreateHeaderText("L"), leftEmsX, 3, emsWidth);
-        DrawHeader(context, _headerFront ??= CreateHeaderText("FRONT"), frontX, 3, gridW);
-        DrawHeader(context, _headerBack ??= CreateHeaderText("BACK"), backX, 3, gridW);
-        DrawHeader(context, _headerR ??= CreateHeaderText("R"), rightEmsX, 3, emsWidth);
+        layout = new MatrixLayout(leftEmsX, frontX, backX, rightEmsX, gridY, gridW, gridH, cellSize, cellGap, emsWidth);
+        return true;
+    }
 
-        byte leftEms = levels is { Length: >= 42 } ? levels[40] : (byte)0;
-        byte rightEms = levels is { Length: >= 42 } ? levels[41] : (byte)0;
-        DrawEmsBar(context, new Rect(leftEmsX, gridY, emsWidth, gridH), leftEms);
-        DrawEmsBar(context, new Rect(rightEmsX, gridY, emsWidth, gridH), rightEms);
+    private static int HitTestGrid(double originX, double originY, double cellSize, double gap, Point point, int offset)
+    {
+        for (int r = 0; r < 5; r++)
+        {
+            double y = originY + r * (cellSize + gap);
+            if (point.Y < y || point.Y > y + cellSize)
+                continue;
 
-        DrawMotorGrid(context, frontX, gridY, cellSize, cellGap, levels, offset: 0);
-        DrawMotorGrid(context, backX, gridY, cellSize, cellGap, levels, offset: 20);
+            for (int c = 0; c < 4; c++)
+            {
+                double x = originX + c * (cellSize + gap);
+                if (point.X >= x && point.X <= x + cellSize)
+                    return offset + r * 4 + c;
+            }
+        }
+        return -1;
     }
 
     private static FormattedText CreateHeaderText(string text) => new(
@@ -114,7 +236,8 @@ public sealed class VestMatrixControl : Control
         double cellSize,
         double gap,
         byte[]? levels,
-        int offset)
+        int offset,
+        int hoveredChannel)
     {
         for (int r = 0; r < 5; r++)
         {
@@ -128,7 +251,11 @@ public sealed class VestMatrixControl : Control
 
                 IBrush fill = raw <= 4 ? CellIdleBrush : VibroRamp[Math.Clamp(raw >> 4, 0, VibroRamp.Length - 1)];
                 context.FillRectangle(fill, rect);
-                if (raw <= 4)
+                if (idx == hoveredChannel)
+                {
+                    context.DrawRectangle(null, HoverFramePen, rect.Deflate(0.75));
+                }
+                else if (raw <= 4)
                 {
                     context.DrawRectangle(null, FramePen, rect.Deflate(0.5));
                 }
@@ -136,7 +263,7 @@ public sealed class VestMatrixControl : Control
         }
     }
 
-    private static void DrawEmsBar(DrawingContext context, Rect rect, byte level)
+    private static void DrawEmsBar(DrawingContext context, Rect rect, byte level, bool isHovered)
     {
         context.FillRectangle(CellIdleBrush, rect);
         if (level > 4)
@@ -145,11 +272,11 @@ public sealed class VestMatrixControl : Control
             var fillRect = new Rect(rect.X, rect.Bottom - fillH, rect.Width, fillH);
             IBrush fill = EmsRamp[Math.Clamp(level >> 5, 0, EmsRamp.Length - 1)];
             context.FillRectangle(fill, fillRect);
-            context.DrawRectangle(null, ActiveFramePen, rect.Deflate(0.5));
+            context.DrawRectangle(null, isHovered ? HoverFramePen : ActiveFramePen, rect.Deflate(isHovered ? 0.75 : 0.5));
         }
         else
         {
-            context.DrawRectangle(null, FramePen, rect.Deflate(0.5));
+            context.DrawRectangle(null, isHovered ? HoverFramePen : FramePen, rect.Deflate(isHovered ? 0.75 : 0.5));
         }
     }
 
