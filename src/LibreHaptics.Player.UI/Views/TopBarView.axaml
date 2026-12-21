@@ -67,6 +67,17 @@
                      FontWeight="SemiBold"
                      Foreground="{StaticResource LhAccent}"
                      VerticalAlignment="Center" />
+          <TextBlock Text="|"
+                     IsVisible="{Binding Relay.ShowTopBarBadge}"
+                     Foreground="{StaticResource LhBorderStrong}"
+                     FontSize="11" />
+          <TextBlock Text="{Binding Relay.TopBarBadgeText}"
+                     IsVisible="{Binding Relay.ShowTopBarBadge}"
+                     FontSize="11"
+                     FontFamily="monospace"
+                     FontWeight="SemiBold"
+                     Foreground="{Binding Relay.StatusBrush}"
+                     VerticalAlignment="Center" />
           <TextBlock Text="|" Foreground="{StaticResource LhBorderStrong}" FontSize="11" />
           <TextBlock Text="{Binding ReceivedPackets, StringFormat='PKT: {0}'}"
                      FontSize="11"

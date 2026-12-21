@@ -86,6 +86,14 @@ public sealed class PlayerConfig
 
     public int LocalUdpEventPort { get; set; } = UdpEventReceiver.DefaultPort;
 
+    // LAN Wi-Fi relay (PC -> Quest bridge)
+    public LanRelayMode LanRelayMode { get; set; } = LanRelayMode.Disabled;
+    public int LanRelayListenPort { get; set; } = LanRelayProtocol.DefaultRelayPort;
+    public string LanRelayTargetIp { get; set; } = string.Empty;
+    public int LanRelayTargetPort { get; set; } = LanRelayProtocol.DefaultRelayPort;
+    public string LanRelayPin { get; set; } = string.Empty;
+    public bool LanRelayMirrorLocalHardware { get; set; } = false;
+
     // Desktop behavior and ingress toggles
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool StartMinimized { get; set; } = false;

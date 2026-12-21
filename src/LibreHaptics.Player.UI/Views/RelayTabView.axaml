@@ -1,0 +1,337 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:LibreHaptics.Player.UI.ViewModels"
+             x:Class="LibreHaptics.Player.UI.Views.RelayTabView"
+             x:DataType="vm:MainViewModel">
+
+  <Border Padding="12">
+    <DockPanel LastChildFill="True">
+
+      <!-- Sticky Header -->
+      <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,0,0,12">
+        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+          <TextBlock Text="LAN RELAY" Classes="title" />
+          <TextBlock Text="Forward PC haptics over local Wi-Fi to headsets and BLE vests" Classes="muted" />
+        </StackPanel>
+
+        <Border Grid.Column="1"
+                Classes="badge"
+                Background="{StaticResource LhBgCard}"
+                BorderBrush="{StaticResource LhBorderStrong}"
+                Padding="10,6"
+                VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Rectangle Width="7" Height="7" Fill="{Binding Relay.StatusBrush}" VerticalAlignment="Center" />
+            <TextBlock Text="{Binding Relay.StatusBadgeText}"
+                       FontSize="11"
+                       FontFamily="monospace"
+                       FontWeight="Bold"
+                       Foreground="{StaticResource LhTextPrimary}"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- Feedback Banner -->
+      <Border DockPanel.Dock="Top"
+              Background="{Binding Relay.FeedbackBgBrush}"
+              BorderBrush="{Binding Relay.FeedbackBorderBrush}"
+              BorderThickness="1"
+              CornerRadius="0"
+              Padding="10,6"
+              Margin="0,0,0,10"
+              IsVisible="{Binding Relay.HasFeedback}">
+        <TextBlock Text="{Binding Relay.FeedbackText}"
+                   FontSize="11"
+                   FontFamily="monospace"
+                   Foreground="{Binding Relay.FeedbackFgBrush}"
+                   TextWrapping="Wrap" />
+      </Border>
+
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="12">
+
+          <!-- Mode Selector Card -->
+          <Border Classes="card">
+            <StackPanel Spacing="10">
+              <TextBlock Text="RELAY MODE" Classes="section" />
+              <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                <Button Grid.Column="0"
+                        Classes="lh-btn"
+                        Classes.lh-btn-primary="{Binding Relay.ModeButtonOffPrimary}"
+                        HorizontalAlignment="Stretch"
+                        Padding="10,10"
+                        Command="{Binding Relay.SelectOffModeCommand}">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="OFF" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" />
+                    <TextBlock Text="Loopback only" FontSize="10" Opacity="0.75" HorizontalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+
+                <Button Grid.Column="1"
+                        Classes="lh-btn"
+                        Classes.lh-btn-primary="{Binding Relay.ModeButtonReceivePrimary}"
+                        HorizontalAlignment="Stretch"
+                        Padding="10,10"
+                        Command="{Binding Relay.SelectReceiverModeCommand}">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="RECEIVE (QUEST)" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" />
+                    <TextBlock Text="Play via paired BLE" FontSize="10" Opacity="0.75" HorizontalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+
+                <Button Grid.Column="2"
+                        Classes="lh-btn"
+                        Classes.lh-btn-primary="{Binding Relay.ModeButtonSendPrimary}"
+                        HorizontalAlignment="Stretch"
+                        Padding="10,10"
+                        Command="{Binding Relay.SelectSenderModeCommand}">
+                  <StackPanel Spacing="2">
+                    <TextBlock Text="SEND (PC -&gt; QUEST)" FontSize="12" FontWeight="Bold" HorizontalAlignment="Center" />
+                    <TextBlock Text="Forward over Wi-Fi" FontSize="10" Opacity="0.75" HorizontalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+              </Grid>
+
+              <TextBlock Text="{Binding Relay.StatusDetailText}"
+                         FontSize="11"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhTextSecondary}"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Disabled Mode: Concise Setup Overview -->
+          <Border Classes="card" IsVisible="{Binding Relay.IsModeDisabled}">
+            <StackPanel Spacing="8">
+              <TextBlock Text="HOW IT WORKS" Classes="section" />
+              <TextBlock Text="1. On Meta Quest (Player Lite), open RELAY and select RECEIVE (QUEST). Note the displayed Wi-Fi IP and 4-digit PIN."
+                         FontSize="12"
+                         Foreground="{StaticResource LhTextSecondary}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="2. On your PC (LibreHaptics Desktop), open RELAY, select SEND (PC -> QUEST), pick your Quest from the scan list, enter the PIN, and click SAVE &amp; CONNECT."
+                         FontSize="12"
+                         Foreground="{StaticResource LhTextSecondary}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="3. All PCVR mods, CS2 GSI, and PC Audio-to-Haptics will stream over local Wi-Fi (~1-3 ms) to vests paired with your Quest. PC .lhfx packs resolve automatically on PC before forwarding."
+                         FontSize="12"
+                         Foreground="{StaticResource LhTextSecondary}"
+                         TextWrapping="Wrap" />
+              <TextBlock Text="Security: Wi-Fi listening is disabled by default, restricted to private LAN addresses, and authenticated with HMAC-SHA256 using your pairing PIN. Local EMS SafetyGuard limits remain active on the receiver."
+                         Classes="muted"
+                         TextWrapping="Wrap"
+                         Margin="0,4,0,0" />
+            </StackPanel>
+          </Border>
+
+          <!-- Receiver Mode (Quest Host) -->
+          <Border Classes="card" IsVisible="{Binding Relay.IsModeReceiver}">
+            <StackPanel Spacing="12">
+              <TextBlock Text="RECEIVER HOST (THIS DEVICE)" Classes="section" />
+              <TextBlock Text="{Binding Relay.ReceiverHintText}"
+                         Classes="muted"
+                         TextWrapping="Wrap" />
+
+              <Border Classes="subcard">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                  <StackPanel Grid.Column="0" Spacing="2">
+                    <TextBlock Text="LOCAL WI-FI ADDRESS" FontSize="10" FontWeight="Bold" LetterSpacing="0.8" Foreground="{StaticResource LhTextMuted}" />
+                    <TextBlock Text="{Binding Relay.LocalEndpointPreview}"
+                               FontSize="20"
+                               FontFamily="monospace"
+                               FontWeight="Bold"
+                               Foreground="{StaticResource LhAccent}" />
+                  </StackPanel>
+                  <Button Grid.Column="1"
+                          Classes="lh-btn"
+                          Content="REFRESH IP"
+                          VerticalAlignment="Center"
+                          Command="{Binding Relay.RefreshLocalIpCommand}" />
+                </Grid>
+              </Border>
+
+              <Grid ColumnDefinitions="*,140,Auto" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Text="Pairing PIN (4-16 chars)" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <TextBox Grid.Column="0"
+                             Classes="lh-input"
+                             FontFamily="monospace"
+                             FontSize="15"
+                             MaxLength="16"
+                             Text="{Binding Relay.Pin}" />
+                    <Button Grid.Column="1"
+                            Classes="lh-btn"
+                            Content="NEW PIN"
+                            Command="{Binding Relay.GenerateNewPinCommand}" />
+                  </Grid>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="UDP Listen Port" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <TextBox Classes="lh-input"
+                           FontFamily="monospace"
+                           Text="{Binding Relay.ListenPortText}" />
+                </StackPanel>
+
+                <Button Grid.Column="2"
+                        Classes="lh-btn-primary"
+                        Content="APPLY"
+                        VerticalAlignment="Bottom"
+                        Command="{Binding Relay.ApplyRelaySettingsCommand}" />
+              </Grid>
+
+              <Border Height="1" Background="{StaticResource LhBorderSubtle}" />
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="TRAFFIC" FontSize="10" FontWeight="Bold" Foreground="{StaticResource LhTextMuted}" />
+                  <TextBlock Text="{Binding Relay.PacketCounterText}" FontSize="12" FontFamily="monospace" Foreground="{StaticResource LhTextPrimary}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="LOCAL DEVICES SHARED" FontSize="10" FontWeight="Bold" Foreground="{StaticResource LhTextMuted}" />
+                  <TextBlock Text="{Binding Relay.RemoteDevicesText}" FontSize="12" FontFamily="monospace" Foreground="{StaticResource LhTextPrimary}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+
+              <TextBlock Text="{Binding Relay.AuthRejectedCount, StringFormat='Rejected unauthenticated packets (wrong PIN): {0}'}"
+                         FontSize="11"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhWarning}"
+                         IsVisible="{Binding Relay.HasAuthRejectedWarning}" />
+
+              <TextBlock Text="Safety: Only private LAN senders with the matching PIN are accepted. Your local EMS SafetyGuard limits and STOP button always override remote packets."
+                         Classes="muted"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- Sender Mode: LAN Discovery -->
+          <Border Classes="card" IsVisible="{Binding Relay.IsModeSender}">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="DISCOVER RECEIVERS ON LAN" Classes="section" />
+                  <TextBlock Text="{Binding Relay.SenderHintText}" Classes="muted" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="1"
+                        Classes="lh-btn-primary"
+                        Content="SCAN LAN"
+                        VerticalAlignment="Center"
+                        IsEnabled="{Binding !Relay.IsScanningLan}"
+                        Command="{Binding Relay.ScanLanCommand}" />
+              </Grid>
+
+              <TextBlock Text="Scanning local network..."
+                         FontSize="11"
+                         FontFamily="monospace"
+                         Foreground="{StaticResource LhAccent}"
+                         IsVisible="{Binding Relay.IsScanningLan}" />
+
+              <TextBlock Text="No receivers discovered yet. Click SCAN LAN or enter the IP shown on Quest below."
+                         Classes="muted"
+                         IsVisible="{Binding Relay.HasNoDiscoveredHosts}" />
+
+              <ItemsControl ItemsSource="{Binding Relay.DiscoveredHosts}"
+                            IsVisible="{Binding Relay.HasDiscoveredHosts}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate DataType="vm:DiscoveredRelayHostViewModel">
+                    <Border Classes="subcard" Margin="0,0,0,6">
+                      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                          <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding DeviceName}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" />
+                            <Border Classes="badge" Background="{StaticResource LhAccentSoft}" BorderBrush="{StaticResource LhAccent}">
+                              <TextBlock Text="{Binding PlatformTag}" FontSize="9" FontFamily="monospace" FontWeight="Bold" Foreground="{StaticResource LhAccent}" />
+                            </Border>
+                          </StackPanel>
+                          <TextBlock Text="{Binding EndpointText}" FontSize="11" FontFamily="monospace" Foreground="{StaticResource LhTextSecondary}" />
+                          <TextBlock Text="{Binding DevicesSummary}" FontSize="11" Foreground="{StaticResource LhTextMuted}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding RttText}"
+                                   FontSize="11"
+                                   FontFamily="monospace"
+                                   Foreground="{StaticResource LhTextMuted}"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="2"
+                                Classes="lh-btn-primary"
+                                Content="USE"
+                                VerticalAlignment="Center"
+                                Command="{Binding SelectCommand}" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+
+          <!-- Sender Mode: Target & Pairing -->
+          <Border Classes="card" IsVisible="{Binding Relay.IsModeSender}">
+            <StackPanel Spacing="12">
+              <TextBlock Text="TARGET &amp; PAIRING" Classes="section" />
+
+              <Grid ColumnDefinitions="*,110,160" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Text="Receiver IP address" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <TextBox Classes="lh-input"
+                           FontFamily="monospace"
+                           Watermark="192.168.1.42"
+                           Text="{Binding Relay.TargetIp}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Port" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <TextBox Classes="lh-input"
+                           FontFamily="monospace"
+                           Text="{Binding Relay.TargetPortText}" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Spacing="4">
+                  <TextBlock Text="Pairing PIN" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <TextBox Classes="lh-input"
+                           FontFamily="monospace"
+                           Watermark="4-digit PIN"
+                           MaxLength="16"
+                           Text="{Binding Relay.Pin}" />
+                </StackPanel>
+              </Grid>
+
+              <CheckBox Content="Also play haptics on local PC hardware (Mirror mode)"
+                        IsChecked="{Binding Relay.MirrorLocalHardware}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="lh-btn-primary"
+                        Content="SAVE &amp; CONNECT"
+                        Command="{Binding Relay.ApplyRelaySettingsCommand}" />
+                <Button Classes="lh-btn"
+                        Content="TEST PULSE"
+                        Command="{Binding Relay.SendTestRelayPulseCommand}" />
+              </StackPanel>
+
+              <Border Height="1" Background="{StaticResource LhBorderSubtle}" />
+
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="TRAFFIC" FontSize="10" FontWeight="Bold" Foreground="{StaticResource LhTextMuted}" />
+                  <TextBlock Text="{Binding Relay.PacketCounterText}" FontSize="12" FontFamily="monospace" Foreground="{StaticResource LhTextPrimary}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="2">
+                  <TextBlock Text="REMOTE DEVICES ON RECEIVER" FontSize="10" FontWeight="Bold" Foreground="{StaticResource LhTextMuted}" />
+                  <TextBlock Text="{Binding Relay.RemoteDevicesText}" FontSize="12" FontFamily="monospace" Foreground="{StaticResource LhTextPrimary}" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+
+              <TextBlock Text="E-Stop, StopByHash, and active game ID sync automatically to the receiver. Uncheck Mirror mode to silence locally attached PC vests while relaying."
+                         Classes="muted"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+  </Border>
+</UserControl>

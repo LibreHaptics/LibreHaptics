@@ -148,6 +148,7 @@ public sealed class LoomLiteEngine : IDisposable
     private volatile bool _enableLiveVestPreview;
     private volatile bool _enableEagerPacketLogging = true;
     private volatile bool _enablePreRollLatencyCompensation = true;
+    private volatile bool _suppressLocalHardwareOutput;
     private bool _disposed;
 
     /// <summary>
@@ -264,12 +265,60 @@ public sealed class LoomLiteEngine : IDisposable
         return hasNonZero;
     }
 
+    public delegate void RawPacketForwardHandler(
+        in LH_EventPacket packet,
+        EmsFrameParameters? emsOverride,
+        double startDelayMs,
+        string? sourceKey,
+        VoiceEnvelopeOverride? envelopeOverride);
+
     /// <summary>
-    /// Lekkie, bezalokacyjne powiadomienie o zakolejkowaniu pakietu (przekazuje klucz źródłowy — np. dla Auto-Pause modułu ATH).
+    /// Lightweight notification fired when a packet is enqueued (passes source key, e.g. for ATH Auto-Pause).
     /// </summary>
     public event Action<string?>? PacketEnqueued;
 
+    /// <summary>
+    /// Fired when a sanitized packet (with zeroed host-local <c>target_display_time_ns</c>) is ready
+    /// to be forwarded to a LAN relay peer. Not raised for packets ingested via <see cref="EnqueueFromRelay"/>.
+    /// </summary>
+    public event RawPacketForwardHandler? RawPacketEnqueued;
+
+    /// <summary>
+    /// Fired when <see cref="StopByHash"/> cancels voices locally so a LAN relay sender can propagate the stop.
+    /// Not raised by <see cref="StopByHashFromRelay"/>.
+    /// </summary>
+    public event Action<uint>? EffectStoppedByHash;
+
     public event Action<PacketHistoryEntry>? PacketLogged;
+
+    /// <summary>
+    /// Suppresses frame submission to locally attached hardware bridges while keeping
+    /// relay forwarding, live vest preview, and packet history active. Transitioning to <c>true</c>
+    /// immediately calls <see cref="IHardwareBridge.EmergencyStop"/> on every registered bridge.
+    /// </summary>
+    public bool SuppressLocalHardwareOutput
+    {
+        get => _suppressLocalHardwareOutput;
+        set
+        {
+            bool previous = _suppressLocalHardwareOutput;
+            _suppressLocalHardwareOutput = value;
+            if (!previous && value)
+            {
+                var bridges = _bridgesSnapshot;
+                for (int i = 0; i < bridges.Length; i++)
+                {
+                    try
+                    {
+                        bridges[i].EmergencyStop();
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+    }
 
     public AdaptiveLoomClock Clock { get; }
     public LoomMixer Mixer { get; } = new();
@@ -481,7 +530,7 @@ public sealed class LoomLiteEngine : IDisposable
 
         double safeStartDelayMs = double.IsFinite(startDelayMs) ? Math.Max(0.0, startDelayMs) : 0.0;
         double targetDelayMs = ComputeTargetDisplayDelayMs(packet.target_display_time_ns);
-        if (targetDelayMs > 0.0 && _enablePreRollLatencyCompensation)
+        if (targetDelayMs > 0.0 && _enablePreRollLatencyCompensation && !_suppressLocalHardwareOutput)
         {
             double maxRelativeDelayMs = ComputeConnectedLatencySpan(_bridgesSnapshot, out _, out _);
             double preRollLeadMs = Math.Min(targetDelayMs, maxRelativeDelayMs);
@@ -606,12 +655,36 @@ public sealed class LoomLiteEngine : IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Enqueues an already-resolved packet received from a LAN relay sender.
+    /// Zeroes <c>target_display_time_ns</c> to avoid cross-host clock skew, skips local <c>.lhfx</c>
+    /// asset expansion and C.2 trajectory synthesis, and suppresses relay re-forwarding.
+    /// </summary>
+    public void EnqueueFromRelay(
+        in LH_EventPacket packet,
+        EmsFrameParameters? emsOverride = null,
+        double startDelayMs = 0.0,
+        string? sourceKey = null,
+        VoiceEnvelopeOverride? envelopeOverride = null)
+    {
+        if (_disposed) return;
+
+        if (packet.payload_type is not (LH_PayloadType.Parametric or LH_PayloadType.Legacy))
+            return;
+
+        LH_EventPacket clean = packet;
+        clean.target_display_time_ns = 0;
+        string effectiveKey = string.IsNullOrWhiteSpace(sourceKey) ? "LAN-Relay" : sourceKey;
+        EnqueueRawPacket(in clean, emsOverride, startDelayMs, effectiveKey, envelopeOverride, invokeForwardEvent: false);
+    }
+
     internal void EnqueueRawPacket(
         in LH_EventPacket packet,
         EmsFrameParameters? emsOverride,
         double clampedDelay,
         string? sourceKey,
-        VoiceEnvelopeOverride? envelopeOverride = null)
+        VoiceEnvelopeOverride? envelopeOverride = null,
+        bool invokeForwardEvent = true)
     {
         if (_disposed) return;
 
@@ -619,6 +692,24 @@ public sealed class LoomLiteEngine : IDisposable
         double safeDelay = double.IsFinite(clampedDelay) ? Math.Clamp(clampedDelay, 0.0, 30_000.0) : 0.0;
 
         string? normalizedKey = string.IsNullOrWhiteSpace(sourceKey) ? null : sourceKey.Trim();
+        if (invokeForwardEvent && !Safety.IsKillSwitchActive)
+        {
+            var forwardHandler = RawPacketEnqueued;
+            if (forwardHandler != null)
+            {
+                try
+                {
+                    LH_EventPacket wirePacket = sanitized;
+                    wirePacket.target_display_time_ns = 0;
+                    forwardHandler(in wirePacket, emsOverride, safeDelay, normalizedKey, envelopeOverride);
+                }
+                catch
+                {
+                    // Relay transport faults must never disrupt local DSP enqueueing
+                }
+            }
+        }
+
         Safety.NotifyPacketReceived();
         if (safeDelay <= 0.0 && Mixer.GetBusGain(sanitized.bus_id) > 0f)
         {
@@ -927,9 +1018,18 @@ public sealed class LoomLiteEngine : IDisposable
     }
 
     /// <summary>
-    /// Natychmiast zatrzymuje wszystkie aktywne oraz oczekujące głosy o podanym 32-bitowym <see cref="LH_EventPacket.effect_hash"/>.
+    /// Immediately stops all active and queued voices matching the 32-bit <see cref="LH_EventPacket.effect_hash"/>
+    /// and notifies any subscribed LAN relay forwarder.
     /// </summary>
-    public int StopByHash(uint effectHash)
+    public int StopByHash(uint effectHash) => StopByHashInternal(effectHash, notifyRelay: true);
+
+    /// <summary>
+    /// Stops all active and queued voices matching <paramref name="effectHash"/> in response to a remote
+    /// LAN relay control message without re-broadcasting the stop event.
+    /// </summary>
+    public int StopByHashFromRelay(uint effectHash) => StopByHashInternal(effectHash, notifyRelay: false);
+
+    private int StopByHashInternal(uint effectHash, bool notifyRelay)
     {
         if (effectHash == 0u) return 0;
         int removed = 0;
@@ -963,6 +1063,17 @@ public sealed class LoomLiteEngine : IDisposable
                     _voices.RemoveAt(i);
                     removed++;
                 }
+            }
+        }
+
+        if (notifyRelay)
+        {
+            try
+            {
+                EffectStoppedByHash?.Invoke(effectHash);
+            }
+            catch
+            {
             }
         }
 
@@ -1388,10 +1499,14 @@ public sealed class LoomLiteEngine : IDisposable
             }
 
             // 7. Submit frames to HAL bridges OUTSIDE lock (_dspLock) so transport I/O never blocks engine API
+            bool suppressLocal = _suppressLocalHardwareOutput;
             for (int s = 0; s < submissionCount; s++)
             {
                 var slot = _submissionSlots[s];
-                slot.Bridge?.SubmitFrame(slot.Gains.AsSpan(0, slot.Count), slot.Ems, in slot.VibroHints);
+                if (!suppressLocal)
+                {
+                    slot.Bridge?.SubmitFrame(slot.Gains.AsSpan(0, slot.Count), slot.Ems, in slot.VibroHints);
+                }
                 slot.Bridge = null;
                 slot.Topology = null;
             }

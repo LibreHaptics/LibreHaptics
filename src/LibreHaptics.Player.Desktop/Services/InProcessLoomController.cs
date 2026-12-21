@@ -103,6 +103,8 @@ public sealed class InProcessLoomController : ILoomRuntimeController
         _processWatcher.TrackedGameExited += OnTrackedGameExited;
         _host.ExternalPacketEnqueued += OnExternalPacketEnqueued;
         _host.ActiveGameChanged += _ => BroadcastImmediateStatus();
+        _host.RelayStatusChanged += BroadcastImmediateStatus;
+        _host.RemoteKillSwitchStateChanged += _ => BroadcastImmediateStatus();
     }
 
     public void Start()

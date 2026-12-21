@@ -7,9 +7,11 @@ using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.Media.Projection;
+using Android.Net.Wifi;
 using Android.OS;
 using LibreHaptics.HAL;
 using LibreHaptics.HAL.Android;
+using LibreHaptics.Ingress.Lite;
 using LibreHaptics.Loom.Lite;
 using LibreHaptics.Player.Core;
 using LibreHaptics.Player.Core.Abstractions;
@@ -57,6 +59,7 @@ public sealed class LoomForegroundService : Service
     private AndroidAudioPlaybackCapturer? _athCapturer;
     private MediaProjection? _mediaProjection;
     private MediaProjection.Callback? _projectionCallback;
+    private WifiManager.WifiLock? _relayWifiLock;
     private System.Threading.Timer? _statusTimer;
     private System.Threading.Timer? _athTelemetryTimer;
 
@@ -110,6 +113,12 @@ public sealed class LoomForegroundService : Service
         _host = new LoomRuntimeHost(_paths, PlatformCapabilities.QuestStandalone);
         _host.ExternalPacketEnqueued += OnPacketEnqueued;
         _host.ActiveGameChanged += _ => BroadcastStatusIfUiAttached(force: true);
+        _host.RelayStatusChanged += () => BroadcastStatusIfUiAttached(force: true);
+        _host.RemoteKillSwitchStateChanged += killed =>
+        {
+            UpdateNotification(killed ? "Haptics stopped (remote PC)" : BuildActiveNotificationText(LoadQuestConfig()));
+            BroadcastStatusIfUiAttached(force: true);
+        };
 
         PromoteToForeground("Initializing Loom.Lite...");
         InitializeRuntimeFromConfig();
@@ -584,6 +593,7 @@ public sealed class LoomForegroundService : Service
         if (_host == null) return;
         var cfg = LoadQuestConfig();
         _host.Initialize(cfg);
+        SyncRelayWifiLock(cfg);
         lock (RuntimeLock)
         {
             ApplyBleBridgesLocked(cfg);
@@ -608,11 +618,13 @@ public sealed class LoomForegroundService : Service
             _host.ReloadConfig(cfg);
             if (!_host.Engine.Safety.GetStats().KillSwitchActive && !_hasActiveMediaProjection)
             {
-                UpdateNotification($"Loom.Lite active ({_host.Engine.Clock.NormalFrequencyHz}/{_host.Engine.Clock.CombatFrequencyHz} Hz)");
+                UpdateNotification(BuildActiveNotificationText(cfg));
             }
 
             ApplyBleBridgesLocked(cfg);
         }
+
+        SyncRelayWifiLock(cfg);
 
         lock (_athSync)
         {
@@ -1229,6 +1241,76 @@ public sealed class LoomForegroundService : Service
         }
     }
 
+    private string BuildActiveNotificationText(PlayerConfig cfg)
+    {
+        if (_hasActiveMediaProjection)
+            return "Loom.Lite + Audio-to-Haptics active";
+
+        if (cfg.LanRelayMode == LanRelayMode.Receiver)
+        {
+            int port = cfg.LanRelayListenPort is > 0 and <= 65535 ? cfg.LanRelayListenPort : LanRelayProtocol.DefaultRelayPort;
+            return $"Loom.Lite + LAN Relay (:{port})";
+        }
+
+        int normalHz = _host?.Engine?.Clock.NormalFrequencyHz ?? cfg.DspNormalFrequencyHz;
+        int combatHz = _host?.Engine?.Clock.CombatFrequencyHz ?? cfg.DspCombatFrequencyHz;
+        return $"Loom.Lite active ({normalHz}/{combatHz} Hz)";
+    }
+
+    private void SyncRelayWifiLock(PlayerConfig cfg)
+    {
+        bool needed = cfg.LanRelayMode != LanRelayMode.Disabled;
+        try
+        {
+            if (needed)
+            {
+                if (_relayWifiLock == null)
+                {
+                    var wm = GetSystemService(WifiService) as WifiManager;
+                    if (wm != null)
+                    {
+                        var mode = OperatingSystem.IsAndroidVersionAtLeast(29)
+                            ? global::Android.Net.WifiMode.FullLowLatency
+                            : global::Android.Net.WifiMode.FullHighPerf;
+                        _relayWifiLock = wm.CreateWifiLock(mode, "LibreHapticsLanRelay");
+                        _relayWifiLock?.SetReferenceCounted(false);
+                    }
+                }
+
+                if (_relayWifiLock is { IsHeld: false })
+                {
+                    _relayWifiLock.Acquire();
+                }
+            }
+            else
+            {
+                ReleaseRelayWifiLock();
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void ReleaseRelayWifiLock()
+    {
+        try
+        {
+            if (_relayWifiLock is { IsHeld: true })
+            {
+                _relayWifiLock.Release();
+            }
+            _relayWifiLock?.Dispose();
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _relayWifiLock = null;
+        }
+    }
+
     public override void OnDestroy()
     {
         lock (ExternalBindLock)
@@ -1240,6 +1322,7 @@ public sealed class LoomForegroundService : Service
         _statusTimer?.Dispose();
         _athTelemetryTimer?.Dispose();
         StopAudioCaptureInternal(downgradeForeground: false);
+        ReleaseRelayWifiLock();
         _isForegroundPromoted = false;
 
         lock (RuntimeLock)

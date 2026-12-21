@@ -20,6 +20,7 @@ Open-source haptic app and mod manager for **Meta Quest Standalone VR**, **Linux
 - **Native & PC Game Support:** Works with native LibreHaptics mods across Quest and PC, plus built-in CS2 Game State Integration on Desktop.
 - **Audio-to-Haptics:** Turns game or system audio into haptic feedback for games without a mod, with 6 modes, front/back balance, 4-band EQ, output delay sync, and auto-pause when a mod takes over.
 - **Multi-Device Routing:** Coordinates vests, arm sleeves, and Vibration + EMS hardware automatically so effects land on the right device without overlapping clutter, with automatic timing alignment across mixed hardware.
+- **LAN Wi-Fi Relay (PC to Quest):** Forwards PCVR mods, CS2 GSI, and PC Audio-to-Haptics over local Wi-Fi with pairing PIN authentication so vests paired to Meta Quest work even when the PC is out of Bluetooth range.
 - **In-App Game & Mod Library:** Browse, install, verify, and update mods and haptic profiles directly on your headset or PC via [LibreHaptics-Catalog](https://github.com/LibreHaptics/LibreHaptics-Catalog).
 - **EMS Safety Limits (Software):** Built-in software output ceilings, automatic timeout shutoff, anti-tetanus rest timer, and an instant **STOP / START** button (with global `Ctrl+Alt+Shift+Escape` hotkey on PC).
 

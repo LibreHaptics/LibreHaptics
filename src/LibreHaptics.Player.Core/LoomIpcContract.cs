@@ -131,6 +131,21 @@ public sealed class LoomServiceStatusDto
     public long LoomQueueDroppedEvents { get; set; }
     public string RoutingSummary { get; set; } = string.Empty;
 
+    // LAN Wi-Fi relay status
+    public int RelayMode { get; set; }
+    public bool RelayRunning { get; set; }
+    public bool RelayPeerConnected { get; set; }
+    public string RelayLocalAddress { get; set; } = string.Empty;
+    public string RelayPeerAddress { get; set; } = string.Empty;
+    public string RelayPeerName { get; set; } = string.Empty;
+    public string RelayRemoteDevicesSummary { get; set; } = string.Empty;
+    public double RelayRttMs { get; set; }
+    public long RelaySentPackets { get; set; }
+    public long RelayReceivedPackets { get; set; }
+    public long RelayAuthRejectedCount { get; set; }
+    public bool RelayAuthRejectedByRemote { get; set; }
+    public string RelayStatusText { get; set; } = string.Empty;
+
     public string ToJson() => JsonSerializer.Serialize(this);
     public static LoomServiceStatusDto? FromJson(string? json) =>
         string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<LoomServiceStatusDto>(json);

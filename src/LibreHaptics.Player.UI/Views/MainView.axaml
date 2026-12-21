@@ -50,6 +50,9 @@
             <TabItem Header="SETTINGS">
               <views:SettingsTabView />
             </TabItem>
+            <TabItem Header="RELAY">
+              <views:RelayTabView />
+            </TabItem>
           </TabControl>
         </Border>
       </Grid>

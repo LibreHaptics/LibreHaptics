@@ -49,7 +49,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _disposed;
 
     // --- Browser-style top workspace tabs ---
-    // 0 = MODS, 1 = ATH, 2 = DEBUG, 3 = SETTINGS
+    // 0 = MODS, 1 = ATH, 2 = DEBUG, 3 = SETTINGS, 4 = RELAY
     [ObservableProperty] private int _selectedWorkspaceTabIndex;
 
     // --- Runtime status, safety & Live Vest Grid 2D ---
@@ -172,6 +172,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     ];
 
     public AudioToHapticsViewModel AudioToHaptics { get; }
+    public RelayViewModel Relay { get; }
 
     public ObservableCollection<DeviceModuleViewModel> InstalledDevices { get; } = new();
     public ObservableCollection<AvailableDeviceOption> AvailableDevicesToAdd { get; } = new();
@@ -244,6 +245,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             cb => cb(false),
             () => { },
             err => ErrorBanner = err);
+        Relay = new RelayViewModel(() => { }, () => { }, isDesktopPlatform: false);
         RebuildAvailableDevices();
     }
 
@@ -279,6 +281,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             requestRefreshAudioDevices: _platformHost.Capabilities.SupportsAudioDeviceSelection
                 ? () => _runtime.SendCommand(LoomIpcContract.ActionRefreshAudioDevices)
                 : null);
+
+        Relay = new RelayViewModel(
+            SaveRelaySettingsLive,
+            SendTestPulse,
+            isDesktopPlatform: _platformHost.Capabilities.IsDesktop);
 
         _installer.ApkInstallCompleted += OnApkInstallCompleted;
         _installer.ApkUninstallCompleted += OnApkUninstallCompleted;
@@ -451,6 +458,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         AutostartWithOs = cfg.AutostartWithOs;
         EnableSharedMemoryIpc = cfg.EnableSharedMemoryIpc;
         EnableCs2GsiBridge = cfg.EnableCs2GsiBridge;
+        Relay.LoadFromConfig(cfg);
     }
 
     private static List<string> InferLegacyModules(PlayerConfig cfg)
@@ -566,6 +574,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         AudioToHaptics.ApplyServiceStatus(dto);
+        Relay.ApplyServiceStatus(dto);
 
         if (!string.IsNullOrWhiteSpace(dto.PacketHistoryFilePath))
         {
@@ -951,7 +960,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         cfg.EnableCs2GsiBridge = EnableCs2GsiBridge;
 
         AudioToHaptics.WriteToConfig(cfg);
+        Relay.WriteToConfig(cfg);
 
+        PlayerConfigStore.Save(_appPaths.ConfigDirectory, cfg);
+        _runtime?.SendCommand(LoomIpcContract.ActionReloadConfig);
+    }
+
+    private void SaveRelaySettingsLive()
+    {
+        if (_isLoadingConfig || _appPaths == null || _platformHost == null) return;
+
+        var cfg = PlayerConfigStore.Load(_appPaths.ConfigDirectory, _platformHost.Capabilities, _appPaths.DefaultPacksDirectory);
+        Relay.WriteToConfig(cfg);
         PlayerConfigStore.Save(_appPaths.ConfigDirectory, cfg);
         _runtime?.SendCommand(LoomIpcContract.ActionReloadConfig);
     }

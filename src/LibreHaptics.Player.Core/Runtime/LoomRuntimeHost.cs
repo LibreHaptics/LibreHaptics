@@ -96,6 +96,10 @@ public sealed class LoomRuntimeHost : IDisposable
     private UdpEventReceiver? _udpReceiver;
     private ShmEventReceiver? _shmReceiver;
     private OwoUdpBridge? _owoBridge;
+    private LanRelayReceiver? _relayReceiver;
+    private LanRelaySender? _relaySender;
+    private string _relayConfigSignature = string.Empty;
+    private volatile string _latestConnectedDevicesSummary = "No devices connected";
 
     private CancellationTokenSource? _packetLogCts;
     private Task? _packetLogWriterTask;
@@ -128,6 +132,8 @@ public sealed class LoomRuntimeHost : IDisposable
 
     public event Action<string?>? ExternalPacketEnqueued;
     public event Action<string>? ActiveGameChanged;
+    public event Action? RelayStatusChanged;
+    public event Action<bool>? RemoteKillSwitchStateChanged;
 
     public void Initialize(PlayerConfig cfg)
     {
@@ -165,6 +171,7 @@ public sealed class LoomRuntimeHost : IDisposable
             _engine.Start();
 
             ApplyIngressServersLocked(cfg, toDispose);
+            ApplyLanRelayLocked(cfg, toDispose);
         }
 
         DisposeDetached(toDispose);
@@ -200,6 +207,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 toDispose = new List<IDisposable>();
                 ApplyOwoBridgeLocked(cfg, toDispose);
                 ApplyIngressServersLocked(cfg, toDispose);
+                ApplyLanRelayLocked(cfg, toDispose);
             }
         }
 
@@ -242,11 +250,13 @@ public sealed class LoomRuntimeHost : IDisposable
     public void TriggerEmergencyKillSwitch()
     {
         _engine?.Safety.TriggerEmergencyKillSwitch();
+        _relaySender?.SendKillSwitch();
     }
 
     public void ResetKillSwitch()
     {
         _engine?.Safety.ResetKillSwitch();
+        _relaySender?.SendResetKillSwitch();
     }
 
     public void ClearExternalError()
@@ -292,6 +302,7 @@ public sealed class LoomRuntimeHost : IDisposable
 
         if (changed)
         {
+            _relaySender?.SendSetActiveGame(normalized);
             ActiveGameChanged?.Invoke(normalized);
         }
         return changed;
@@ -528,11 +539,33 @@ public sealed class LoomRuntimeHost : IDisposable
             }
 
             int activeVoices = _engine?.ActiveVoiceCount ?? 0;
+            bool owoConnected = _owoBridge?.IsConnected ?? false;
+            _latestConnectedDevicesSummary = FormatConnectedDevicesSummary(in hardware, owoConnected);
+
+            LanRelayStatusSnapshot relaySnap = _relayReceiver?.GetSnapshot()
+                ?? _relaySender?.GetSnapshot()
+                ?? new LanRelayStatusSnapshot(
+                    Mode: LanRelayMode.Disabled,
+                    IsRunning: false,
+                    IsPeerConnected: false,
+                    LocalAddressDisplay: LanNetworkHelper.GetPrimaryLocalLanIpv4(),
+                    BoundPort: 0,
+                    PeerAddress: string.Empty,
+                    PeerName: string.Empty,
+                    RemoteDevicesSummary: string.Empty,
+                    RttMs: 0.0,
+                    SentPackets: 0,
+                    ReceivedPackets: 0,
+                    AuthRejectedCount: 0,
+                    AuthRejectedByRemote: false,
+                    StatusText: "Relay off");
+
             isLiveActive = ath.IsCapturing ||
                            activeVoices > 0 ||
                            hasNonZeroPreview ||
                            hardware.BleScanning ||
-                           hardware.TrueGearScanning;
+                           hardware.TrueGearScanning ||
+                           relaySnap.IsPeerConnected;
 
             bool shmReady = _shmReceiver?.IsReady ?? hardware.ShmReady;
             string shmChannel = _shmReceiver != null ? _shmReceiver.ChannelName : hardware.ShmChannelName;
@@ -554,7 +587,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 TactosyRightConnected = hardware.TactosyRightConnected,
                 TactosyRightBatteryPct = hardware.TactosyRightBatteryPct,
                 TactosyRightHasBattery = hardware.TactosyRightHasBattery,
-                OwoConnected = _owoBridge?.IsConnected ?? false,
+                OwoConnected = owoConnected,
                 TrueGearConnected = hardware.TrueGearConnected,
                 TrueGearScanning = hardware.TrueGearScanning,
                 TrueGearBatteryPct = hardware.TrueGearBatteryPct,
@@ -580,7 +613,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 ClockFrequencyHz = _engine?.Clock.CurrentFrequencyHz ?? 0,
                 ActiveGameId = _activeGameId,
                 ActiveVoices = activeVoices,
-                ReceivedPackets = (_udpReceiver?.ReceivedPacketCount ?? 0) + shmReceived,
+                ReceivedPackets = (_udpReceiver?.ReceivedPacketCount ?? 0) + shmReceived + relaySnap.ReceivedPackets,
                 PeakChargeUc = stats.PeakChargeUc,
                 LastError = _lastError,
                 PacketHistoryFilePath = PacketHistoryFilePath,
@@ -604,7 +637,20 @@ public sealed class LoomRuntimeHost : IDisposable
                 BleAverageWriteMs = hardware.BleAverageWriteMs,
                 BleLastFailureSummary = hardware.BleLastFailureSummary,
                 LoomQueueDroppedEvents = _engine?.DroppedPendingEventCount ?? 0,
-                RoutingSummary = _engine?.GetRoutingSummary() ?? string.Empty
+                RoutingSummary = _engine?.GetRoutingSummary() ?? string.Empty,
+                RelayMode = (int)relaySnap.Mode,
+                RelayRunning = relaySnap.IsRunning,
+                RelayPeerConnected = relaySnap.IsPeerConnected,
+                RelayLocalAddress = relaySnap.LocalAddressDisplay,
+                RelayPeerAddress = relaySnap.PeerAddress,
+                RelayPeerName = relaySnap.PeerName,
+                RelayRemoteDevicesSummary = relaySnap.RemoteDevicesSummary,
+                RelayRttMs = relaySnap.RttMs,
+                RelaySentPackets = relaySnap.SentPackets,
+                RelayReceivedPackets = relaySnap.ReceivedPackets,
+                RelayAuthRejectedCount = relaySnap.AuthRejectedCount,
+                RelayAuthRejectedByRemote = relaySnap.AuthRejectedByRemote,
+                RelayStatusText = relaySnap.StatusText
             };
         }
     }
@@ -901,6 +947,180 @@ public sealed class LoomRuntimeHost : IDisposable
         }
     }
 
+    private void ApplyLanRelayLocked(PlayerConfig cfg, List<IDisposable> toDispose)
+    {
+        if (_engine == null) return;
+
+        LanRelayMode mode = Enum.IsDefined(cfg.LanRelayMode) ? cfg.LanRelayMode : LanRelayMode.Disabled;
+        int listenPort = cfg.LanRelayListenPort is > 0 and <= 65535 ? cfg.LanRelayListenPort : LanRelayProtocol.DefaultRelayPort;
+        int targetPort = cfg.LanRelayTargetPort is > 0 and <= 65535 ? cfg.LanRelayTargetPort : LanRelayProtocol.DefaultRelayPort;
+        string targetIp = cfg.LanRelayTargetIp?.Trim() ?? string.Empty;
+        string pin = LanNetworkHelper.NormalizePin(cfg.LanRelayPin);
+        bool mirrorLocal = cfg.LanRelayMirrorLocalHardware;
+
+        string sig = $"{(int)mode}|{listenPort}|{targetIp}|{targetPort}|{pin}|{mirrorLocal}";
+        if (string.Equals(_relayConfigSignature, sig, StringComparison.Ordinal))
+        {
+            if (_relaySender != null)
+            {
+                _engine.SuppressLocalHardwareOutput = !mirrorLocal;
+            }
+            return;
+        }
+
+        // Detach existing sender hooks and retire previous relay instances before starting the new mode
+        _engine.RawPacketEnqueued -= OnEngineRawPacketForRelay;
+        _engine.EffectStoppedByHash -= OnEngineEffectStoppedForRelay;
+
+        if (_relayReceiver != null)
+        {
+            _relayReceiver.StatusChanged -= RaiseRelayStatusChanged;
+            toDispose.Add(_relayReceiver);
+            _relayReceiver = null;
+        }
+
+        if (_relaySender != null)
+        {
+            _relaySender.StatusChanged -= RaiseRelayStatusChanged;
+            toDispose.Add(_relaySender);
+            _relaySender = null;
+        }
+
+        _engine.SuppressLocalHardwareOutput = false;
+        _relayConfigSignature = sig;
+
+        if (mode == LanRelayMode.Disabled)
+            return;
+
+        if (string.IsNullOrEmpty(pin))
+        {
+            _ingressWarnings.Add("LAN Relay requires a pairing PIN.");
+            return;
+        }
+
+        if (mode == LanRelayMode.Receiver)
+        {
+            try
+            {
+                bool isQuest = !_capabilities.IsDesktop;
+                string deviceName = isQuest ? "Meta Quest" : Environment.MachineName;
+                var receiver = new LanRelayReceiver(
+                    engine: _engine,
+                    pin: pin,
+                    deviceDisplayName: deviceName,
+                    isQuestDevice: isQuest,
+                    connectedDevicesSummaryProvider: () => _latestConnectedDevicesSummary,
+                    onActiveGameAnnounced: QueueActiveGameIdChange,
+                    onRemoteKillSwitch: HandleRemoteKillSwitch,
+                    onRemoteResetKillSwitch: HandleRemoteResetKillSwitch,
+                    listenPort: listenPort);
+                receiver.StatusChanged += RaiseRelayStatusChanged;
+                receiver.Start();
+                _relayReceiver = receiver;
+            }
+            catch (Exception ex)
+            {
+                _lastError = $"LAN Relay Receiver ({listenPort}): {ex.Message}";
+                _relayConfigSignature = string.Empty;
+            }
+        }
+        else if (mode == LanRelayMode.Sender)
+        {
+            if (string.IsNullOrWhiteSpace(targetIp))
+            {
+                _ingressWarnings.Add("LAN Relay Sender requires a target IP address.");
+                return;
+            }
+
+            try
+            {
+                string senderName = _capabilities.IsDesktop ? Environment.MachineName : "Meta Quest";
+                var sender = new LanRelaySender(targetIp, targetPort, pin, senderName);
+                sender.StatusChanged += RaiseRelayStatusChanged;
+                sender.Start();
+                _relaySender = sender;
+                _engine.RawPacketEnqueued += OnEngineRawPacketForRelay;
+                _engine.EffectStoppedByHash += OnEngineEffectStoppedForRelay;
+                _engine.SuppressLocalHardwareOutput = !mirrorLocal;
+            }
+            catch (Exception ex)
+            {
+                _lastError = $"LAN Relay Sender ({targetIp}:{targetPort}): {ex.Message}";
+                _relayConfigSignature = string.Empty;
+            }
+        }
+    }
+
+    private void OnEngineRawPacketForRelay(
+        in LH_EventPacket packet,
+        EmsFrameParameters? emsOverride,
+        double startDelayMs,
+        string? sourceKey,
+        VoiceEnvelopeOverride? envelopeOverride)
+    {
+        _relaySender?.SendHapticEvent(in packet, emsOverride, startDelayMs, sourceKey, envelopeOverride);
+    }
+
+    private void OnEngineEffectStoppedForRelay(uint effectHash)
+    {
+        _relaySender?.SendStopByHash(effectHash);
+    }
+
+    private void HandleRemoteKillSwitch()
+    {
+        _engine?.Safety.TriggerEmergencyKillSwitch();
+        try { RemoteKillSwitchStateChanged?.Invoke(true); } catch { }
+    }
+
+    private void HandleRemoteResetKillSwitch()
+    {
+        _engine?.Safety.ResetKillSwitch();
+        try { RemoteKillSwitchStateChanged?.Invoke(false); } catch { }
+    }
+
+    private void RaiseRelayStatusChanged()
+    {
+        try { RelayStatusChanged?.Invoke(); } catch { }
+    }
+
+    private static string FormatConnectedDevicesSummary(in RuntimeHardwareStatusSnapshot hardware, bool owoConnected)
+    {
+        var parts = new List<string>(4);
+        if (hardware.TrueGearConnected)
+        {
+            bool leftArm = hardware.TrueGearLeftArmEmsConnected;
+            bool rightArm = hardware.TrueGearRightArmEmsConnected;
+            string suffix = (leftArm, rightArm) switch
+            {
+                (true, true) => " + Arms EMS",
+                (true, false) => " + L Arm EMS",
+                (false, true) => " + R Arm EMS",
+                _ => string.Empty
+            };
+            parts.Add($"TrueGear{suffix}");
+        }
+
+        if (hardware.BleConnected)
+        {
+            parts.Add(hardware.BhapticsModel == BhapticsDeviceModel.TactSuitX16 ? "TactSuit X16" : "TactSuit X40");
+        }
+
+        if (hardware.TactosyLeftConnected || hardware.TactosyRightConnected)
+        {
+            parts.Add((hardware.TactosyLeftConnected, hardware.TactosyRightConnected) switch
+            {
+                (true, true) => "Tactosy L/R",
+                (true, false) => "Tactosy L",
+                _ => "Tactosy R"
+            });
+        }
+
+        if (owoConnected)
+            parts.Add("OWO Skin");
+
+        return parts.Count > 0 ? string.Join(", ", parts) : "No devices connected";
+    }
+
     private void OnPacketEnqueuedInternal(string? sourceKey)
     {
         ExternalPacketEnqueued?.Invoke(sourceKey);
@@ -981,9 +1201,26 @@ public sealed class LoomRuntimeHost : IDisposable
         {
         }
 
-        var toDispose = new List<IDisposable>(4);
+        var toDispose = new List<IDisposable>(6);
         lock (_runtimeLock)
         {
+            if (_engine != null)
+            {
+                _engine.RawPacketEnqueued -= OnEngineRawPacketForRelay;
+                _engine.EffectStoppedByHash -= OnEngineEffectStoppedForRelay;
+            }
+            if (_relayReceiver != null)
+            {
+                _relayReceiver.StatusChanged -= RaiseRelayStatusChanged;
+                toDispose.Add(_relayReceiver);
+                _relayReceiver = null;
+            }
+            if (_relaySender != null)
+            {
+                _relaySender.StatusChanged -= RaiseRelayStatusChanged;
+                toDispose.Add(_relaySender);
+                _relaySender = null;
+            }
             if (_shmReceiver != null) { toDispose.Add(_shmReceiver); _shmReceiver = null; }
             if (_udpReceiver != null) { toDispose.Add(_udpReceiver); _udpReceiver = null; }
             if (_owoBridge != null) { toDispose.Add(_owoBridge); _owoBridge = null; }
