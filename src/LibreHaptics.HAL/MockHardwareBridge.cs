@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.Loom.HVBAP;
 
 namespace LibreHaptics.HAL;
@@ -53,6 +54,8 @@ public sealed class MockHardwareBridge : IHardwareBridge
 
     public ActuatorLatencyProfile GetLatencyProfile() => _latencyProfile;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+    public BridgeZoneCoverage? LiveZoneCoverageOverride { get; set; }
+    public BridgeZoneCoverage? GetLiveZoneCoverage() => LiveZoneCoverageOverride;
 
     public bool Initialize()
     {

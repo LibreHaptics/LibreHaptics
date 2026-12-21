@@ -127,6 +127,7 @@ public sealed class LoomServiceStatusDto
     public double BleAverageWriteMs { get; set; }
     public string BleLastFailureSummary { get; set; } = string.Empty;
     public long LoomQueueDroppedEvents { get; set; }
+    public string RoutingSummary { get; set; } = string.Empty;
 
     public string ToJson() => JsonSerializer.Serialize(this);
     public static LoomServiceStatusDto? FromJson(string? json) =>

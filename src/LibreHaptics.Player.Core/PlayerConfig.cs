@@ -3,6 +3,7 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System.Text.Json;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
 using LibreHaptics.Ingress.Lite;
 using LibreHaptics.Player.Core.Abstractions;
@@ -72,6 +73,14 @@ public sealed class PlayerConfig
     public int BusGainEnvPct { get; set; } = 100;
     public int BusGainVitalsPct { get; set; } = 100;
     public int BusGainUiPct { get; set; } = 100;
+
+    // Multi-device routing policy
+    public ZoneFallbackMode ZoneFallbackMode { get; set; } = ZoneFallbackMode.SmartOffload;
+    public HybridModalityMode HybridModalityMode { get; set; } = HybridModalityMode.SmartCrossover;
+    public byte VibroDuckingUnderEmsPct { get; set; } = 40;
+    public bool AntiTetanusVibroFallback { get; set; } = true;
+    public string RoutingStrategyId { get; set; } = MultiDeviceRoutingPolicy.DefaultStrategyId;
+
     public string PacksDirectory { get; set; } = "/sdcard/LibreHaptics";
     public string ActivePackPath { get; set; } = string.Empty;
 

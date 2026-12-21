@@ -184,6 +184,46 @@
             </StackPanel>
           </Border>
 
+          <!-- Multi-Device Routing -->
+          <Border Classes="card">
+            <StackPanel Spacing="8">
+              <TextBlock Text="MULTI-DEVICE ROUTING" Classes="section" />
+              <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                <StackPanel Grid.Column="0" Spacing="4">
+                  <TextBlock Text="Zone fallback" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <ComboBox Classes="lh-combo"
+                            HorizontalAlignment="Stretch"
+                            ItemsSource="{Binding ZoneFallbackOptions}"
+                            SelectedIndex="{Binding SelectedZoneFallbackIndex}" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="4">
+                  <TextBlock Text="Vibro + EMS overlap" FontSize="11" Foreground="{StaticResource LhTextSecondary}" />
+                  <ComboBox Classes="lh-combo"
+                            HorizontalAlignment="Stretch"
+                            ItemsSource="{Binding HybridModalityOptions}"
+                            SelectedIndex="{Binding SelectedHybridModalityIndex}" />
+                </StackPanel>
+              </Grid>
+
+              <StackPanel Spacing="4" IsVisible="{Binding ShowVibroDuckingSlider}">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0" Text="Vibro body under EMS" FontSize="12" Foreground="{StaticResource LhTextSecondary}" />
+                  <TextBlock Grid.Column="1" Text="{Binding VibroDuckingUnderEmsPct, StringFormat='{}{0}%'}" FontSize="12" FontFamily="monospace" FontWeight="SemiBold" Foreground="{StaticResource LhAccent}" />
+                </Grid>
+                <Slider Minimum="0" Maximum="100" Value="{Binding VibroDuckingUnderEmsPct}" />
+              </StackPanel>
+
+              <CheckBox Content="Auto-fallback to Vibration during EMS Anti-Tetanus rest"
+                        IsChecked="{Binding AntiTetanusVibroFallback}"
+                        Foreground="{StaticResource LhTextPrimary}" />
+
+              <TextBlock Text="{Binding RoutingSummaryText, StringFormat='Active routing: {0}'}"
+                         Classes="muted"
+                         FontFamily="monospace"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
           <!-- System & DSP Clock -->
           <Border Classes="card">
             <StackPanel Spacing="10">

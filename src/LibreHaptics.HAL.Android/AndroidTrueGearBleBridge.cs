@@ -7,6 +7,7 @@ using Android.Bluetooth;
 using Android.Bluetooth.LE;
 using Android.Content;
 using Java.Util;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
 using LibreHaptics.Loom.HVBAP;
 
@@ -162,6 +163,28 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
     public float MaxTextureModulationHz => 0f;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+
+    public BridgeZoneCoverage? GetLiveZoneCoverage()
+    {
+        var vibro = VestIntensityPct > 0 ? HapticZoneMask.Torso : HapticZoneMask.None;
+        var ems = HapticZoneMask.None;
+        if (EmsIntensityPct > 0)
+        {
+            var telemetry = LastTelemetry;
+            if (telemetry.HasValue)
+            {
+                if (telemetry.Value.LeftArmEmsConnected) ems |= HapticZoneMask.ArmLeft;
+                if (telemetry.Value.RightArmEmsConnected) ems |= HapticZoneMask.ArmRight;
+            }
+            else
+            {
+                // Optimistically report arm EMS before the first 0x81 telemetry packet arrives.
+                ems = HapticZoneMask.ArmLeft | HapticZoneMask.ArmRight;
+            }
+        }
+
+        return new BridgeZoneCoverage(vibro, ems, IsDedicatedAccessory: false);
+    }
 
     /// <summary>
     /// Próbuje połączyć się bezpośrednio z kamizelką TrueGear sparowaną lub połączoną w systemowym menu Bluetooth Androida

@@ -209,6 +209,8 @@ public sealed class HapticsQualityV2Tests
 
         // 4. X16 sparse grid equator (0, 0, 1.0) has no dead zone; Tactal isolates Head-only events
         using var accessoryEngine = new LoomLiteEngine();
+        // Evaluate independent per-topology H-VBAP equator fallback across X16 and OWO simultaneously without Vibro+EMS crossover ducking.
+        accessoryEngine.RoutingPolicy = new MultiDeviceRoutingPolicy(HybridModality: HybridModalityMode.MirrorAll);
         using var mockX16 = new MockHardwareBridge(DeviceTopologies.CreateBhapticsX16(), SupportedModalities.Vibration, bridgeId: "x16");
         using var mockTactal = new MockHardwareBridge(DeviceTopologies.CreateBhapticsTactal(), SupportedModalities.Vibration, bridgeId: "tactal");
         using var mockOwo = new MockHardwareBridge(DeviceTopologies.CreateOwoSkin10(), SupportedModalities.EMS, bridgeId: "owo");

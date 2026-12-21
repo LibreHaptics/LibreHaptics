@@ -160,6 +160,7 @@ public sealed class LoomRuntimeHost : IDisposable
             _engine = new LoomLiteEngine(clock: clock, assets: registry);
             _engine.Safety.UserMaxCurrentMa = cfg.EmsMaxCurrentMa;
             ApplyBusGains(_engine, cfg);
+            ApplyRoutingPolicy(_engine, cfg);
             _engine.EnableEagerPacketLogging = _debugLogPacketsToDisk;
             _engine.PacketEnqueued += OnPacketEnqueuedInternal;
             _engine.PacketLogged += OnPacketLoggedInternal;
@@ -192,6 +193,7 @@ public sealed class LoomRuntimeHost : IDisposable
                 _engine.EnableEagerPacketLogging = _debugLogPacketsToDisk;
                 _engine.Safety.UserMaxCurrentMa = cfg.EmsMaxCurrentMa;
                 ApplyBusGains(_engine, cfg);
+                ApplyRoutingPolicy(_engine, cfg);
                 _engine.Clock.SetFrequencies(cfg.DspNormalFrequencyHz, cfg.DspCombatFrequencyHz);
                 _engine.Assets.UpdateDirectories(cfg.PacksDirectory, _paths.DefaultPacksDirectory, _paths.UserOverridesDirectory);
                 _engine.Assets.LoadFromDisk(_activeGameId);
@@ -542,7 +544,8 @@ public sealed class LoomRuntimeHost : IDisposable
                 BleTimeoutWrites = hardware.BleTimeoutWrites,
                 BleAverageWriteMs = hardware.BleAverageWriteMs,
                 BleLastFailureSummary = hardware.BleLastFailureSummary,
-                LoomQueueDroppedEvents = _engine?.DroppedPendingEventCount ?? 0
+                LoomQueueDroppedEvents = _engine?.DroppedPendingEventCount ?? 0,
+                RoutingSummary = _engine?.GetRoutingSummary() ?? string.Empty
             };
         }
     }
@@ -644,6 +647,22 @@ public sealed class LoomRuntimeHost : IDisposable
 
             _shmReceiver.WriteTelemetry(in telemetry);
         }
+    }
+
+    public static void ApplyRoutingPolicy(LoomLiteEngine engine, PlayerConfig cfg)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(cfg);
+
+        float ducking = Math.Clamp(cfg.VibroDuckingUnderEmsPct, (byte)0, (byte)100) / 100f;
+        engine.RoutingPolicy = new MultiDeviceRoutingPolicy(
+            ZoneFallback: Enum.IsDefined(cfg.ZoneFallbackMode) ? cfg.ZoneFallbackMode : ZoneFallbackMode.SmartOffload,
+            HybridModality: Enum.IsDefined(cfg.HybridModalityMode) ? cfg.HybridModalityMode : HybridModalityMode.SmartCrossover,
+            VibroDuckingUnderEms: ducking,
+            AntiTetanusVibroFallback: cfg.AntiTetanusVibroFallback,
+            StrategyId: string.IsNullOrWhiteSpace(cfg.RoutingStrategyId)
+                ? MultiDeviceRoutingPolicy.DefaultStrategyId
+                : cfg.RoutingStrategyId.Trim());
     }
 
     public static void ApplyBusGains(LoomLiteEngine engine, PlayerConfig cfg)

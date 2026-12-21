@@ -82,12 +82,12 @@ public sealed class LoomLiteEngine : IDisposable
         public uint VoiceSeed;
         public EmsFrameParameters? EmsOverride;
 
-        // Cache H-VBAP per (głos, topologia) — eliminuje przeliczanie statycznej geometrii co tick
+        // Cache H-VBAP per (voice, topology, routingKey) so static geometry is evaluated once
         public IReadOnlyList<ActuatorDefinition>? CachedTopology0;
-        public bool CachedIsHybrid0;
+        public ulong CachedRoutingKey0;
         public float[]? CachedGains0;
         public int CachedCount0;
-        public List<(IReadOnlyList<ActuatorDefinition> Topology, bool IsHybrid, float[] Gains, int Count)>? ExtraCachedTopologies;
+        public List<(IReadOnlyList<ActuatorDefinition> Topology, ulong RoutingKey, float[] Gains, int Count)>? ExtraCachedTopologies;
     }
 
     private struct RawHistorySlot
@@ -148,6 +148,57 @@ public sealed class LoomLiteEngine : IDisposable
     /// Włącza/wyłącza natychmiastową materializację wpisów dla zdarzenia <see cref="PacketLogged"/> w ścieżce enqueue.
     /// Gdy <c>false</c> (lub gdy nikt nie subskrybuje <see cref="PacketLogged"/>), historia jest materializowana leniwie dopiero w <see cref="GetRecentPacketHistory"/>.
     /// </summary>
+    private sealed record RoutingConfigState(
+        MultiDeviceRoutingPolicy Policy,
+        IMultiDeviceRoutingStrategy Strategy);
+
+    private volatile RoutingConfigState _routingState =
+        new(MultiDeviceRoutingPolicy.Default, MultiDeviceRoutingStrategyRegistry.Default);
+
+    /// <summary>
+    /// Thread-safe multi-device routing policy controlling zone offloading, Vibro+EMS crossover,
+    /// Anti-Tetanus fallback, and strategy lookup by <see cref="MultiDeviceRoutingPolicy.StrategyId"/>.
+    /// </summary>
+    public MultiDeviceRoutingPolicy RoutingPolicy
+    {
+        get => _routingState.Policy;
+        set
+        {
+            var normalized = value.Normalized();
+            _routingState = new RoutingConfigState(
+                normalized,
+                MultiDeviceRoutingStrategyRegistry.Resolve(normalized.StrategyId));
+        }
+    }
+
+    /// <summary>
+    /// Active extensible multi-device routing strategy. Assigning a custom implementation directly
+    /// overrides the strategy without requiring changes inside <see cref="LoomLiteEngine"/>.
+    /// </summary>
+    public IMultiDeviceRoutingStrategy RoutingStrategy
+    {
+        get => _routingState.Strategy;
+        set
+        {
+            var strategy = value ?? MultiDeviceRoutingStrategyRegistry.Default;
+            var currentPolicy = _routingState.Policy;
+            _routingState = new RoutingConfigState(
+                currentPolicy with { StrategyId = strategy.StrategyId },
+                strategy);
+        }
+    }
+
+    /// <summary>
+    /// Formats a concise live summary of the active multi-device routing state for diagnostics and UI.
+    /// </summary>
+    public string GetRoutingSummary()
+    {
+        var state = _routingState;
+        var policy = state.Policy;
+        var ctx = MultiDeviceRouter.BuildContext(_bridgesSnapshot, in policy, Safety.IsAntiTetanusResting);
+        return state.Strategy.FormatRoutingSummary(in ctx, in policy);
+    }
+
     public bool EnableEagerPacketLogging
     {
         get => _enableEagerPacketLogging;
@@ -588,7 +639,17 @@ public sealed class LoomLiteEngine : IDisposable
             _historyPreviewSecondary = new float[count];
         }
 
-        EvaluateSpatialGains(in slot.Packet, sampleTopology, _historyPreviewGains, _historyPreviewSecondary, sampleIsHybridVibroEms);
+        var sampleDecision = new VoiceBridgeRoutingDecision(
+            VibroScale: 1.0f,
+            AllowEmsOnBridge: sampleIsHybridVibroEms,
+            SuppressSyntheticFallback: false,
+            EffectiveHybridContext: sampleIsHybridVibroEms,
+            UseGentleArmSpill: sampleIsHybridVibroEms);
+        var sampleCoverage = new BridgeZoneCoverage(
+            HapticZoneMask.Torso,
+            sampleIsHybridVibroEms ? HapticZoneMask.ArmLeft | HapticZoneMask.ArmRight : HapticZoneMask.None,
+            IsDedicatedAccessory: false);
+        EvaluateSpatialGains(in slot.Packet, sampleTopology, _historyPreviewGains, _historyPreviewSecondary, in sampleDecision, in sampleCoverage);
 
         bool topologyHasVibro = false;
         for (int i = 0; i < count; i++)
@@ -963,9 +1024,13 @@ public sealed class LoomLiteEngine : IDisposable
 
                 hasAnyVoices = _voices.Count > 0;
 
-                // 3. Renderowanie na każdy podłączony mostek HAL (z cache H-VBAP per głos i topologia)
+                // 3. Render onto every connected HAL bridge using global multi-device routing and cached H-VBAP
                 bool anyBridgeHasActiveEms = false;
                 float effectiveUserMaxMa = Math.Min(SafetyGuard.MaxSafeCurrentMa, Safety.UserMaxCurrentMa);
+                var routingState = _routingState;
+                var routingPolicy = routingState.Policy;
+                var routingStrategy = routingState.Strategy;
+                var routingCtx = MultiDeviceRouter.BuildContext(bridgesSnapshot, in routingPolicy, Safety.IsAntiTetanusResting);
 
                 for (int b = 0; b < bridgesSnapshot.Length; b++)
                 {
@@ -988,8 +1053,9 @@ public sealed class LoomLiteEngine : IDisposable
                     EmsFrameParameters? frameEms = null;
                     float maxEmsVoiceEnergy = 0f;
                     bool hasExplicitEmsOverride = false;
-                    bool bridgeSupportsEms = (bridge.Modalities & SupportedModalities.EMS) != 0;
-                    bool isHybridVibroEms = bridgeSupportsEms && (bridge.Modalities & SupportedModalities.Vibration) != 0;
+                    var bridgeCoverage = MultiDeviceRouter.GetBridgeCoverage(bridge, topology);
+                    bool bridgeSupportsEms = bridgeCoverage.HasEms || (bridge.Modalities & SupportedModalities.EMS) != 0;
+                    ulong baseRoutingKey = routingStrategy.ComputeBridgeRoutingCacheKey(in bridgeCoverage, in routingCtx, in routingPolicy);
                     float bridgeMaxModHz = _bridgeMaxModulationHz.TryGetValue(bridge, out float cachedModHz)
                         ? cachedModHz
                         : SanitizeMaxTextureModulationHz(bridge.MaxTextureModulationHz);
@@ -1031,14 +1097,35 @@ public sealed class LoomLiteEngine : IDisposable
                             continue;
                         }
 
-                        // Cache H-VBAP weights per (voice, topology) — static geometry evaluated once
+                        bool voiceHasExplicitEms = voice.EmsOverride is { Enabled: true };
+                        var decision = routingStrategy.ResolveVoiceRouting(
+                            in voice.Packet,
+                            voiceHasExplicitEms,
+                            in bridgeCoverage,
+                            in routingCtx,
+                            in routingPolicy);
+
+                        bool renderVibro = bridgeCoverage.HasVibro && decision.VibroScale > 0.0001f;
+                        bool renderEms = bridgeCoverage.HasEms && decision.AllowEmsOnBridge;
+                        if (!renderVibro && !renderEms)
+                            continue;
+
+                        ulong voiceRoutingKey = ((baseRoutingKey ^ (baseRoutingKey >> 60)) & 0x0FFF_FFFF_FFFF_FFFFUL)
+                            | (decision.EffectiveHybridContext ? (1UL << 60) : 0UL)
+                            | (decision.SuppressSyntheticFallback ? (1UL << 61) : 0UL)
+                            | (decision.UseGentleArmSpill ? (1UL << 62) : 0UL)
+                            | (1UL << 63);
+
+                        // Cache H-VBAP weights per (voice, topology, routingKey) - static geometry evaluated once
                         ReadOnlySpan<float> voiceGains = GetOrEvaluateVoiceSpatialGains(
                             voice,
                             topology,
                             actuatorCount,
-                            isHybridVibroEms);
+                            voiceRoutingKey,
+                            in decision,
+                            in bridgeCoverage);
 
-                        float textureMul = bridgeMaxModHz > 0f
+                        float textureMul = bridgeMaxModHz > 0f && renderVibro
                             ? WaveTextureModulator.EvaluateMultiplier(
                                 voice.Packet.wave_shape,
                                 voice.Packet.base_freq_hz,
@@ -1051,15 +1138,30 @@ public sealed class LoomLiteEngine : IDisposable
                             : 1.0f;
 
                         float voiceVibroPeak = 0f;
+                        float voiceEmsPeak = 0f;
                         for (int a = 0; a < actuatorCount; a++)
                         {
                             bool isEms = topology[a].IsEms;
-                            float channelMul = isEms ? 1.0f : textureMul;
-                            float contribution = voiceGains[a] * effectiveEnergy * channelMul;
-                            gains[a] += contribution;
-                            if (!isEms && voiceGains[a] > voiceVibroPeak)
+                            if (isEms)
                             {
-                                voiceVibroPeak = voiceGains[a];
+                                if (!renderEms) continue;
+                                float contribution = voiceGains[a] * effectiveEnergy;
+                                gains[a] += contribution;
+                                if (voiceGains[a] > voiceEmsPeak)
+                                {
+                                    voiceEmsPeak = voiceGains[a];
+                                }
+                            }
+                            else
+                            {
+                                if (!renderVibro) continue;
+                                float scaledGain = voiceGains[a] * decision.VibroScale;
+                                float contribution = scaledGain * effectiveEnergy * textureMul;
+                                gains[a] += contribution;
+                                if (scaledGain > voiceVibroPeak)
+                                {
+                                    voiceVibroPeak = scaledGain;
+                                }
                             }
                         }
 
@@ -1089,15 +1191,15 @@ public sealed class LoomLiteEngine : IDisposable
                             }
                         }
 
-                        if (bridgeSupportsEms)
+                        if (bridgeSupportsEms && decision.AllowEmsOnBridge && voiceEmsPeak > 0f)
                         {
                             bool suppressEms = (voice.Packet.flags & LH_Flags.SuppressEms) != 0;
-                            if (voice.EmsOverride is { Enabled: true } && (!isHybridVibroEms || !suppressEms))
+                            if (voiceHasExplicitEms && (!decision.EffectiveHybridContext || !suppressEms))
                             {
                                 frameEms = voice.EmsOverride;
                                 hasExplicitEmsOverride = true;
                             }
-                            else if (!isHybridVibroEms || ShouldTriggerHybridEms(in voice.Packet))
+                            else if (!decision.EffectiveHybridContext || ShouldTriggerHybridEms(in voice.Packet))
                             {
                                 if (effectiveEnergy > maxEmsVoiceEnergy)
                                 {
@@ -1111,7 +1213,7 @@ public sealed class LoomLiteEngine : IDisposable
                         }
                     }
 
-                    // 4. Flesh EQ (without premature clamping to 1.0 — soft-clipper handles saturation)
+                    // 4. Flesh EQ (without premature clamping to 1.0 - soft-clipper handles saturation)
                     FleshEqualizerLite.ApplyFleshEq(topology, gains, clampToUnit: false);
 
                     // 5. C1 knee soft-clipper (linear up to 0.80, smooth saturation below 1.0 above knee)
@@ -1132,7 +1234,7 @@ public sealed class LoomLiteEngine : IDisposable
                         float peak = 0f;
                         for (int a = 0; a < actuatorCount; a++)
                         {
-                            if (gains[a] > peak) peak = gains[a];
+                            if (topology[a].IsEms && gains[a] > peak) peak = gains[a];
                         }
                         float clampedMa = Math.Clamp(candidateEms.MaxCurrentMa, 0f, effectiveUserMaxMa);
                         bridgeActiveEms = peak > SafetyGuard.EmsActivityThreshold && clampedMa > 0.1f;
@@ -1206,10 +1308,12 @@ public sealed class LoomLiteEngine : IDisposable
         ActiveVoice voice,
         IReadOnlyList<ActuatorDefinition> topology,
         int actuatorCount,
-        bool isHybridVibroEms)
+        ulong routingKey,
+        in VoiceBridgeRoutingDecision decision,
+        in BridgeZoneCoverage bridgeCoverage)
     {
         if (ReferenceEquals(voice.CachedTopology0, topology) &&
-            voice.CachedIsHybrid0 == isHybridVibroEms &&
+            voice.CachedRoutingKey0 == routingKey &&
             voice.CachedGains0 != null &&
             voice.CachedCount0 == actuatorCount)
         {
@@ -1222,7 +1326,7 @@ public sealed class LoomLiteEngine : IDisposable
             {
                 var entry = voice.ExtraCachedTopologies[i];
                 if (ReferenceEquals(entry.Topology, topology) &&
-                    entry.IsHybrid == isHybridVibroEms &&
+                    entry.RoutingKey == routingKey &&
                     entry.Count == actuatorCount)
                 {
                     return entry.Gains.AsSpan(0, actuatorCount);
@@ -1236,21 +1340,22 @@ public sealed class LoomLiteEngine : IDisposable
             topology,
             rented,
             _tempFlankHvbapGains,
-            isHybridVibroEms);
+            in decision,
+            in bridgeCoverage);
 
         HvbapEvaluationCount++;
 
         if (voice.CachedTopology0 == null)
         {
             voice.CachedTopology0 = topology;
-            voice.CachedIsHybrid0 = isHybridVibroEms;
+            voice.CachedRoutingKey0 = routingKey;
             voice.CachedGains0 = rented;
             voice.CachedCount0 = actuatorCount;
         }
         else
         {
-            voice.ExtraCachedTopologies ??= new List<(IReadOnlyList<ActuatorDefinition>, bool, float[], int)>(2);
-            voice.ExtraCachedTopologies.Add((topology, isHybridVibroEms, rented, actuatorCount));
+            voice.ExtraCachedTopologies ??= new List<(IReadOnlyList<ActuatorDefinition>, ulong, float[], int)>(2);
+            voice.ExtraCachedTopologies.Add((topology, routingKey, rented, actuatorCount));
         }
 
         return rented.AsSpan(0, actuatorCount);
@@ -1275,6 +1380,7 @@ public sealed class LoomLiteEngine : IDisposable
                 _gainBufferPool.Push(voice.CachedGains0);
             voice.CachedGains0 = null;
             voice.CachedTopology0 = null;
+            voice.CachedRoutingKey0 = 0;
             voice.CachedCount0 = 0;
         }
 
@@ -1350,7 +1456,7 @@ public sealed class LoomLiteEngine : IDisposable
         }
     }
 
-    private static bool ShouldTriggerHybridEms(in LH_EventPacket pkt)
+    internal static bool ShouldTriggerHybridEms(in LH_EventPacket pkt)
     {
         if ((pkt.flags & LH_Flags.SuppressEms) != 0)
             return false;
@@ -1434,7 +1540,8 @@ public sealed class LoomLiteEngine : IDisposable
         IReadOnlyList<ActuatorDefinition> topology,
         float[] primaryBuffer,
         float[] secondaryBuffer,
-        bool isHybridVibroEms)
+        in VoiceBridgeRoutingDecision decision,
+        in BridgeZoneCoverage bridgeCoverage)
     {
         int count = Math.Min(topology.Count, primaryBuffer.Length);
         if (count == 0) return;
@@ -1523,7 +1630,7 @@ public sealed class LoomLiteEngine : IDisposable
             HVBAPCalculator.CalculateGains(evalPos, effectiveSpread, topology, primaryBuffer, alpha: 1.0f, normalizeEnergy: false);
         }
 
-        ApplyZoneAndNearestFallback(in pkt, topology, primaryBuffer.AsSpan(0, count), isHybridVibroEms);
+        ApplyZoneAndNearestFallback(in pkt, topology, primaryBuffer.AsSpan(0, count), in decision, in bridgeCoverage);
     }
 
     private static void CombineFrontBackPlanes(
@@ -1592,18 +1699,19 @@ public sealed class LoomLiteEngine : IDisposable
         in LH_EventPacket pkt,
         IReadOnlyList<ActuatorDefinition> topology,
         Span<float> gains,
-        bool isHybridVibroEms = true)
+        in VoiceBridgeRoutingDecision decision,
+        in BridgeZoneCoverage bridgeCoverage)
     {
         int count = Math.Min(topology.Count, gains.Length);
         if (count == 0) return;
 
         bool suppressEms = (pkt.flags & LH_Flags.SuppressEms) != 0;
         bool suppressVibro = (pkt.flags & LH_Flags.SuppressVibro) != 0;
+        bool effectiveHybridContext = decision.EffectiveHybridContext;
 
-        // Na sprzęcie hybrydowym Vibro+EMS flaga SuppressEms bezwzględnie blokuje kanały IsEms
-        // w buforze tego pojedynczego głosu (również zyski z szerokiego H-VBAP),
-        // nie naruszając równoległych głosów z PreferEms w głównym buforze ramki.
-        if (suppressEms && isHybridVibroEms)
+        // In hybrid single-device or multi-device contexts, SuppressEms blocks IsEms channels
+        // within this voice buffer (including wide H-VBAP bleed) without affecting parallel PreferEms voices.
+        if (suppressEms && effectiveHybridContext)
         {
             for (int i = 0; i < count; i++)
             {
@@ -1620,27 +1728,34 @@ public sealed class LoomLiteEngine : IDisposable
             bool isRightArmOrHand = pkt.zone_hint is LH_ZoneHint.ArmRight or LH_ZoneHint.HandRight ||
                                     (pkt.bus_id == LH_BusID.WeaponRecoil && pkt.entry_pos_x >= -0.15f);
 
-            // 1. Bezpośrednie przekierowanie na opaski EMS ramion (oraz twarde uderzenia torsu >= 0.65 / PreferEms na bliższe ramię)
-            bool routeToLeftEms = !suppressEms && (isLeftArmOrHand || (ShouldTriggerHybridEms(in pkt) && pkt.entry_pos_x <= 0.15f));
-            bool routeToRightEms = !suppressEms && (isRightArmOrHand || (ShouldTriggerHybridEms(in pkt) && pkt.entry_pos_x >= -0.15f));
+            bool leftEmsAvailable = (bridgeCoverage.EmsZones & HapticZoneMask.ArmLeft) != 0;
+            bool rightEmsAvailable = (bridgeCoverage.EmsZones & HapticZoneMask.ArmRight) != 0;
+
+            bool routeToLeftEms = !suppressEms && leftEmsAvailable && (isLeftArmOrHand || (ShouldTriggerHybridEms(in pkt) && pkt.entry_pos_x <= 0.15f));
+            bool routeToRightEms = !suppressEms && rightEmsAvailable && (isRightArmOrHand || (ShouldTriggerHybridEms(in pkt) && pkt.entry_pos_x >= -0.15f));
 
             for (int i = 0; i < count; i++)
             {
                 if (!topology[i].IsEms) continue;
-                if (topology[i].Zone == LH_ZoneHint.ArmLeft && routeToLeftEms)
+                if (topology[i].Zone == LH_ZoneHint.ArmLeft)
                 {
-                    gains[i] = MathF.Max(gains[i], 0.90f);
+                    if (routeToLeftEms)
+                        gains[i] = MathF.Max(gains[i], 0.90f);
+                    else if (!leftEmsAvailable)
+                        gains[i] = 0f;
                 }
-                else if (topology[i].Zone == LH_ZoneHint.ArmRight && routeToRightEms)
+                else if (topology[i].Zone == LH_ZoneHint.ArmRight)
                 {
-                    gains[i] = MathF.Max(gains[i], 0.90f);
+                    if (routeToRightEms)
+                        gains[i] = MathF.Max(gains[i], 0.90f);
+                    else if (!rightEmsAvailable)
+                        gains[i] = 0f;
                 }
             }
         }
 
-        // ABI v1.1+: SuppressVibro (tryb "tylko EMS" na urządzeniach hybrydowych) zeruje silniki wibracyjne torsu
-        // i pomija fallback na najbliższe silniki wibracyjne.
-        if (suppressVibro && isHybridVibroEms)
+        // ABI v1.1+: SuppressVibro zeroes vibration actuators and skips nearest-motor fallback in hybrid contexts.
+        if (suppressVibro && effectiveHybridContext)
         {
             for (int i = 0; i < count; i++)
             {
@@ -1653,10 +1768,11 @@ public sealed class LoomLiteEngine : IDisposable
         }
 
         // 2. For arm/hand/head/feet events or weak H-VBAP response (< 0.55), boost or symmetrically scale
-        // nearest actuators. Dedicated head-only (Tactal) and arm-only (Tactosy) accessories filter out
-        // packets targeting other body zones so torso/foot/opposite-arm hits never bleed onto them.
+        // nearest actuators. Dedicated non-torso accessories (Tactal, Tactosy, ForceTube, feet) isolate
+        // their own zone and side so unrelated hits never bleed onto them.
         bool hasTorsoActuators = false;
         bool hasHeadVibro = false;
+        bool hasFeetVibro = false;
         bool hasLeftArmVibro = false;
         bool hasRightArmVibro = false;
         bool hasAnyVibro = false;
@@ -1667,6 +1783,7 @@ public sealed class LoomLiteEngine : IDisposable
             {
                 hasAnyVibro = true;
                 if (topology[i].Zone == LH_ZoneHint.Head) hasHeadVibro = true;
+                else if (topology[i].Zone == LH_ZoneHint.Feet) hasFeetVibro = true;
                 else if (topology[i].Zone is LH_ZoneHint.ArmLeft or LH_ZoneHint.HandLeft) hasLeftArmVibro = true;
                 else if (topology[i].Zone is LH_ZoneHint.ArmRight or LH_ZoneHint.HandRight) hasRightArmVibro = true;
             }
@@ -1683,7 +1800,7 @@ public sealed class LoomLiteEngine : IDisposable
             }
         }
 
-        if (!hasTorsoActuators && hasHeadVibro && !hasLeftArmVibro && !hasRightArmVibro)
+        if (!hasTorsoActuators && hasHeadVibro && !hasFeetVibro && !hasLeftArmVibro && !hasRightArmVibro)
         {
             if (pkt.zone_hint != LH_ZoneHint.Head)
             {
@@ -1695,6 +1812,22 @@ public sealed class LoomLiteEngine : IDisposable
             {
                 Vector3 clampedHeadPos = new Vector3(Math.Clamp(pkt.EntryPosition.X, -0.60f, 0.60f), 1.35f, 1.0f);
                 BoostNearestActuators(topology, gains, count, clampedHeadPos, primaryBoost: 0.85f, secondaryBoost: 0.60f, includeEms: false);
+            }
+            return;
+        }
+
+        if (!hasTorsoActuators && hasFeetVibro && !hasHeadVibro && !hasLeftArmVibro && !hasRightArmVibro)
+        {
+            if (pkt.zone_hint != LH_ZoneHint.Feet)
+            {
+                gains.Clear();
+                return;
+            }
+
+            if (peakTargetGain < 0.55f)
+            {
+                Vector3 clampedFeetPos = new Vector3(Math.Clamp(pkt.EntryPosition.X, -0.60f, 0.60f), -1.25f, Math.Clamp(pkt.EntryPosition.Z, -1.0f, 1.0f));
+                BoostNearestActuators(topology, gains, count, clampedFeetPos, primaryBoost: 0.85f, secondaryBoost: 0.60f, includeEms: false);
             }
             return;
         }
@@ -1713,11 +1846,34 @@ public sealed class LoomLiteEngine : IDisposable
                 return;
             }
 
-            if (peakTargetGain < 0.70f)
+            // Filter per actuator side so dual-channel non-torso accessories (for example ForceTube stock)
+            // excite only the matching hand/arm side.
+            float matchedSidePeak = 0f;
+            for (int i = 0; i < count; i++)
+            {
+                if (topology[i].IsEms) continue;
+                bool actIsLeft = topology[i].Zone is LH_ZoneHint.ArmLeft or LH_ZoneHint.HandLeft;
+                bool actIsRight = topology[i].Zone is LH_ZoneHint.ArmRight or LH_ZoneHint.HandRight;
+                bool sideMatches = (actIsLeft && pktForLeft) || (actIsRight && pktForRight);
+                if (!sideMatches)
+                {
+                    gains[i] = 0f;
+                }
+                else if (gains[i] > matchedSidePeak)
+                {
+                    matchedSidePeak = gains[i];
+                }
+            }
+
+            if (matchedSidePeak < 0.70f)
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (!topology[i].IsEms)
+                    if (topology[i].IsEms) continue;
+                    bool actIsLeft = topology[i].Zone is LH_ZoneHint.ArmLeft or LH_ZoneHint.HandLeft;
+                    bool actIsRight = topology[i].Zone is LH_ZoneHint.ArmRight or LH_ZoneHint.HandRight;
+                    bool sideMatches = (actIsLeft && pktForLeft) || (actIsRight && pktForRight);
+                    if (sideMatches)
                     {
                         gains[i] = MathF.Max(gains[i], 0.85f);
                     }
@@ -1726,11 +1882,26 @@ public sealed class LoomLiteEngine : IDisposable
             return;
         }
 
-        if (peakTargetGain >= 0.55f) return;
-
         Vector3 targetPos = pkt.EntryPosition;
         bool isArmOrHandPacket = pkt.zone_hint is LH_ZoneHint.ArmLeft or LH_ZoneHint.ArmRight or LH_ZoneHint.HandLeft or LH_ZoneHint.HandRight;
         bool isOtherAnatomicalZone = isArmOrHandPacket || pkt.zone_hint is LH_ZoneHint.Head or LH_ZoneHint.Feet;
+
+        // When a dedicated accessory owns this non-torso zone (or StrictZones is active), suppress both
+        // synthetic shoulder/torso fallback and wide-spread H-VBAP bleed onto torso vibration motors.
+        if (hasTorsoActuators && isOtherAnatomicalZone && decision.SuppressSyntheticFallback)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!topology[i].IsEms && topology[i].Zone == LH_ZoneHint.Torso)
+                {
+                    gains[i] = 0f;
+                }
+            }
+            return;
+        }
+
+        if (peakTargetGain >= 0.55f) return;
+
         bool isInsideTorsoBounds = MathF.Abs(targetPos.X) <= 0.85f && MathF.Abs(targetPos.Y) <= 0.85f;
 
         // Torso bounds safety guard: never artificially boost distant out-of-bounds torso points
@@ -1756,14 +1927,14 @@ public sealed class LoomLiteEngine : IDisposable
             ? Math.Clamp(targetPos.Y, 0.40f, 0.85f)
             : Math.Clamp(targetPos.Y, -0.85f, 0.85f);
 
-        // Use a gentler shoulder spill for arm/hand packets on hybrid Vibro+EMS vests so the activation
-        // floor does not cut off a simultaneous shoulder-stock recoil packet on the torso.
+        // Use a gentler shoulder spill for arm/hand packets when active arm EMS covers that limb
+        // (for example TrueGear or OWO Skin) so the activation floor does not mask shoulder-stock recoil.
         float primaryBoost = !isOtherAnatomicalZone
             ? 0.55f
-            : ((isArmOrHandPacket && isHybridVibroEms) ? 0.62f : 0.85f);
+            : (decision.UseGentleArmSpill ? 0.62f : 0.85f);
         float secondaryBoost = !isOtherAnatomicalZone
             ? 0.40f
-            : ((isArmOrHandPacket && isHybridVibroEms) ? 0.42f : 0.60f);
+            : (decision.UseGentleArmSpill ? 0.42f : 0.60f);
 
         bool isCenterZ = !isArmOrHandPacket && MathF.Abs(targetPos.Z) < 0.20f && HasFlatTorsoPlanes(topology);
         if (isCenterZ)

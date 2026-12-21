@@ -7,6 +7,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.Player.Core;
 using LibreHaptics.Player.Core.Abstractions;
 using LibreHaptics.Player.Core.Models;
@@ -86,6 +87,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private int _busGainEnvPct = 100;
     [ObservableProperty] private int _busGainVitalsPct = 100;
     [ObservableProperty] private int _busGainUiPct = 100;
+    [ObservableProperty] private int _selectedZoneFallbackIndex;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowVibroDuckingSlider))]
+    private int _selectedHybridModalityIndex;
+    [ObservableProperty] private int _vibroDuckingUnderEmsPct = 40;
+    [ObservableProperty] private bool _antiTetanusVibroFallback = true;
+    [ObservableProperty] private string _routingSummaryText = "No devices connected";
     [ObservableProperty] private string _gameCatalogUrl = PlayerConfigStore.DefaultStandaloneCatalogUrl;
     [ObservableProperty] private string _packsDirectory = string.Empty;
     [ObservableProperty] private string _activePackPath = string.Empty;
@@ -117,6 +125,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [
         "125 Hz", "200 Hz", "250 Hz", "350 Hz", "500 Hz (default)", "750 Hz", "1000 Hz"
     ];
+
+    public IReadOnlyList<string> ZoneFallbackOptions { get; } =
+    [
+        "Smart Offload (default)",
+        "Always Mirror to Vest",
+        "Strict Zones (no fallback)"
+    ];
+
+    public IReadOnlyList<string> HybridModalityOptions { get; } =
+    [
+        "Smart Crossover (default)",
+        "Exclusive Split (0% vibro under EMS)",
+        "Layered Boost (100% both on sharp)",
+        "Mirror All (legacy independent)"
+    ];
+
+    public bool ShowVibroDuckingSlider => SelectedHybridModalityIndex == (int)HybridModalityMode.SmartCrossover;
 
     // --- MODS tab filter, sort & search ---
     [ObservableProperty] private int _selectedFilterIndex;
@@ -414,6 +439,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         BusGainEnvPct = Math.Clamp(cfg.BusGainEnvPct, 0, 150);
         BusGainVitalsPct = Math.Clamp(cfg.BusGainVitalsPct, 0, 150);
         BusGainUiPct = Math.Clamp(cfg.BusGainUiPct, 0, 150);
+        SelectedZoneFallbackIndex = Math.Clamp((int)cfg.ZoneFallbackMode, 0, ZoneFallbackOptions.Count - 1);
+        SelectedHybridModalityIndex = Math.Clamp((int)cfg.HybridModalityMode, 0, HybridModalityOptions.Count - 1);
+        VibroDuckingUnderEmsPct = Math.Clamp((int)cfg.VibroDuckingUnderEmsPct, 0, 100);
+        AntiTetanusVibroFallback = cfg.AntiTetanusVibroFallback;
         GameCatalogUrl = cfg.GameCatalogUrl;
         PacksDirectory = cfg.PacksDirectory;
         ActivePackPath = cfg.ActivePackPath;
@@ -485,6 +514,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         GlobalHotkeyStatusText = string.IsNullOrWhiteSpace(dto.GlobalHotkeyStatus)
             ? GlobalHotkeySummary
             : dto.GlobalHotkeyStatus;
+        RoutingSummaryText = string.IsNullOrWhiteSpace(dto.RoutingSummary)
+            ? "No devices connected"
+            : dto.RoutingSummary;
 
         SyncStringList(EmulatorPortWarnings, dto.EmulatorPortWarnings, () => OnPropertyChanged(nameof(HasEmulatorPortWarnings)));
 
@@ -893,6 +925,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         cfg.BusGainEnvPct = Math.Clamp(BusGainEnvPct, 0, 150);
         cfg.BusGainVitalsPct = Math.Clamp(BusGainVitalsPct, 0, 150);
         cfg.BusGainUiPct = Math.Clamp(BusGainUiPct, 0, 150);
+        cfg.ZoneFallbackMode = (ZoneFallbackMode)Math.Clamp(SelectedZoneFallbackIndex, 0, ZoneFallbackOptions.Count - 1);
+        cfg.HybridModalityMode = (HybridModalityMode)Math.Clamp(SelectedHybridModalityIndex, 0, HybridModalityOptions.Count - 1);
+        cfg.VibroDuckingUnderEmsPct = (byte)Math.Clamp(VibroDuckingUnderEmsPct, 0, 100);
+        cfg.AntiTetanusVibroFallback = AntiTetanusVibroFallback;
         cfg.DspNormalFrequencyHz = NormalClockHzValues[Math.Clamp(SelectedNormalClockIndex, 0, NormalClockHzValues.Length - 1)];
         cfg.DspCombatFrequencyHz = Math.Max(
             cfg.DspNormalFrequencyHz,

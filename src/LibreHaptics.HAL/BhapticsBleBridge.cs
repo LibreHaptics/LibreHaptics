@@ -3,6 +3,7 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System.Diagnostics;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.Loom.HVBAP;
 
 namespace LibreHaptics.HAL;
@@ -193,6 +194,9 @@ public sealed class BhapticsBleBridge : IHardwareBridge
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
     public float MaxTextureModulationHz => 14f;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+
+    public BridgeZoneCoverage? GetLiveZoneCoverage()
+        => IntensityPct == 0 ? BridgeZoneCoverage.Empty : null;
 
     public bool Initialize()
     {

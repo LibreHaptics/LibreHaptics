@@ -3,6 +3,7 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System.Diagnostics;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.Loom.HVBAP;
 
 namespace LibreHaptics.HAL;
@@ -223,6 +224,27 @@ public sealed class TrueGearBleBridge : IHardwareBridge
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
     public float MaxTextureModulationHz => 0f;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+
+    public BridgeZoneCoverage? GetLiveZoneCoverage()
+    {
+        var vibro = VestIntensityPct > 0 ? HapticZoneMask.Torso : HapticZoneMask.None;
+        var ems = HapticZoneMask.None;
+        if (EmsIntensityPct > 0)
+        {
+            if (HasBatteryReading)
+            {
+                if (LeftArmEmsConnected) ems |= HapticZoneMask.ArmLeft;
+                if (RightArmEmsConnected) ems |= HapticZoneMask.ArmRight;
+            }
+            else
+            {
+                // Optimistically report arm EMS before the first 0x81 telemetry packet arrives.
+                ems = HapticZoneMask.ArmLeft | HapticZoneMask.ArmRight;
+            }
+        }
+
+        return new BridgeZoneCoverage(vibro, ems, IsDedicatedAccessory: false);
+    }
 
     public bool Initialize()
     {

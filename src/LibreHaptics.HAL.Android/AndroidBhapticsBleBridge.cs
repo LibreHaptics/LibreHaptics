@@ -8,6 +8,7 @@ using Android.Bluetooth.LE;
 using Android.Content;
 using Android.OS;
 using Java.Util;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.HAL;
 using LibreHaptics.Loom.HVBAP;
 
@@ -181,6 +182,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
     public float MaxTextureModulationHz => 14f;
     public IReadOnlyList<ActuatorDefinition> GetActuatorTopology() => _topology;
+
+    public BridgeZoneCoverage? GetLiveZoneCoverage()
+        => IntensityPct == 0 ? BridgeZoneCoverage.Empty : null;
 
     /// <summary>
     /// Próbuje połączyć się z urządzeniem bHaptics o zapisanym adresie MAC, jeśli jest ono już

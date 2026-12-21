@@ -93,6 +93,13 @@ public interface IHardwareBridge : IDisposable
     /// <summary>Zwraca topologię aktuatorów zmapowaną do układu współrzędnych TCS.</summary>
     IReadOnlyList<ActuatorDefinition> GetActuatorTopology();
 
+    /// <summary>
+    /// Optional live per-modality zone availability override (for example, when detachable arm EMS bands
+    /// are disconnected or an intensity slider is muted to 0%).
+    /// Returns null to derive coverage statically from <see cref="GetActuatorTopology"/> and <see cref="Modalities"/>.
+    /// </summary>
+    BridgeZoneCoverage? GetLiveZoneCoverage() => null;
+
     /// <summary>Inicjalizuje mostek i nawiązuje połączenie.</summary>
     bool Initialize();
 
