@@ -82,6 +82,7 @@ public sealed class LhfxAssetRegistry
         public required IReadOnlyList<SimpleMotorFrame>? ExplicitMotorFrames;
         public required IReadOnlyList<ActuatorDefinition> MotorTopology;
         public required bool HasStringFormulaParams;
+        public required bool HasDynamicPositionFormula;
     }
 
     private readonly Dictionary<uint, LhfxAsset> _userOverrides = new();
@@ -523,6 +524,25 @@ public sealed class LhfxAssetRegistry
     }
 
     /// <summary>
+    /// Returns true when the asset declares <c>telemetry_bindings</c> or string formula parameters
+    /// in any layer and therefore requires a live <see cref="TelemetryContext"/> during evaluation.
+    /// </summary>
+    public static bool RequiresTelemetryEvaluation(LhfxAsset asset)
+    {
+        ArgumentNullException.ThrowIfNull(asset);
+        var compiled = GetOrCompileAsset(asset);
+        if (compiled.HasTelemetryBindings)
+            return true;
+
+        for (int i = 0; i < compiled.Layers.Length; i++)
+        {
+            if (compiled.Layers[i].HasStringFormulaParams)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Prekompilowany ewaluator zasobu <see cref="LhfxAsset"/> zwracający pełne klatki <see cref="LhfxScheduledFrame"/>
     /// (z <c>Spatial.Keyframes</c>, opcjonalną pozycją per warstwa, flagami EMS oraz pełnym ADSR).
     /// </summary>
@@ -531,7 +551,8 @@ public sealed class LhfxAssetRegistry
         float intensityScale = 1.0f,
         float durationScale = 1.0f,
         TcsVector3? overridePosition = null,
-        TelemetryContext? telemetry = null)
+        TelemetryContext? telemetry = null,
+        LH_ZoneHint? overrideZone = null)
     {
         ArgumentNullException.ThrowIfNull(asset);
         var compiled = GetOrCompileAsset(asset);
@@ -595,9 +616,27 @@ public sealed class LhfxAssetRegistry
                 ? ResolveBoundParameter(cLayer.Id, "base_freq_hz", "frequency_hz", baseFreqFallback, evaluatedBindings)
                 : baseFreqFallback;
 
-            float freqGlide = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
+            float freqGlideFallback = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
                 ? ReadFloatParam(layer.Parameters, "freq_glide_hz", cLayer.FreqGlideHz, evalCtx, failedBindings)
                 : cLayer.FreqGlideHz;
+            float freqGlide = evaluatedBindings != null
+                ? ResolveBoundParameter(cLayer.Id, "freq_glide_hz", null, freqGlideFallback, evaluatedBindings)
+                : freqGlideFallback;
+
+            float finalLayerEnergy = effectiveIntensity * intensityScale;
+            // Skip layers whose dynamic formula resolves to silence so EMS layers never emit a ghost 1 mA floor pulse.
+            if (!float.IsFinite(finalLayerEnergy) || finalLayerEnergy <= 0.001f)
+                continue;
+
+            float layerDurationScale = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
+                ? ReadFloatParam(layer.Parameters, "duration_scale", 1.0f, evalCtx, failedBindings)
+                : 1.0f;
+            if (evaluatedBindings != null)
+                layerDurationScale = ResolveBoundParameter(cLayer.Id, "duration_scale", null, layerDurationScale, evaluatedBindings);
+            float effectiveDurationScale = Math.Clamp(
+                (float.IsFinite(layerDurationScale) ? layerDurationScale : 1.0f) * safeDurationScale,
+                0.05f,
+                10.0f);
 
             double layerOffsetMs = Math.Max(0.0, cLayer.TimeOffsetMs);
 
@@ -617,7 +656,7 @@ public sealed class LhfxAssetRegistry
                     sharpness,
                     baseFreq,
                     intensityScale * telemetryScale,
-                    safeDurationScale,
+                    effectiveDurationScale,
                     layerOffsetMs,
                     cLayer.ActiveBraking,
                     cLayer.AllowEms,
@@ -636,26 +675,82 @@ public sealed class LhfxAssetRegistry
                 }
             }
 
-            float layerSpread = cLayer.LayerSpreadOverride ?? baseSpread;
-            float scaledAttackMs = Math.Max(0f, cLayer.AttackMs * safeDurationScale);
-            float scaledDecayMs = Math.Max(1f, cLayer.DecayMs * safeDurationScale);
-            float scaledReleaseMs = Math.Max(0f, cLayer.ReleaseMs * safeDurationScale);
+            float baseLayerSpread = cLayer.LayerSpreadOverride ?? baseSpread;
+            if (cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null && HasParameter(layer.Parameters, "spread_radius"))
+                baseLayerSpread = ReadFloatParam(layer.Parameters, "spread_radius", baseLayerSpread, evalCtx, failedBindings);
+            if (evaluatedBindings != null)
+                baseLayerSpread = ResolveBoundParameter(cLayer.Id, "spread_radius", "spread", baseLayerSpread, evaluatedBindings);
+            float layerSpread = float.IsFinite(baseLayerSpread)
+                ? Math.Clamp(baseLayerSpread, 0.01f, 2.50f)
+                : baseSpread;
+
+            float rawLayerDecayMs = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
+                ? ReadFloatParam(layer.Parameters, "decay_ms", cLayer.DecayMs, evalCtx, failedBindings)
+                : cLayer.DecayMs;
+            if (evaluatedBindings != null)
+                rawLayerDecayMs = ResolveBoundParameter(cLayer.Id, "decay_ms", null, rawLayerDecayMs, evaluatedBindings);
+            float resolvedDecayMs = float.IsFinite(rawLayerDecayMs)
+                ? Math.Clamp(rawLayerDecayMs, 1.0f, 10_000f)
+                : cLayer.DecayMs;
+
+            float scaledAttackMs = Math.Max(0f, cLayer.AttackMs * effectiveDurationScale);
+            float scaledDecayMs = Math.Max(1f, resolvedDecayMs * effectiveDurationScale);
+            float scaledReleaseMs = Math.Max(0f, cLayer.ReleaseMs * effectiveDurationScale);
             float totalDecayForPacket = Math.Max(5f, scaledAttackMs + scaledDecayMs + scaledReleaseMs);
 
             EmsFrameParameters? emsOverride = null;
             if (cLayer.IsEmsModality)
             {
-                float pulseWidthUs = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
-                    ? Math.Clamp(ReadFloatParam(layer.Parameters, "pulse_width_us", cLayer.PulseWidthUs, evalCtx, failedBindings), 20f, 500f)
+                float pulseWidthFallback = cLayer.HasStringFormulaParams && evalCtx != null && failedBindings != null
+                    ? ReadFloatParam(layer.Parameters, "pulse_width_us", cLayer.PulseWidthUs, evalCtx, failedBindings)
                     : cLayer.PulseWidthUs;
+                float pulseWidthUs = Math.Clamp(
+                    evaluatedBindings != null
+                        ? ResolveBoundParameter(cLayer.Id, "pulse_width_us", null, pulseWidthFallback, evaluatedBindings)
+                        : pulseWidthFallback,
+                    20f,
+                    500f);
                 float emsFreqHz = Math.Clamp(baseFreq, 1f, 150f);
-                float maxCurrentMa = Math.Clamp(effectiveIntensity * intensityScale * 40f, 1f, 80f);
+                float maxCurrentMa = Math.Clamp(finalLayerEnergy * 40f, 1f, 80f);
                 emsOverride = new EmsFrameParameters(maxCurrentMa, emsFreqHz, pulseWidthUs, Enabled: true);
+            }
+
+            bool hasBoundPos = evaluatedBindings != null && (
+                HasBoundParameter(cLayer.Id, "pos_x", null, evaluatedBindings) ||
+                HasBoundParameter(cLayer.Id, "pos_y", null, evaluatedBindings) ||
+                HasBoundParameter(cLayer.Id, "pos_z", null, evaluatedBindings));
+
+            TcsVector3? dynamicLayerPos = null;
+            if ((cLayer.HasDynamicPositionFormula && evalCtx != null && failedBindings != null) || hasBoundPos)
+            {
+                var basePos = overridePosition ?? cLayer.LayerPositionOverride ?? defaultPos;
+                float dx = cLayer.HasDynamicPositionFormula && evalCtx != null && failedBindings != null
+                    ? ReadFloatParam(layer.Parameters, "pos_x", basePos.X, evalCtx, failedBindings)
+                    : basePos.X;
+                float dy = cLayer.HasDynamicPositionFormula && evalCtx != null && failedBindings != null
+                    ? ReadFloatParam(layer.Parameters, "pos_y", basePos.Y, evalCtx, failedBindings)
+                    : basePos.Y;
+                float dz = cLayer.HasDynamicPositionFormula && evalCtx != null && failedBindings != null
+                    ? ReadFloatParam(layer.Parameters, "pos_z", basePos.Z, evalCtx, failedBindings)
+                    : basePos.Z;
+
+                if (evaluatedBindings != null)
+                {
+                    dx = ResolveBoundParameter(cLayer.Id, "pos_x", null, dx, evaluatedBindings);
+                    dy = ResolveBoundParameter(cLayer.Id, "pos_y", null, dy, evaluatedBindings);
+                    dz = ResolveBoundParameter(cLayer.Id, "pos_z", null, dz, evaluatedBindings);
+                }
+
+                dx = float.IsFinite(dx) ? Math.Clamp(dx, -4.0f, 4.0f) : basePos.X;
+                dy = float.IsFinite(dy) ? Math.Clamp(dy, -4.0f, 4.0f) : basePos.Y;
+                dz = float.IsFinite(dz) ? Math.Clamp(dz, -4.0f, 4.0f) : basePos.Z;
+                dynamicLayerPos = new TcsVector3(dx, dy, dz);
             }
 
             // 2. Trajektoria Spatial.Keyframes (tcs_path / tcs_trajectory)
             if (!overridePosition.HasValue &&
                 !cLayer.LayerPositionOverride.HasValue &&
+                !dynamicLayerPos.HasValue &&
                 compiled.SortedKeyframes is { Length: > 1 } keyframes)
             {
                 for (int k = 0; k < keyframes.Length; k++)
@@ -663,13 +758,13 @@ public sealed class LhfxAssetRegistry
                     var kf = keyframes[k];
                     var kfPos = new TcsVector3(kf.Position.X, kf.Position.Y, kf.Position.Z);
                     float kfSpread = Math.Clamp(kf.SpreadRadius ?? layerSpread, 0.01f, 2.50f);
-                    float kfEnergy = effectiveIntensity * (kf.EnergyMultiplier ?? 1.0f) * intensityScale;
-                    double kfStartDelayMs = Math.Max(0.0, (layerOffsetMs + Math.Max(0.0f, kf.TimeMs)) * safeDurationScale);
+                    float kfEnergy = finalLayerEnergy * (kf.EnergyMultiplier ?? 1.0f);
+                    double kfStartDelayMs = Math.Max(0.0, (layerOffsetMs + Math.Max(0.0f, kf.TimeMs)) * effectiveDurationScale);
 
                     float stepDecayMs;
                     if (k + 1 < keyframes.Length)
                     {
-                        float deltaMs = Math.Max(15f, (keyframes[k + 1].TimeMs - kf.TimeMs) * safeDurationScale);
+                        float deltaMs = Math.Max(15f, (keyframes[k + 1].TimeMs - kf.TimeMs) * effectiveDurationScale);
                         stepDecayMs = Math.Clamp(deltaMs * 1.35f, 20f, 250f);
                     }
                     else
@@ -677,7 +772,7 @@ public sealed class LhfxAssetRegistry
                         stepDecayMs = Math.Clamp(totalDecayForPacket * 0.45f, 25f, 250f);
                     }
 
-                    var kfZone = ResolveCompiledZoneHint(cLayer.ExplicitZoneHint, kfPos, hasPositionOverride: false);
+                    var kfZone = ResolveCompiledZoneHint(cLayer.ExplicitZoneHint, kfPos, hasPositionOverride: false, overrideZone: null);
                     var kfFlags = BuildModalityFlags(cLayer.Modality, kfZone, cLayer.ActiveBraking, cLayer.AllowEms);
 
                     var kfPacket = LH_EventPacket.CreateKinetic(
@@ -699,15 +794,17 @@ public sealed class LhfxAssetRegistry
                 continue;
             }
 
-            // 3. Standardowa warstwa punktowa / z opcjonalną pozycją per warstwa i pełnym ADSR
-            var layerPos = overridePosition ?? cLayer.LayerPositionOverride ?? defaultPos;
-            var zone = ResolveCompiledZoneHint(cLayer.ExplicitZoneHint, layerPos, overridePosition.HasValue);
+            // 3. Standard layer with optional dynamic/static per-layer position and full ADSR
+            var layerPos = dynamicLayerPos ?? overridePosition ?? cLayer.LayerPositionOverride ?? defaultPos;
+            var zone = dynamicLayerPos.HasValue
+                ? (cLayer.ExplicitZoneHint ?? dynamicLayerPos.Value.DetermineZoneHint())
+                : ResolveCompiledZoneHint(cLayer.ExplicitZoneHint, layerPos, overridePosition.HasValue, overrideZone);
             var flags = BuildModalityFlags(cLayer.Modality, zone, cLayer.ActiveBraking, cLayer.AllowEms);
-            double startDelayMs = Math.Max(0.0, layerOffsetMs * safeDurationScale);
+            double startDelayMs = Math.Max(0.0, layerOffsetMs * effectiveDurationScale);
 
             var packet = LH_EventPacket.CreateKinetic(
                 layerPos.ToSystemVector3(),
-                effectiveIntensity * intensityScale,
+                finalLayerEnergy,
                 sharpness,
                 baseFreq,
                 totalDecayForPacket,
@@ -765,6 +862,7 @@ public sealed class LhfxAssetRegistry
             var layer = asset.Layers[i];
             var p = layer.Parameters;
             bool hasFormulaStrings = ContainsStringFormulaParam(p);
+            bool hasDynamicPosFormula = ContainsDynamicPositionFormula(p);
 
             float baseIntensity = ReadStaticFloatParam(p, "intensity", 0.75f);
             float baseSharpness = ReadStaticFloatParam(p, "sharpness", 0.6f);
@@ -825,7 +923,8 @@ public sealed class LhfxAssetRegistry
                 LayerSpreadOverride = layerSpreadOverride,
                 ExplicitMotorFrames = motorFrames,
                 MotorTopology = ResolveMotorTopologyForLayer(layer),
-                HasStringFormulaParams = hasFormulaStrings
+                HasStringFormulaParams = hasFormulaStrings,
+                HasDynamicPositionFormula = hasDynamicPosFormula
             };
         }
 
@@ -843,21 +942,41 @@ public sealed class LhfxAssetRegistry
     private static bool ContainsStringFormulaParam(Dictionary<string, object>? parameters)
     {
         if (parameters == null || parameters.Count == 0) return false;
-        ReadOnlySpan<string> numericKeys = ["intensity", "sharpness", "base_freq_hz", "frequency_hz", "freq_glide_hz", "pulse_width_us"];
+        ReadOnlySpan<string> numericKeys =
+        [
+            "intensity", "sharpness", "base_freq_hz", "frequency_hz", "freq_glide_hz",
+            "pulse_width_us", "spread_radius", "decay_ms", "duration_scale",
+            "pos_x", "pos_y", "pos_z"
+        ];
         for (int i = 0; i < numericKeys.Length; i++)
         {
-            if (!parameters.TryGetValue(numericKeys[i], out var val) || val == null) continue;
-            string? str = val as string;
-            if (str == null && val is JsonElement je && je.ValueKind == JsonValueKind.String)
-                str = je.GetString();
-
-            if (!string.IsNullOrWhiteSpace(str) &&
-                !float.TryParse(str.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out _))
-            {
+            if (parameters.TryGetValue(numericKeys[i], out var val) && IsStringFormulaValue(val))
                 return true;
-            }
         }
         return false;
+    }
+
+    private static bool ContainsDynamicPositionFormula(Dictionary<string, object>? parameters)
+    {
+        if (parameters == null || parameters.Count == 0) return false;
+        ReadOnlySpan<string> posKeys = ["pos_x", "pos_y", "pos_z"];
+        for (int i = 0; i < posKeys.Length; i++)
+        {
+            if (parameters.TryGetValue(posKeys[i], out var val) && IsStringFormulaValue(val))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsStringFormulaValue(object? val)
+    {
+        if (val == null) return false;
+        string? str = val as string;
+        if (str == null && val is JsonElement je && je.ValueKind == JsonValueKind.String)
+            str = je.GetString();
+
+        return !string.IsNullOrWhiteSpace(str) &&
+               !float.TryParse(str.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out _);
     }
 
     private static float ReadStaticFloatParam(Dictionary<string, object>? parameters, string key, float fallback)
@@ -891,10 +1010,16 @@ public sealed class LhfxAssetRegistry
         }
     }
 
-    private static LH_ZoneHint ResolveCompiledZoneHint(LH_ZoneHint? explicitZone, TcsVector3 pos, bool hasPositionOverride)
+    private static LH_ZoneHint ResolveCompiledZoneHint(
+        LH_ZoneHint? explicitZone,
+        TcsVector3 pos,
+        bool hasPositionOverride,
+        LH_ZoneHint? overrideZone)
     {
         if (!hasPositionOverride && explicitZone.HasValue)
             return explicitZone.Value;
+        if (hasPositionOverride && overrideZone.HasValue)
+            return overrideZone.Value;
         return pos.DetermineZoneHint();
     }
 
@@ -1155,6 +1280,26 @@ public sealed class LhfxAssetRegistry
         }
 
         return (evalCtx, evaluated, failed);
+    }
+
+    private static bool HasBoundParameter(
+        string? layerId,
+        string primaryParam,
+        string? aliasParam,
+        Dictionary<string, float> evaluatedBindings)
+    {
+        if (evaluatedBindings.Count == 0) return false;
+
+        if (!string.IsNullOrWhiteSpace(layerId))
+        {
+            if (evaluatedBindings.ContainsKey($"layers.{layerId}.{primaryParam}"))
+                return true;
+            if (aliasParam != null && evaluatedBindings.ContainsKey($"layers.{layerId}.{aliasParam}"))
+                return true;
+        }
+
+        return evaluatedBindings.ContainsKey(primaryParam) ||
+               (aliasParam != null && evaluatedBindings.ContainsKey(aliasParam));
     }
 
     private static float ResolveBoundParameter(

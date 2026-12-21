@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using LibreHaptics.Common.ABI;
 
 namespace LibreHaptics.Core.LHFX.Compiler
 {
@@ -62,6 +63,37 @@ namespace LibreHaptics.Core.LHFX.Compiler
             {
                 _variables[kvp.Key] = kvp.Value;
             }
+        }
+
+        /// <summary>
+        /// Populates live packet-driven variables from an incoming <see cref="LH_EventPacket"/>
+        /// so dynamic <c>.lhfx</c> templates can scale, threshold, and steer layers per hit.
+        /// </summary>
+        public void PopulateFromPacket(in LH_EventPacket packet)
+        {
+            float energy = float.IsFinite(packet.energy) ? Math.Clamp(packet.energy, 0f, 10.0f) : 0f;
+            float sharpness = float.IsFinite(packet.attack_sharpness) ? Math.Clamp(packet.attack_sharpness, 0f, 1.0f) : 0.5f;
+            float baseFreq = float.IsFinite(packet.base_freq_hz) ? Math.Clamp(packet.base_freq_hz, 0f, 1000.0f) : 120.0f;
+            float freqGlide = float.IsFinite(packet.freq_glide_hz) ? Math.Clamp(packet.freq_glide_hz, -1000.0f, 1000.0f) : 0f;
+            float decayMs = float.IsFinite(packet.decay_ms) ? Math.Clamp(packet.decay_ms, 0f, 10_000.0f) : 60.0f;
+            float spread = float.IsFinite(packet.spread_radius) ? Math.Clamp(packet.spread_radius, 0.01f, 2.50f) : 0.35f;
+            float posX = float.IsFinite(packet.entry_pos_x) ? Math.Clamp(packet.entry_pos_x, -4.0f, 4.0f) : 0f;
+            float posY = float.IsFinite(packet.entry_pos_y) ? Math.Clamp(packet.entry_pos_y, -4.0f, 4.0f) : 0f;
+            float posZ = float.IsFinite(packet.entry_pos_z) ? Math.Clamp(packet.entry_pos_z, -4.0f, 4.0f) : 1.0f;
+
+            _variables["energy"] = energy;
+            _variables["sharpness"] = sharpness;
+            _variables["attack_sharpness"] = sharpness;
+            _variables["base_freq_hz"] = baseFreq;
+            _variables["freq_glide_hz"] = freqGlide;
+            _variables["decay_ms"] = decayMs;
+            _variables["spread"] = spread;
+            _variables["spread_radius"] = spread;
+            _variables["pos_x"] = posX;
+            _variables["pos_y"] = posY;
+            _variables["pos_z"] = posZ;
+            _variables["zone_hint"] = (float)packet.zone_hint;
+            _variables["bus_id"] = (float)packet.bus_id;
         }
     }
 }

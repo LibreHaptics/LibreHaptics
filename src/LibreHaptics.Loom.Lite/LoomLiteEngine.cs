@@ -65,6 +65,10 @@ public sealed class LoomLiteEngine : IDisposable
     public const int MaxPacketHistoryEntries = 200;
     public const float MinEffectiveGridSpreadRadius = 0.55f;
     public const double MaxTargetDisplayHorizonMs = 500.0;
+    public const double MaxPreRollCompensationMs = 35.0;
+
+    [ThreadStatic]
+    private static TelemetryContext? t_packetTelemetryContext;
 
     private sealed class ActiveVoice
     {
@@ -142,6 +146,7 @@ public sealed class LoomLiteEngine : IDisposable
     private readonly float[] _liveVestPreviewPeaks = new float[42];
     private volatile bool _enableLiveVestPreview;
     private volatile bool _enableEagerPacketLogging = true;
+    private volatile bool _enablePreRollLatencyCompensation = true;
     private bool _disposed;
 
     /// <summary>
@@ -347,6 +352,85 @@ public sealed class LoomLiteEngine : IDisposable
     }
 
     /// <summary>
+    /// Automatically aligns separate connected hardware bridges to the slowest actuator rise time
+    /// (capped at <see cref="MaxPreRollCompensationMs"/>). Enabled by default with no UI toggle.
+    /// </summary>
+    public bool EnablePreRollLatencyCompensation
+    {
+        get => _enablePreRollLatencyCompensation;
+        set => _enablePreRollLatencyCompensation = value;
+    }
+
+    /// <summary>
+    /// Returns the relative Pre-Roll delay (in milliseconds) currently applied to <paramref name="bridge"/>
+    /// relative to the slowest connected bridge with actuators. Returns <c>0</c> for single,
+    /// disconnected, or homogeneous bridge setups.
+    /// </summary>
+    public double GetBridgePreRollDelayMs(IHardwareBridge bridge)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        if (!bridge.IsConnected)
+            return 0.0;
+
+        double spanMs = ComputeConnectedLatencySpan(_bridgesSnapshot, out _, out double maxRiseMs);
+        if (spanMs <= 0.0)
+            return 0.0;
+
+        return Math.Clamp(maxRiseMs - GetBridgeRiseTimeMs(bridge), 0.0, MaxPreRollCompensationMs);
+    }
+
+    private double ComputeConnectedLatencySpan(
+        IHardwareBridge[] bridges,
+        out double minRiseMs,
+        out double maxRiseMs)
+    {
+        minRiseMs = 0.0;
+        maxRiseMs = 0.0;
+
+        if (!_enablePreRollLatencyCompensation || bridges.Length < 2)
+            return 0.0;
+
+        int connectedCount = 0;
+        double localMin = double.MaxValue;
+        double localMax = double.MinValue;
+
+        for (int i = 0; i < bridges.Length; i++)
+        {
+            var bridge = bridges[i];
+            if (!bridge.IsConnected || bridge.GetActuatorTopology().Count == 0)
+                continue;
+
+            connectedCount++;
+            double riseMs = GetBridgeRiseTimeMs(bridge);
+            if (riseMs < localMin) localMin = riseMs;
+            if (riseMs > localMax) localMax = riseMs;
+        }
+
+        if (connectedCount < 2 || localMax <= localMin + 0.001)
+            return 0.0;
+
+        minRiseMs = localMin;
+        maxRiseMs = localMax;
+        return Math.Clamp(localMax - localMin, 0.0, MaxPreRollCompensationMs);
+    }
+
+    private double GetBridgeRiseTimeMs(IHardwareBridge bridge)
+    {
+        if (_bridgeLatencyProfiles.TryGetValue(bridge, out var profile))
+            return SanitizeRiseTimeMs(profile);
+
+        return SanitizeRiseTimeMs(bridge.GetLatencyProfile());
+    }
+
+    private static double SanitizeRiseTimeMs(ActuatorLatencyProfile profile)
+    {
+        if (!float.IsFinite(profile.RiseTimeMs) || profile.RiseTimeMs <= 0f)
+            return 0.0;
+
+        return Math.Clamp((double)profile.RiseTimeMs, 0.0, MaxPreRollCompensationMs);
+    }
+
+    /// <summary>
     /// Kolejkuje surowy 64-bajtowy pakiet <see cref="LH_EventPacket"/> do przetworzenia przez silnik DSP,
     /// z opcjonalnym opóźnieniem startu (<paramref name="startDelayMs"/>) oraz kluczem źródłowym (<paramref name="sourceKey"/>).
     /// Jeśli pakiet parametryczny niesie niezerowy <see cref="LH_EventPacket.effect_hash"/>, a rejestr <see cref="Assets"/>
@@ -396,6 +480,12 @@ public sealed class LoomLiteEngine : IDisposable
 
         double safeStartDelayMs = double.IsFinite(startDelayMs) ? Math.Max(0.0, startDelayMs) : 0.0;
         double targetDelayMs = ComputeTargetDisplayDelayMs(packet.target_display_time_ns);
+        if (targetDelayMs > 0.0 && _enablePreRollLatencyCompensation)
+        {
+            double maxRelativeDelayMs = ComputeConnectedLatencySpan(_bridgesSnapshot, out _, out _);
+            double preRollLeadMs = Math.Min(targetDelayMs, maxRelativeDelayMs);
+            targetDelayMs -= preRollLeadMs;
+        }
         double totalDelayMs = safeStartDelayMs + targetDelayMs;
 
         // Inspect C.2 Trajectory BEFORE .lhfx lookup and SanitizePacket so negative exit_dir components remain intact.
@@ -462,12 +552,24 @@ public sealed class LoomLiteEngine : IDisposable
                 LibreHaptics.Common.Coordinates.TcsVector3? inheritedPos = inheritIncomingPos
                     ? new LibreHaptics.Common.Coordinates.TcsVector3(packet.entry_pos_x, packet.entry_pos_y, packet.entry_pos_z)
                     : null;
+                LH_ZoneHint? inheritedZone = inheritIncomingPos && Enum.IsDefined(packet.zone_hint)
+                    ? packet.zone_hint
+                    : null;
+
+                TelemetryContext? packetTelemetry = null;
+                if (LhfxAssetRegistry.RequiresTelemetryEvaluation(overrideAsset))
+                {
+                    packetTelemetry = t_packetTelemetryContext ??= new TelemetryContext();
+                    packetTelemetry.PopulateFromPacket(in packet);
+                }
 
                 var frames = LhfxAssetRegistry.EvaluateAssetToScheduledAdsrFrames(
                     overrideAsset,
                     intensityScale: 1.0f,
                     durationScale: 1.0f,
-                    overridePosition: inheritedPos);
+                    overridePosition: inheritedPos,
+                    telemetry: packetTelemetry,
+                    overrideZone: inheritedZone);
 
                 string assetId = !string.IsNullOrWhiteSpace(overrideAsset.Metadata.Id)
                     ? overrideAsset.Metadata.Id
@@ -982,8 +1084,9 @@ public sealed class LoomLiteEngine : IDisposable
                     }
                 }
 
-                // 2. Aktualizacja czasu obwiedni, harmonogramu opóźnień i sidechain duckingu
+                // 2. Update voice envelopes, start delays, multi-device Pre-Roll span, and sidechain ducking
                 Mixer.UpdateDucking(elapsedMs);
+                double maxPreRollDelayMs = ComputeConnectedLatencySpan(bridgesSnapshot, out _, out double maxConnectedRiseMs);
 
                 bool hasSustainedVoices = false;
                 for (int i = _voices.Count - 1; i >= 0; i--)
@@ -1011,7 +1114,7 @@ public sealed class LoomLiteEngine : IDisposable
                         voice.AgeMs += elapsedMs;
                     }
 
-                    if (voice.AgeMs >= voice.TotalDurationMs)
+                    if (voice.AgeMs >= voice.TotalDurationMs + maxPreRollDelayMs)
                     {
                         ReleaseVoiceBuffers(voice);
                         _voices.RemoveAt(i);
@@ -1059,6 +1162,9 @@ public sealed class LoomLiteEngine : IDisposable
                     float bridgeMaxModHz = _bridgeMaxModulationHz.TryGetValue(bridge, out float cachedModHz)
                         ? cachedModHz
                         : SanitizeMaxTextureModulationHz(bridge.MaxTextureModulationHz);
+                    double bridgePreRollDelayMs = maxPreRollDelayMs > 0.0
+                        ? Math.Clamp(maxConnectedRiseMs - GetBridgeRiseTimeMs(bridge), 0.0, MaxPreRollCompensationMs)
+                        : 0.0;
 
                     // Aggregate vibration metadata across all non-zero vibration voices active on this bridge.
                     // Rule: ActiveBraking is true if any active vibration voice requests it; PeakSharpness is the max
@@ -1077,8 +1183,12 @@ public sealed class LoomLiteEngine : IDisposable
                         var voice = _voices[v];
                         if (voice.DelayRemainingMs > 0.0) continue;
 
+                        double effectiveAgeMs = voice.AgeMs - bridgePreRollDelayMs;
+                        if (effectiveAgeMs < 0.0 || effectiveAgeMs >= voice.TotalDurationMs)
+                            continue;
+
                         float adsr = EnvelopeCalculator.CalculateAdsrGain(
-                            (float)voice.AgeMs,
+                            (float)effectiveAgeMs,
                             voice.AttackMs,
                             voice.DecayMs,
                             voice.SustainLevel,
@@ -1130,7 +1240,7 @@ public sealed class LoomLiteEngine : IDisposable
                                 voice.Packet.wave_shape,
                                 voice.Packet.base_freq_hz,
                                 voice.Packet.freq_glide_hz,
-                                (float)voice.AgeMs,
+                                (float)effectiveAgeMs,
                                 (float)voice.TotalDurationMs,
                                 voice.AttackMs,
                                 bridgeMaxModHz,
