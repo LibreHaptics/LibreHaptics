@@ -21,8 +21,8 @@ public static class BleWriterSchedule
     public const double DefaultBhapticsKeepaliveIntervalMs = 800.0;
     /// <summary>Default Flow Control interval for TrueGear BLE (ms).</summary>
     public const double DefaultTrueGearFlowControlMs = 35.0;
-    /// <summary>Default vibration refresh / zero-braking interval for TrueGear BLE (ms).</summary>
-    public const double DefaultTrueGearRefreshIntervalMs = 80.0;
+    /// <summary>Default vibration refresh / watchdog keepalive interval for TrueGear BLE (ms).</summary>
+    public const double DefaultTrueGearRefreshIntervalMs = 1000.0;
     /// <summary>Minimum ERM motor spin-up hold duration before sending a zero frame on TrueGear (ms).</summary>
     public const double DefaultTrueGearMinErmHoldMs = 55.0;
     /// <summary>Shortened ERM hold duration used when <see cref="VibroFrameHints.ActiveBraking"/> is set on TrueGear (ms).</summary>
@@ -90,9 +90,29 @@ public static class BleWriterSchedule
     }
 
     /// <summary>
-    /// Wylicza dokładny czas oczekiwania (w ms lub <see cref="Timeout.Infinite"/>) dla wątku nadawczego TrueGear BLE.
-    /// Gwarantuje natychmiastowe wybudzenie na kolejnym slocie 35 ms (Flow Control), terminowy refresh / zero-braking
-    /// po 80 ms oraz głęboki sen (<see cref="Timeout.Infinite"/> = 0 wybudzeń/s), gdy silniki i EMS są wygaszone.
+    /// Computes the effective refresh interval for the currently active TrueGear vibration packet
+    /// so short kickstart/decay frames (75-110 ms) hand off before expiry while long steady frames
+    /// (1200 ms) avoid unnecessary packet restarts.
+    /// </summary>
+    public static double ComputeTrueGearEffectiveRefreshMs(
+        ushort lastSentDurationMs,
+        double configuredRefreshIntervalMs,
+        double minFlowControlMs = DefaultTrueGearFlowControlMs)
+    {
+        double safeFlow = Math.Max(1.0, minFlowControlMs);
+        double safeConfigured = Math.Max(safeFlow, configuredRefreshIntervalMs);
+        if (lastSentDurationMs == 0)
+            return safeConfigured;
+
+        double overlapMs = Math.Clamp(lastSentDurationMs * 0.15, 25.0, 200.0);
+        double packetBasedRefreshMs = Math.Max(safeFlow, lastSentDurationMs - overlapMs);
+        return Math.Min(safeConfigured, packetBasedRefreshMs);
+    }
+
+    /// <summary>
+    /// Computes the exact wait duration (in ms, or <see cref="Timeout.Infinite"/>) for the TrueGear BLE writer thread.
+    /// Honors the 35 ms Flow Control slot, refreshes active vibrations based on packet duration without letting
+    /// interleaved EMS frames reset the vibration timer, and sleeps indefinitely when idle.
     /// </summary>
     public static int ComputeTrueGearWaitMs(
         bool isConnected,
@@ -101,7 +121,8 @@ public static class BleWriterSchedule
         double elapsedSinceSendMs,
         double minFlowControlMs = DefaultTrueGearFlowControlMs,
         double refreshIntervalMs = DefaultTrueGearRefreshIntervalMs,
-        double remainingErmHoldMs = 0.0)
+        double remainingErmHoldMs = 0.0,
+        double elapsedSinceVibroMs = -1.0)
     {
         if (!isConnected)
             return Timeout.Infinite;
@@ -109,16 +130,23 @@ public static class BleWriterSchedule
         if (!hasPendingDataOrEms && !hasActiveLastSentMotors)
             return Timeout.Infinite;
 
-        double targetMs = hasPendingDataOrEms
-            ? minFlowControlMs
-            : refreshIntervalMs;
+        double flowRemaining = minFlowControlMs - Math.Max(0.0, elapsedSinceSendMs);
+        double remainingMs;
+        if (hasPendingDataOrEms)
+        {
+            remainingMs = flowRemaining;
+        }
+        else
+        {
+            double effectiveVibroElapsed = elapsedSinceVibroMs >= 0.0 ? elapsedSinceVibroMs : elapsedSinceSendMs;
+            double refreshRemaining = refreshIntervalMs - Math.Max(0.0, effectiveVibroElapsed);
+            remainingMs = Math.Max(flowRemaining, refreshRemaining);
+        }
 
-        double remainingMs = targetMs - Math.Max(0.0, elapsedSinceSendMs);
         int waitMs = remainingMs <= 0.0 ? 0 : Math.Max(1, (int)Math.Ceiling(remainingMs));
 
         if (hasActiveLastSentMotors && remainingErmHoldMs > 0.0)
         {
-            double flowRemaining = minFlowControlMs - Math.Max(0.0, elapsedSinceSendMs);
             double holdTarget = Math.Max(remainingErmHoldMs, Math.Max(0.0, flowRemaining));
             int holdWait = holdTarget <= 0.0 ? 0 : Math.Max(1, (int)Math.Ceiling(holdTarget));
             if (!hasPendingDataOrEms)

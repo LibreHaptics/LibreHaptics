@@ -30,23 +30,25 @@ public enum TrueGearBleEmsType : byte
 
 /// <summary>
 /// Pure, testable 20-byte BLE packet encoder and 0x81 telemetry parser for TrueGear (ME02 / NUS).
-/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 120 ms window, 35 ms flow control,
-/// 80 ms refresh, 0..235 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
+/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 1200 ms steady window, 35 ms flow control,
+/// 1000 ms refresh, 0..100 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
 /// </summary>
 public sealed class TrueGearBlePacketEncoder
 {
     public const string DeviceNamePrefix = "Truegear";
     public const int PacketLength = 20;
     public const int MinFlowControlIntervalMs = 35;
-    public const int VibroRefreshIntervalMs = 80;
+    public const int VibroRefreshIntervalMs = 1000;
     public const int MinErmHoldMs = 55;
     public const int ActiveBrakingMinErmHoldMs = 35;
-    public const ushort DefaultVibroDurationMs = 120;
-    public const int MaxVibroHardwareScale = 248;
-    public const int MinKickHardwareScale = 48;
-    public const float VibroGamma = 0.82f;
+    public const ushort DefaultVibroDurationMs = 1200;
+    public const int MaxVibroHardwareScale = 100;
+    public const int MinKickHardwareScale = 10;
+    public const float VibroGamma = 0.90f;
     public const float DefaultActivationFloorRatio = 0.40f;
     public const float MinActiveGainThreshold = 0.05f;
+    public const float MinDecayDropThreshold = 0.06f;
+    public const int DefaultVibroIntensityDeadband = 5;
 
     public const byte HeaderByte = 0x68;
     public const byte TailByte = 0x16;
@@ -78,7 +80,7 @@ public sealed class TrueGearBlePacketEncoder
     public static byte[] EncodeTestVibrationFrame(byte vestIntensityPct = 70)
     {
         int clampedPct = Math.Clamp((int)vestIntensityPct, 0, 100);
-        byte scaledPower = (byte)Math.Clamp((clampedPct * 180) / 100, 0, 255);
+        byte scaledPower = (byte)Math.Clamp((clampedPct * MaxVibroHardwareScale) / 100, 0, MaxVibroHardwareScale);
         if (clampedPct > 0 && scaledPower == 0) scaledPower = 1;
 
         return EncodeShakeFrame(
@@ -142,7 +144,7 @@ public sealed class TrueGearBlePacketEncoder
     }
 
     /// <summary>
-    /// Maps a normalized motor gain [0..1] and user vest slider (0-100%) to raw TrueGear PWM [0..255],
+    /// Maps a normalized motor gain [0..1] and user vest slider (0-100%) to the TrueGear hardware scale [0..100],
     /// compensating for ERM static friction deadzone while preserving linear-perceptual separation.
     /// </summary>
     public static byte MapGainToHardwareIntensity(float gain, byte vestIntensityPct)
@@ -153,15 +155,75 @@ public sealed class TrueGearBlePacketEncoder
         float clampedGain = Math.Clamp(gain, 0f, 1f);
         float slider = Math.Clamp((int)vestIntensityPct, 0, 100) / 100.0f;
         float effectiveMax = MaxVibroHardwareScale * slider;
+        const float minStartAt40Pct = 7.0f;
         float effectiveMinStart = slider >= 0.40f
-            ? 34.0f + ((slider - 0.40f) / 0.60f) * (MinKickHardwareScale - 34.0f)
-            : MathF.Max(1.0f, 34.0f * (slider / 0.40f));
+            ? minStartAt40Pct + ((slider - 0.40f) / 0.60f) * (MinKickHardwareScale - minStartAt40Pct)
+            : MathF.Max(1.0f, minStartAt40Pct * (slider / 0.40f));
         effectiveMinStart = MathF.Min(effectiveMinStart, effectiveMax);
 
         float norm = Math.Clamp((clampedGain - MinActiveGainThreshold) / (1.0f - MinActiveGainThreshold), 0f, 1f);
         float shaped = MathF.Pow(norm, VibroGamma);
         int intensity = (int)MathF.Round(effectiveMinStart + shaped * (effectiveMax - effectiveMinStart));
-        return (byte)Math.Clamp(intensity, 1, 255);
+        return (byte)Math.Clamp(intensity, 1, MaxVibroHardwareScale);
+    }
+
+    /// <summary>
+    /// Extracts the 8-byte motor group bitmask (bytes [11..18], big-endian) from a 20-byte TrueGear shake frame.
+    /// </summary>
+    public static ulong ExtractMotorMask(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length < PacketLength)
+            return 0;
+
+        ulong mask = 0;
+        for (int i = 11; i <= 18; i++)
+        {
+            mask = (mask << 8) | packet[i];
+        }
+        return mask;
+    }
+
+    /// <summary>
+    /// Extracts the packet duration in milliseconds (bytes [7..8], big-endian) from a TrueGear frame.
+    /// </summary>
+    public static ushort ExtractDurationMs(ReadOnlySpan<byte> packet)
+        => packet.Length >= 9 ? ReadUInt16BigEndian(packet, 7) : (ushort)0;
+
+    /// <summary>
+    /// Determines whether a candidate 0x01 vibration frame represents a meaningful change
+    /// relative to the last transmitted packet, suppressing small intensity wobbles on steady holds.
+    /// </summary>
+    public static bool ShouldEmitVibroUpdate(
+        bool hasActiveLastSent,
+        ulong lastSentMotorMask,
+        byte lastSentEndIntensity,
+        ReadOnlySpan<byte> candidatePacket,
+        int intensityDeadband = DefaultVibroIntensityDeadband)
+    {
+        if (candidatePacket.Length < PacketLength)
+            return false;
+
+        ulong candidateMask = ExtractMotorMask(candidatePacket);
+        byte candidateStart = candidatePacket[9];
+        byte candidateEnd = candidatePacket[10];
+
+        if (candidateMask == 0 || candidateStart == 0)
+            return hasActiveLastSent;
+
+        if (!hasActiveLastSent)
+            return true;
+
+        if (candidateMask != lastSentMotorMask)
+            return true;
+
+        int clampedDeadband = Math.Max(1, intensityDeadband);
+        if (Math.Abs((int)candidateStart - (int)lastSentEndIntensity) >= clampedDeadband)
+            return true;
+
+        if (candidateStart > candidateEnd && (candidateStart - candidateEnd) >= clampedDeadband)
+            return true;
+
+        return false;
     }
 
     /// <summary>
@@ -241,7 +303,7 @@ public sealed class TrueGearBlePacketEncoder
         }
 
         float effectiveStartGain = startGainOverride >= 0f ? Math.Clamp(startGainOverride, 0f, 1f) : peakMax;
-        bool isDecaying = hasLatest && latestActiveMax < peakMax - 0.02f;
+        bool isDecaying = hasLatest && (latestActiveMax < peakMax - MinDecayDropThreshold || latestActiveMax <= MinActiveGainThreshold);
         bool isKickstartRamp = startGainOverride > peakMax + 0.01f;
         float effectiveEndGain = endGainOverride >= 0f
             ? Math.Clamp(endGainOverride, 0f, 1f)
@@ -252,7 +314,8 @@ public sealed class TrueGearBlePacketEncoder
             ? (byte)0
             : MapGainToHardwareIntensity(effectiveEndGain, vestIntensityPct);
 
-        if (!isDecaying && !isKickstartRamp && endGainOverride < 0f)
+        bool hasDistinctDecayRamp = isDecaying && startIntensity > endIntensity;
+        if (!hasDistinctDecayRamp && !isKickstartRamp && endGainOverride < 0f)
             endIntensity = startIntensity;
 
         ushort durationMs;
@@ -260,7 +323,7 @@ public sealed class TrueGearBlePacketEncoder
         {
             durationMs = durationMsOverride.Value;
         }
-        else if (isDecaying)
+        else if (hasDistinctDecayRamp)
         {
             float dropRatio = Math.Clamp((peakMax - latestActiveMax) / MathF.Max(peakMax, 1e-4f), 0f, 1f);
             durationMs = activeBraking

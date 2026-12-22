@@ -94,7 +94,7 @@ public sealed partial class AudioToHapticsViewModel : ObservableObject
     public string FrontBackTelemetryText => $"F:{LiveFrontLevelPct:F0}%  B:{LiveBackLevelPct:F0}%";
 
     public string BandTelemetryText =>
-        $"SUB {LiveSubPct:F0}% · BASS {LiveBassPct:F0}% · MID {LiveMidPct:F0}% · HI {LiveHiPct:F0}%  |  GAIN x{LiveEffectiveGain:F1} ({(AutoGainControl ? "AUTO" : "MAN")}) · {LivePacketsPerSec} pkt/s · TG {TrueGearLastPower}/255";
+        $"SUB {LiveSubPct:F0}% · BASS {LiveBassPct:F0}% · MID {LiveMidPct:F0}% · HI {LiveHiPct:F0}%  |  GAIN x{LiveEffectiveGain:F1} ({(AutoGainControl ? "AUTO" : "MAN")}) · {LivePacketsPerSec} pkt/s · TG {TrueGearLastPower}/100";
 
     public string StatusBadgeText
     {

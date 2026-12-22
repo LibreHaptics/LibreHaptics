@@ -361,7 +361,7 @@ public sealed class HapticsQualityV2Tests
 
         byte softTgPwm = await EncodeTrueGearStartIntensityAsync(0.10f);
         byte sharpTgPwm = await EncodeTrueGearStartIntensityAsync(0.95f);
-        Assert.True(sharpTgPwm > softTgPwm + 15,
+        Assert.True(sharpTgPwm >= softTgPwm + 8,
             $"Sharp cold-start TrueGear PWM ({sharpTgPwm}) must clearly exceed soft cold start ({softTgPwm})");
 
         // ActiveBraking hold shortening on BhapticsBleBridge
@@ -482,7 +482,7 @@ public sealed class HapticsQualityV2Tests
         byte p50 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.50f, 80);
         byte p80 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.80f, 80);
         byte p100 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(1.00f, 80);
-        Assert.True(p25 >= 35 && p25 < p35 && p35 < p50 && p50 < p80 && p80 < p100 && p100 <= 248);
+        Assert.True(p25 >= 20 && p25 < p35 && p35 < p50 && p50 < p80 && p80 < p100 && p100 <= 100);
     }
 
     [Fact]

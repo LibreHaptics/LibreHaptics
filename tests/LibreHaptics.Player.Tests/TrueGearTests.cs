@@ -218,13 +218,13 @@ public sealed class TrueGearTests
         Assert.Equal(0x00, emsLeftOnly[18]);
         Assert.Equal(0x16, emsLeftOnly[19]);
 
-        // Test single 40-motor vibration frame (0..248 hardware scaling with ERM deadzone & gamma 0.82)
+        // Test single 40-motor vibration frame (0..100 hardware scaling with ERM deadzone & gamma 0.90)
         float[] gains40 = new float[40];
         gains40[0] = 1.0f;  // G1 0x8000
         gains40[39] = 0.5f; // G3 0x0040 (>= 0.40 * 1.0 activation floor)
         byte[] singleVibro = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(gains40, vestIntensityPct: 50);
         Assert.Equal(20, singleVibro.Length);
-        Assert.Equal(124, singleVibro[9]); // 248 * 0.50 = 124
+        Assert.Equal(50, singleVibro[9]); // 100 * 0.50 = 50
         Assert.Equal(0x80, singleVibro[11]); // G1 high
         Assert.Equal(0x40, singleVibro[16]); // G3 low (0x0040)
 
@@ -268,13 +268,25 @@ public sealed class TrueGearTests
         Assert.Equal(0, BleWriterSchedule.ComputeTrueGearWaitMs(
             isConnected: true, hasPendingDataOrEms: true, hasActiveLastSentMotors: true, elapsedSinceSendMs: 36.0));
 
-        // 5. Brak nowych danych, ale silniki nadal aktywne -> budzi się po 80 ms pod refresh / zero-braking (minęło 35 ms -> 45 ms)
+        // 5. No new data, active motors -> wakes at explicit 80 ms refresh interval (35 ms elapsed -> 45 ms wait)
         Assert.Equal(45, BleWriterSchedule.ComputeTrueGearWaitMs(
-            isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 35.0));
+            isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 35.0, refreshIntervalMs: 80.0));
 
-        // 6. Aktywne silniki i minęło >= 80 ms -> 0 ms (natychmiastowy refresh lub ramka zerująca)
+        // 6. Active motors and elapsed >= 80 ms -> 0 ms (immediate refresh or zero frame)
         Assert.Equal(0, BleWriterSchedule.ComputeTrueGearWaitMs(
-            isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 80.5));
+            isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 80.5, refreshIntervalMs: 80.0));
+
+        // 6b. Packet-duration effective refresh & independent vibro timer (EMS write must not reset vibro refresh)
+        Assert.Equal(1000.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(1200, 1000.0, 35.0), 3);
+        Assert.Equal(85.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(110, 1000.0, 35.0), 3);
+        Assert.Equal(55.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(80, 1000.0, 35.0), 3);
+        Assert.Equal(25, BleWriterSchedule.ComputeTrueGearWaitMs(
+            isConnected: true,
+            hasPendingDataOrEms: false,
+            hasActiveLastSentMotors: true,
+            elapsedSinceSendMs: 10.0,
+            refreshIntervalMs: 1000.0,
+            elapsedSinceVibroMs: 995.0));
 
         // 7. Odroczone wyciszenie po krótkim strzale (brak nowych danych, pozostały ERM Spin-Up Hold = 55 ms, od ramki minęło 10 ms):
         // Zamiast spać 70 ms do pełnego odświeżenia (80 ms), wątek budzi się po 55 ms dokładnie na zakończenie ERM Hold
@@ -293,9 +305,9 @@ public sealed class TrueGearTests
     [Fact]
     public void TrueGearEncoder_VibroGammaCurve_BoostsMidRangeSignalsWhilePreservingPeakAndMaskThreshold()
     {
-        // At maxGain = 0.50 and vestIntensityPct = 80 with VibroGamma = 0.82, MinKick = 48, MaxScale = 248:
-        // effectiveMinStart = 43.33, effectiveMax = 198.4, norm = (0.50 - 0.05) / 0.95 = 0.4737,
-        // shaped = 0.4737^0.82 = 0.5419 -> intensity ~ 127.
+        // At maxGain = 0.50 and vestIntensityPct = 80 with VibroGamma = 0.90, MinKick = 10, MaxScale = 100:
+        // effectiveMinStart = 9.0, effectiveMax = 80.0, norm = (0.50 - 0.05) / 0.95 = 0.4737,
+        // shaped = 0.4737^0.90 = 0.5105 -> intensity ~ 45.
         float[] midGains = new float[40];
         midGains[0] = 0.50f; // row 0, col 0 -> G1 0x8000 (frame[11] = 0x80)
         midGains[1] = 0.10f; // row 0, col 1 -> 0.10 < 0.50 * 0.40 (0.20) -> excluded from G1 mask (0x0400)
@@ -304,16 +316,94 @@ public sealed class TrueGearTests
 
         byte[] frame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(midGains, vestIntensityPct: 80);
         Assert.Equal(20, frame.Length);
-        Assert.True(frame[9] >= 123 && frame[9] <= 131, $"Expected deadzone+gamma intensity ~127, got {frame[9]}");
+        Assert.True(frame[9] >= 43 && frame[9] <= 47, $"Expected deadzone+gamma intensity ~45, got {frame[9]}");
 
-        // Sprawdzenie maski G1 (idx 0 = 0x8000, idx 1 wyłączony, idx 4 = 0x4000 -> 0xC0) oraz G4 (idx 2 = 0x8000 -> 0x80)
-        Assert.Equal(0xC0, frame[11]); // 0x80 | 0x40 (bez 0x04 z idx 1!)
+        // Verify G1 mask (idx 0 = 0x8000, idx 1 excluded, idx 4 = 0x4000 -> 0xC0) and G4 (idx 2 = 0x8000 -> 0x80)
+        Assert.Equal(0xC0, frame[11]); // 0x80 | 0x40 (without 0x04 from idx 1)
         Assert.Equal(0x00, frame[12]);
         Assert.Equal(0x80, frame[17]); // G4 high (idx 2)
 
-        // Dla zera nadal zwraca ramkę zerującą (wszystkie maski = 0, intensity = 0)
+        // Zero input must still return a zero frame (all masks = 0, intensity = 0)
         byte[] zeroFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(new float[40], vestIntensityPct: 100);
         Assert.Equal(0, zeroFrame[9]);
         Assert.Equal(0, zeroFrame[11]);
+    }
+
+    [Fact]
+    public void TrueGearEncoder_HardwareIntensity_UsesFull0To100Scale_AndTestFrameStaysWithin100()
+    {
+        Assert.Equal((byte)0, TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.05f, 100));
+        // norm = 0.01/0.95 = 0.01053, shaped = 0.01659 -> 10 + 0.01659 * 90 = 11.49 -> 11
+        Assert.Equal((byte)11, TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.06f, 100));
+        Assert.Equal((byte)100, TrueGearBlePacketEncoder.MapGainToHardwareIntensity(1.00f, 100));
+        Assert.Equal((byte)80, TrueGearBlePacketEncoder.MapGainToHardwareIntensity(1.00f, 80));
+        Assert.Equal((byte)50, TrueGearBlePacketEncoder.MapGainToHardwareIntensity(1.00f, 50));
+
+        // Verify full separation above old saturation threshold (gain 0.35 < 0.64 < 1.00)
+        byte g35 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.35f, 80);
+        byte g64 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(0.64f, 80);
+        byte g100 = TrueGearBlePacketEncoder.MapGainToHardwareIntensity(1.00f, 80);
+        Assert.True(g35 < g64 && g64 < g100 && g100 == 80, $"Expected strict separation 0.35 ({g35}) < 0.64 ({g64}) < 1.00 ({g100}) == 80");
+
+        byte[] testDefault = TrueGearBlePacketEncoder.EncodeTestVibrationFrame(70);
+        byte[] testMax = TrueGearBlePacketEncoder.EncodeTestVibrationFrame(100);
+        byte[] testMin = TrueGearBlePacketEncoder.EncodeTestVibrationFrame(1);
+        Assert.Equal((byte)70, testDefault[9]);
+        Assert.Equal((byte)100, testMax[9]);
+        Assert.Equal((byte)1, testMin[9]);
+        Assert.Equal((byte)0, TrueGearBlePacketEncoder.EncodeTestVibrationFrame(0)[9]);
+    }
+
+    [Fact]
+    public void TrueGearEncoder_ShouldEmitVibroUpdate_SuppressesSmallSteadyWobbles_AndAllowsMaskOrLargeChanges()
+    {
+        float[] baseGains = new float[40];
+        baseGains[0] = 0.50f;
+        byte[] baseline = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(baseGains, vestIntensityPct: 80);
+        ulong baseMask = TrueGearBlePacketEncoder.ExtractMotorMask(baseline);
+        byte baseEnd = baseline[10];
+
+        // First active frame must always emit
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(false, 0, 0, baseline));
+
+        // Tiny wobble within deadband (default 5) on same mask must be suppressed
+        byte[] wobble = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 3), (byte)(baseEnd + 3));
+        Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, wobble));
+
+        // Intensity jump >= deadband must emit
+        byte[] largeJump = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 5), (byte)(baseEnd + 5));
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, largeJump));
+
+        // Motor bitmask change must always emit even at identical intensity
+        byte[] maskChange = TrueGearBlePacketEncoder.EncodeShakeFrame([0, 4], baseEnd, baseEnd);
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, maskChange));
+
+        // Downward decay ramp >= deadband must emit even when startIntensity matches lastSentEndIntensity
+        byte[] decayRamp = TrueGearBlePacketEncoder.EncodeShakeFrame([0], baseEnd, (byte)Math.Max(0, baseEnd - 6));
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, decayRamp));
+
+        // Zero candidate only emits when motors are currently active
+        byte[] zeroFrame = TrueGearBlePacketEncoder.EncodeZeroShakeFrame();
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, zeroFrame));
+        Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(false, 0, 0, zeroFrame));
+    }
+
+    [Fact]
+    public void TrueGearEncoder_EncodeSingleVibroFrame_SteadyUsesLongDuration_AndTinyWobbleStaysSteady()
+    {
+        float[] peak = new float[40];
+        float[] latest = new float[40];
+        peak[0] = 0.50f;
+        latest[0] = 0.46f; // drop = 0.04 < MinDecayDropThreshold (0.06)
+
+        byte[] steadyFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(peak, latest, vestIntensityPct: 80);
+        Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(steadyFrame));
+        Assert.Equal(steadyFrame[9], steadyFrame[10]);
+        Assert.True(steadyFrame[9] <= 100);
+
+        latest[0] = 0.20f; // drop = 0.30 >= 0.06 -> distinct decay ramp with shortened duration
+        byte[] decayFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(peak, latest, vestIntensityPct: 80);
+        Assert.True(decayFrame[9] > decayFrame[10]);
+        Assert.InRange(TrueGearBlePacketEncoder.ExtractDurationMs(decayFrame), (ushort)75, (ushort)100);
     }
 }
