@@ -6,10 +6,12 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LibreHaptics.Common.ABI;
 using LibreHaptics.Core.LHFX.Compiler;
 using LibreHaptics.Creator.App.Localization;
 
@@ -47,8 +49,33 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private float _gForceZ = 1.4f;
 
+        // ABI v1.1 packet-driven variables (Populated via TelemetryContext.PopulateFromPacket)
+        [ObservableProperty]
+        private float _packetEnergy = 0.85f;
+
+        [ObservableProperty]
+        private float _packetSharpness = 0.75f;
+
+        [ObservableProperty]
+        private float _packetSpread = 0.25f;
+
+        [ObservableProperty]
+        private float _packetDecayMs = 80.0f;
+
+        [ObservableProperty]
+        private float _packetBaseFreqHz = 140.0f;
+
         [ObservableProperty]
         private bool _isAutoSweepRunning;
+
+        /// <summary>Live telemetry context containing both game variables and packet-driven variables.</summary>
+        public TelemetryContext CurrentContext => _context;
+
+        public void CopyContextInto(TelemetryContext target)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            target.CopyFrom(_context);
+        }
 
         public ObservableCollection<string> DamageTypes { get; } = new()
         {
@@ -119,6 +146,11 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnVehicleRpmChanged(float value) => EvaluateAll();
         partial void OnSpeedMsChanged(float value) => EvaluateAll();
         partial void OnGForceZChanged(float value) => EvaluateAll();
+        partial void OnPacketEnergyChanged(float value) => EvaluateAll();
+        partial void OnPacketSharpnessChanged(float value) => EvaluateAll();
+        partial void OnPacketSpreadChanged(float value) => EvaluateAll();
+        partial void OnPacketDecayMsChanged(float value) => EvaluateAll();
+        partial void OnPacketBaseFreqHzChanged(float value) => EvaluateAll();
         partial void OnCustomFormulaInputChanged(string value) => ValidateAndCompileFormula(value);
         partial void OnIsAutoSweepRunningChanged(bool value)
         {
@@ -128,6 +160,15 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         public void EvaluateAll()
         {
+            var syntheticPacket = LH_EventPacket.CreateKinetic(
+                new Vector3(0f, 0.2f, 1.0f),
+                Math.Clamp(PacketEnergy, 0f, 2.0f),
+                Math.Clamp(PacketSharpness, 0f, 1.0f),
+                Math.Clamp(PacketBaseFreqHz, 10f, 400f),
+                Math.Clamp(PacketDecayMs, 1f, 5000f),
+                Math.Clamp(PacketSpread, 0.01f, 2.50f));
+            _context.PopulateFromPacket(in syntheticPacket);
+
             _context.SetVariable("player_hp", PlayerHp);
             _context.SetVariable("max_hp", MaxHp);
             _context.SetVariable("last_damage", LastDamage);
@@ -180,6 +221,14 @@ namespace LibreHaptics.Creator.App.ViewModels
             const float maxDomain = 150.0f;
 
             var testContext = new TelemetryContext();
+            var testPacket = LH_EventPacket.CreateKinetic(
+                new Vector3(0f, 0.2f, 1.0f),
+                Math.Clamp(PacketEnergy, 0f, 2.0f),
+                Math.Clamp(PacketSharpness, 0f, 1.0f),
+                Math.Clamp(PacketBaseFreqHz, 10f, 400f),
+                Math.Clamp(PacketDecayMs, 1f, 5000f),
+                Math.Clamp(PacketSpread, 0.01f, 2.50f));
+            testContext.PopulateFromPacket(in testPacket);
             testContext.SetVariable("player_hp", PlayerHp);
             testContext.SetVariable("max_hp", MaxHp);
             testContext.SetVariable("damage_type", DamageType);
@@ -258,6 +307,17 @@ namespace LibreHaptics.Creator.App.ViewModels
             LastDamage = 12.0f;
             DamageType = 1;
             GForceZ = 0.5f;
+        }
+
+        [RelayCommand]
+        public void ApplyPresetDynamicPacketHit()
+        {
+            PacketEnergy = 1.2f;
+            PacketSharpness = 0.90f;
+            PacketSpread = 0.35f;
+            PacketDecayMs = 110.0f;
+            PacketBaseFreqHz = 160.0f;
+            CustomFormulaInput = "Clamp($energy * 0.85 + $sharpness * 0.25, 0.1, 1.5)";
         }
     }
 }

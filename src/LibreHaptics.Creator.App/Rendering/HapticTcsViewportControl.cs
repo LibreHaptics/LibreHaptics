@@ -17,6 +17,7 @@ using LibreHaptics.Loom.HVBAP;
 using LibreHaptics.Loom.Splines;
 using LibreHaptics.Creator.App.Rendering.Overlays;
 using LibreHaptics.Creator.Core.Geometry;
+using LibreHaptics.Creator.Core.Routing;
 
 namespace LibreHaptics.Creator.App.Rendering
 {
@@ -68,6 +69,17 @@ namespace LibreHaptics.Creator.App.Rendering
         private List<ActuatorDefinition> _activeActuators = HardwareOverlayDefinitions.CreateBhapticsX40();
         private Vector3[] _actuatorVisualPositions = Array.Empty<Vector3>();
         private float[] _actuatorGains = new float[40];
+
+        // Optional secondary overlay for live multi-device routing preview (SmartOffload / SmartCrossover)
+        public string? SecondaryOverlayId { get; private set; }
+        private List<ActuatorDefinition> _secondaryActuators = new();
+        private Vector3[] _secondaryVisualPositions = Array.Empty<Vector3>();
+        private float[] _secondaryGains = Array.Empty<float>();
+
+        public MultiDeviceRoutingPolicy RoutingPolicy { get; set; } = MultiDeviceRoutingPolicy.Default;
+        public LH_Flags PreviewPacketFlags { get; set; } = LH_Flags.None;
+        public float PreviewSharpness { get; set; } = 0.8f;
+
         private float _torsoHalfW = 0.30f;
         private float _vestBottomY = -0.20f;
         private float _vestTopY = 0.74f;
@@ -78,6 +90,9 @@ namespace LibreHaptics.Creator.App.Rendering
         /// Canonical <see cref="ActuatorDefinition.PositionTcs"/> coordinates are always preserved for H-VBAP.
         /// </summary>
         public IReadOnlyList<Vector3> ActuatorVisualPositions => _actuatorVisualPositions;
+        public IReadOnlyList<Vector3> SecondaryActuatorVisualPositions => _secondaryVisualPositions;
+        public IReadOnlyList<float> PrimaryActuatorGains => _actuatorGains;
+        public IReadOnlyList<float> SecondaryActuatorGains => _secondaryGains;
 
         // Orthographic projection (Numpad 5 toggle)
         public bool IsOrthographic { get; set; } = false;
@@ -87,6 +102,7 @@ namespace LibreHaptics.Creator.App.Rendering
         public Vector3 BallisticExit { get; private set; } = new(-0.3f, 0.4f, -0.65f);
         public Vector3 BallisticDirection { get; private set; } = new(0f, 0f, -1f);
         public float PenetrationDepth { get; private set; } = 0f;
+        public float NormalizedPenetrationDepth => HasBallisticSolution ? Math.Clamp(PenetrationDepth / 0.45f, 0.05f, 1.0f) : 0f;
         public bool HasBallisticSolution { get; private set; } = false;
 
         // Interaction modes
@@ -139,7 +155,89 @@ namespace LibreHaptics.Creator.App.Rendering
             _activeActuators = HardwareOverlayDefinitions.CreateById(overlayId);
             _actuatorGains = new float[_activeActuators.Count];
             RebuildActuatorVisualPositions();
+            if (!string.IsNullOrWhiteSpace(SecondaryOverlayId) &&
+                string.Equals(SecondaryOverlayId, ActiveOverlayId, StringComparison.OrdinalIgnoreCase))
+            {
+                SecondaryOverlayId = null;
+                _secondaryActuators = new List<ActuatorDefinition>();
+                _secondaryVisualPositions = Array.Empty<Vector3>();
+                _secondaryGains = Array.Empty<float>();
+            }
             RequestNextFrameRendering();
+        }
+
+        public void SetSecondaryOverlay(string? overlayId)
+        {
+            if (string.IsNullOrWhiteSpace(overlayId) ||
+                string.Equals(overlayId.Trim(), "none", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(overlayId.Trim(), ActiveOverlayId, StringComparison.OrdinalIgnoreCase))
+            {
+                SecondaryOverlayId = null;
+                _secondaryActuators = new List<ActuatorDefinition>();
+                _secondaryVisualPositions = Array.Empty<Vector3>();
+                _secondaryGains = Array.Empty<float>();
+                RequestNextFrameRendering();
+                return;
+            }
+
+            SecondaryOverlayId = overlayId.Trim();
+            _secondaryActuators = HardwareOverlayDefinitions.CreateById(SecondaryOverlayId);
+            _secondaryGains = new float[_secondaryActuators.Count];
+            var projected = new Vector3[_secondaryActuators.Count];
+            for (int i = 0; i < _secondaryActuators.Count; i++)
+            {
+                projected[i] = ProjectActuatorVisualPosition(_secondaryActuators[i]);
+            }
+            _secondaryVisualPositions = projected;
+            RequestNextFrameRendering();
+        }
+
+        public void RecalculateActuatorGains()
+        {
+            if (_activeActuators.Count == 0)
+                return;
+
+            if (_actuatorGains.Length != _activeActuators.Count)
+                _actuatorGains = new float[_activeActuators.Count];
+
+            if (_secondaryActuators.Count == 0)
+            {
+                HVBAPCalculator.CalculateGains(
+                    CurrentHitPosition,
+                    CurrentSpreadRadius,
+                    _activeActuators,
+                    _actuatorGains,
+                    alpha: 1.0f);
+                return;
+            }
+
+            if (_secondaryGains.Length != _secondaryActuators.Count)
+                _secondaryGains = new float[_secondaryActuators.Count];
+
+            var zone = new LibreHaptics.Common.Coordinates.TcsVector3(
+                CurrentHitPosition.X, CurrentHitPosition.Y, CurrentHitPosition.Z).DetermineZoneHint();
+            var packet = LH_EventPacket.CreateKinetic(
+                CurrentHitPosition,
+                Math.Clamp(CurrentEnergy, 0.01f, 2.0f),
+                Math.Clamp(PreviewSharpness, 0.0f, 1.0f),
+                baseFreqHz: 150.0f,
+                decayMs: 60.0f,
+                spreadRadius: Math.Clamp(CurrentSpreadRadius, 0.01f, 2.50f),
+                bus: LH_BusID.CriticalImpact,
+                zone: zone,
+                flags: PreviewPacketFlags);
+
+            var primaryCoverage = MultiDevicePreviewRouter.ComputeTopologyCoverage(_activeActuators);
+            var secondaryCoverage = MultiDevicePreviewRouter.ComputeTopologyCoverage(_secondaryActuators);
+            var context = MultiDevicePreviewRouter.BuildContext(
+                new[] { primaryCoverage, secondaryCoverage },
+                RoutingPolicy);
+
+            bool explicitEms = (PreviewPacketFlags & LH_Flags.PreferEms) != 0 && (PreviewPacketFlags & LH_Flags.SuppressEms) == 0;
+            MultiDevicePreviewRouter.CalculateRoutedGains(
+                in packet, explicitEms, _activeActuators, in primaryCoverage, in context, RoutingPolicy, _actuatorGains);
+            MultiDevicePreviewRouter.CalculateRoutedGains(
+                in packet, explicitEms, _secondaryActuators, in secondaryCoverage, in context, RoutingPolicy, _secondaryGains);
         }
 
         /// <summary>
@@ -847,18 +945,7 @@ namespace LibreHaptics.Creator.App.Rendering
 
             UpdateMatrices();
 
-            if (_activeActuators.Count > 0)
-            {
-                if (_actuatorGains.Length != _activeActuators.Count)
-                    _actuatorGains = new float[_activeActuators.Count];
-
-                HVBAPCalculator.CalculateGains(
-                    CurrentHitPosition,
-                    CurrentSpreadRadius,
-                    _activeActuators,
-                    _actuatorGains,
-                    alpha: 1.0f);
-            }
+            RecalculateActuatorGains();
 
             RenderMannequinSolid();
             RenderOverlaysAndGizmos();
@@ -1013,33 +1100,47 @@ namespace LibreHaptics.Creator.App.Rendering
 
         private void BuildActuatorOverlayGeometry(List<float> v)
         {
+            AppendActuatorSetGeometry(v, _activeActuators, _actuatorGains, _actuatorVisualPositions, isSecondary: false);
+            if (_secondaryActuators.Count > 0)
+            {
+                AppendActuatorSetGeometry(v, _secondaryActuators, _secondaryGains, _secondaryVisualPositions, isSecondary: true);
+            }
+        }
+
+        private void AppendActuatorSetGeometry(
+            List<float> v,
+            IReadOnlyList<ActuatorDefinition> actuators,
+            float[] gains,
+            Vector3[] visualPositions,
+            bool isSecondary)
+        {
             const float InactiveAlpha = 0.12f;
 
-            for (int i = 0; i < _activeActuators.Count; i++)
+            for (int i = 0; i < actuators.Count; i++)
             {
-                var act = _activeActuators[i];
-                float gain = i < _actuatorGains.Length ? _actuatorGains[i] : 0.0f;
+                var act = actuators[i];
+                float gain = i < gains.Length ? gains[i] : 0.0f;
                 float liveGain = Math.Clamp(gain * CurrentEnergy, 0.0f, 1.5f);
                 var color = HVBAPCalculator.GetHeatmapColor(liveGain);
 
-                // Weak points (gain < 0.05) - kept very subtle to avoid cluttering full_suite.
                 if (liveGain < 0.05f)
                 {
                     color.W = Math.Min(color.W, InactiveAlpha);
+                    if (isSecondary)
+                    {
+                        color = new Vector4(0.15f, 0.85f, 0.85f, InactiveAlpha);
+                    }
                 }
                 else if (liveGain > 0.35f)
                 {
                     color.W = Math.Clamp(color.W + 0.15f, 0.0f, 1.0f);
                 }
 
-                // Size and glow scale with H-VBAP weight so active motors stand out.
                 float crossSize = 0.022f + Math.Clamp(liveGain, 0.0f, 1.0f) * 0.055f;
-
-                var pos = i < _actuatorVisualPositions.Length ? _actuatorVisualPositions[i] : act.PositionTcs;
+                var pos = i < visualPositions.Length ? visualPositions[i] : act.PositionTcs;
 
                 if (act.IsEms)
                 {
-                    // EMS channel: purple square/diamond instead of a cross.
                     float s = crossSize * 1.1f;
                     var emsColor = new Vector4(
                         Math.Clamp(color.X * 0.7f + 0.35f, 0f, 1f),
@@ -1049,12 +1150,20 @@ namespace LibreHaptics.Creator.App.Rendering
                     AddLine(v, pos - new Vector3(-s, s * 0.6f, 0), pos + new Vector3(-s, -s * 0.6f, 0), emsColor);
                     AddLine(v, pos - new Vector3(0, 0, s * 0.5f), pos + new Vector3(0, 0, s * 0.5f), emsColor);
                 }
+                else if (isSecondary)
+                {
+                    // Secondary routed device uses rotated diamond crosshairs so both overlays stay visually distinct.
+                    float s = crossSize * 0.9f;
+                    AddLine(v, pos + new Vector3(0, s, 0), pos + new Vector3(s, 0, 0), color);
+                    AddLine(v, pos + new Vector3(s, 0, 0), pos + new Vector3(0, -s, 0), color);
+                    AddLine(v, pos + new Vector3(0, -s, 0), pos + new Vector3(-s, 0, 0), color);
+                    AddLine(v, pos + new Vector3(-s, 0, 0), pos + new Vector3(0, s, 0), color);
+                }
                 else
                 {
-                    var glow = color;
-                    AddLine(v, pos - new Vector3(crossSize, 0, 0), pos + new Vector3(crossSize, 0, 0), glow);
-                    AddLine(v, pos - new Vector3(0, crossSize, 0), pos + new Vector3(0, crossSize, 0), glow);
-                    AddLine(v, pos - new Vector3(0, 0, crossSize * 0.5f), pos + new Vector3(0, 0, crossSize * 0.5f), glow);
+                    AddLine(v, pos - new Vector3(crossSize, 0, 0), pos + new Vector3(crossSize, 0, 0), color);
+                    AddLine(v, pos - new Vector3(0, crossSize, 0), pos + new Vector3(0, crossSize, 0), color);
+                    AddLine(v, pos - new Vector3(0, 0, crossSize * 0.5f), pos + new Vector3(0, 0, crossSize * 0.5f), color);
                 }
             }
         }

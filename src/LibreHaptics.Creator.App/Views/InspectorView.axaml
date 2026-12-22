@@ -189,7 +189,47 @@
                     </Grid>
                     <Slider Minimum="-200" Maximum="200" Value="{Binding FreqGlideHz}" ToolTip.Tip="tip.inspector_glide"/>
 
+                    <Grid ColumnDefinitions="Auto,*" Margin="0,2,0,2">
+                        <TextBlock Grid.Column="0" Text="{Binding [inspector.wave_shape], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableWaveShapes}" SelectedItem="{Binding WaveShape}" HorizontalAlignment="Stretch" ToolTip.Tip="tip.inspector_wave_shape" FontSize="11">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource WaveShapeToLabel}}" FontSize="11"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                            <ComboBox.SelectionBoxItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource WaveShapeToLabel}}" FontSize="11"/>
+                                </DataTemplate>
+                            </ComboBox.SelectionBoxItemTemplate>
+                        </ComboBox>
+                    </Grid>
+
                     <CheckBox IsChecked="{Binding ActiveBraking}" ToolTip.Tip="tip.inspector_braking" Content="{Binding [inspector.active_braking], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#FFFFFF" FontSize="11" Margin="0,4,0,0"/>
+
+                    <!-- C.2 Ballistic Penetration -->
+                    <Border Background="#15171D" BorderBrush="#262A35" BorderThickness="1" CornerRadius="4" Padding="7,6" Margin="0,6,0,0">
+                        <StackPanel Spacing="4">
+                            <Grid ColumnDefinitions="*,Auto,4,Auto">
+                                <TextBlock Grid.Column="0" Text="{Binding [inspector.section_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#FFD600" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" Content="{Binding [inspector.btn_apply_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyBallisticsFromViewportCommand}" ToolTip.Tip="tip.inspector_ballistics_apply" Background="#263140" BorderBrush="#49607A" Foreground="#E4EEF8" Padding="6,2" FontSize="10"/>
+                                <Button Grid.Column="3" Content="{Binding [inspector.btn_clear_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ClearBallisticsCommand}" IsVisible="{Binding HasBallisticPenetration}" ToolTip.Tip="tip.inspector_ballistics_clear" Background="#2B1C20" BorderBrush="#75333E" Foreground="#FF8A8A" Padding="6,2" FontSize="10"/>
+                            </Grid>
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="{Binding [inspector.penetration_depth], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="10.5"/>
+                                <TextBlock Grid.Column="1" Text="{Binding PenetrationDepth, StringFormat={}{0:F2}}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="10.5"/>
+                            </Grid>
+                            <Slider Minimum="0.0" Maximum="1.0" SmallChange="0.05" Value="{Binding PenetrationDepth}" ToolTip.Tip="tip.inspector_penetration_depth"/>
+                            <Grid ColumnDefinitions="Auto,*,Auto,*,Auto,*" IsVisible="{Binding HasBallisticPenetration}">
+                                <TextBlock Grid.Column="0" Text="X:" Foreground="#8B92A2" FontSize="10" Margin="0,0,3,0"/>
+                                <TextBlock Grid.Column="1" Text="{Binding ExitDirX, StringFormat={}{0:+0.00;-0.00;0.00}}" Foreground="#C5CCD9" FontFamily="Consolas, monospace" FontSize="10"/>
+                                <TextBlock Grid.Column="2" Text="Y:" Foreground="#8B92A2" FontSize="10" Margin="0,0,3,0"/>
+                                <TextBlock Grid.Column="3" Text="{Binding ExitDirY, StringFormat={}{0:+0.00;-0.00;0.00}}" Foreground="#C5CCD9" FontFamily="Consolas, monospace" FontSize="10"/>
+                                <TextBlock Grid.Column="4" Text="Z:" Foreground="#8B92A2" FontSize="10" Margin="0,0,3,0"/>
+                                <TextBlock Grid.Column="5" Text="{Binding ExitDirZ, StringFormat={}{0:+0.00;-0.00;0.00}}" Foreground="#C5CCD9" FontFamily="Consolas, monospace" FontSize="10"/>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
             </Expander>
 
@@ -250,6 +290,31 @@
                         <TextBlock Grid.Column="1" Text="{Binding HoldMs, StringFormat={}{0:F0} ms}" Foreground="#48DF88" FontFamily="Consolas, monospace" FontSize="11"/>
                     </Grid>
                     <Slider Minimum="0" Maximum="2000" Value="{Binding HoldMs}" ToolTip.Tip="tip.inspector_hold"/>
+                </StackPanel>
+            </Expander>
+
+            <!-- 5. Section: Dynamic Formulas (LHFX v1.1) -->
+            <Expander IsExpanded="False">
+                <Expander.Header>
+                    <TextBlock Text="{Binding [inspector.section_dynamic_formulas], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#00E5FF" FontWeight="SemiBold" FontSize="11.5"/>
+                </Expander.Header>
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding [inspector.formula_intensity], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                        <TextBox Text="{Binding IntensityFormula}" PlaceholderText="Clamp($energy * 0.9, 0.1, 1.5)" ToolTip.Tip="tip.inspector_formula_intensity" FontFamily="Consolas, monospace" FontSize="11"/>
+                    </StackPanel>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding [inspector.formula_decay], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                        <TextBox Text="{Binding DecayMsFormula}" PlaceholderText="Clamp($decay_ms * 1.2, 15, 300)" ToolTip.Tip="tip.inspector_formula_decay" FontFamily="Consolas, monospace" FontSize="11"/>
+                    </StackPanel>
+                    <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding [inspector.formula_duration_scale], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                        <TextBox Text="{Binding DurationScaleFormula}" PlaceholderText="Lerp(0.8, 1.4, $energy)" ToolTip.Tip="tip.inspector_formula_duration_scale" FontFamily="Consolas, monospace" FontSize="11"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding LayerFormulaValidationMessage}"
+                               Foreground="{Binding IsLayerFormulaValid, Converter={StaticResource BoolToValidationBrush}}"
+                               FontSize="10.5" TextWrapping="Wrap"/>
                 </StackPanel>
             </Expander>
 

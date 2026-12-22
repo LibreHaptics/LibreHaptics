@@ -18,6 +18,7 @@ using LibreHaptics.Creator.App.Localization;
 using LibreHaptics.Creator.App.Rendering;
 using LibreHaptics.Creator.App.Rendering.Overlays;
 using LibreHaptics.Creator.Core.Geometry;
+using LibreHaptics.Creator.Core.Routing;
 
 namespace LibreHaptics.Creator.App.ViewModels
 {
@@ -413,7 +414,13 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         public ViewportViewModel()
         {
+            AvailableSecondaryOverlays.Add("none");
+            foreach (var id in HardwareOverlayDefinitions.AllOverlayIds)
+            {
+                AvailableSecondaryOverlays.Add(id);
+            }
             RebuildSimpleMotorGrid();
+            RefreshRoutingSummary();
             LocalizationService.Instance.PropertyChanged += (s, e) => OnPropertyChanged(nameof(PrimaryCommitLabel));
         }
 
@@ -458,6 +465,55 @@ namespace LibreHaptics.Creator.App.ViewModels
         public ObservableCollection<string> AvailableOverlays { get; } = new(
             HardwareOverlayDefinitions.AllOverlayIds);
 
+        public ObservableCollection<string> AvailableSecondaryOverlays { get; } = new();
+
+        public IReadOnlyList<ZoneFallbackMode> AvailableZoneFallbackModes { get; } = new[]
+        {
+            ZoneFallbackMode.SmartOffload,
+            ZoneFallbackMode.AlwaysMirror,
+            ZoneFallbackMode.StrictZones
+        };
+
+        public IReadOnlyList<HybridModalityMode> AvailableHybridModalityModes { get; } = new[]
+        {
+            HybridModalityMode.SmartCrossover,
+            HybridModalityMode.ExclusiveSplit,
+            HybridModalityMode.LayeredBoost,
+            HybridModalityMode.MirrorAll
+        };
+
+        [ObservableProperty]
+        private string _selectedSecondaryOverlayId = "none";
+
+        [ObservableProperty]
+        private ZoneFallbackMode _zoneFallbackMode = ZoneFallbackMode.SmartOffload;
+
+        [ObservableProperty]
+        private HybridModalityMode _hybridModalityMode = HybridModalityMode.SmartCrossover;
+
+        [ObservableProperty]
+        private float _vibroDuckingUnderEms = 0.40f;
+
+        [ObservableProperty]
+        private string _routingSummary = string.Empty;
+
+        public bool HasSecondaryOverlay =>
+            !string.IsNullOrWhiteSpace(SelectedSecondaryOverlayId) &&
+            !string.Equals(SelectedSecondaryOverlayId, "none", StringComparison.OrdinalIgnoreCase);
+
+        public LH_Flags PreviewPacketFlags { get; set; } = LH_Flags.None;
+        public float PreviewSharpness { get; set; } = 0.8f;
+
+        public Vector3 LastBallisticDirection { get; private set; } = new(0f, 0f, -1f);
+        public float LastBallisticNormalizedDepth { get; private set; }
+        public bool HasBallisticSolution { get; private set; }
+
+        public MultiDeviceRoutingPolicy CurrentRoutingPolicy => new(
+            ZoneFallback: ZoneFallbackMode,
+            HybridModality: HybridModalityMode,
+            VibroDuckingUnderEms: Math.Clamp(VibroDuckingUnderEms, 0f, 1f),
+            AntiTetanusVibroFallback: true);
+
         private bool _isBatchUpdating;
 
         partial void OnHitXChanged(float value)
@@ -483,8 +539,53 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnSpreadRadiusChanged(float value) => ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
         partial void OnSelectedOverlayIdChanged(string value)
         {
+            if (HasSecondaryOverlay && string.Equals(SelectedSecondaryOverlayId, value, StringComparison.OrdinalIgnoreCase))
+            {
+                SelectedSecondaryOverlayId = "none";
+            }
             RebuildSimpleMotorGrid();
+            RefreshRoutingSummary();
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        partial void OnSelectedSecondaryOverlayIdChanged(string value)
+        {
+            OnPropertyChanged(nameof(HasSecondaryOverlay));
+            RefreshRoutingSummary();
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        partial void OnZoneFallbackModeChanged(ZoneFallbackMode value)
+        {
+            RefreshRoutingSummary();
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        partial void OnHybridModalityModeChanged(HybridModalityMode value)
+        {
+            RefreshRoutingSummary();
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        partial void OnVibroDuckingUnderEmsChanged(float value)
+        {
+            RefreshRoutingSummary();
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void RefreshRoutingSummary()
+        {
+            var coverages = new List<BridgeZoneCoverage>(2)
+            {
+                MultiDevicePreviewRouter.ComputeTopologyCoverage(HardwareOverlayDefinitions.CreateById(SelectedOverlayId))
+            };
+            if (HasSecondaryOverlay && !string.Equals(SelectedSecondaryOverlayId, SelectedOverlayId, StringComparison.OrdinalIgnoreCase))
+            {
+                coverages.Add(MultiDevicePreviewRouter.ComputeTopologyCoverage(HardwareOverlayDefinitions.CreateById(SelectedSecondaryOverlayId)));
+            }
+            var policy = CurrentRoutingPolicy;
+            var ctx = MultiDevicePreviewRouter.BuildContext(coverages, in policy);
+            RoutingSummary = MultiDevicePreviewRouter.FormatRoutingSummary(in ctx, in policy);
         }
         partial void OnShowBallisticTrajectoryChanged(bool value) => ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
         partial void OnShowSpreadRadiusGizmoChanged(bool value) => ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
@@ -543,6 +644,10 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             ArgumentNullException.ThrowIfNull(control);
             control.SetOverlay(SelectedOverlayId);
+            control.SetSecondaryOverlay(HasSecondaryOverlay ? SelectedSecondaryOverlayId : null);
+            control.RoutingPolicy = CurrentRoutingPolicy;
+            control.PreviewPacketFlags = PreviewPacketFlags;
+            control.PreviewSharpness = PreviewSharpness;
             control.ShowBallisticTrajectory = ShowBallisticTrajectory;
             control.ShowSpreadRadiusGizmo = ShowSpreadRadiusGizmo;
             control.ShowSplineTrajectory = ShowSplineTrajectory;
@@ -559,6 +664,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             control.CurrentSpreadRadius = SpreadRadius;
             control.CurrentEnergy = CurrentEnergy;
             control.UpdateBallisticSolution();
+            control.RecalculateActuatorGains();
+            HasBallisticSolution = control.HasBallisticSolution;
+            LastBallisticDirection = control.BallisticDirection;
+            LastBallisticNormalizedDepth = control.NormalizedPenetrationDepth;
             control.RequestNextFrameRendering();
         }
 
@@ -1053,6 +1162,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 "truegear_vest" => "truegear",
                 "bhaptics_tactosy_arms" => "tactosy_arms",
+                "bhaptics_tactosy_left" => "tactosy_left",
+                "bhaptics_tactosy_right" => "tactosy_right",
+                "bhaptics_tactosy2_left" => "tactosy2_left",
+                "bhaptics_tactosy2_right" => "tactosy2_right",
                 "bhaptics_tactosy_hands" => "tactosy_hands",
                 "bhaptics_tactosy_feet" => "tactosy_feet",
                 "forcetube_stock" => "forcetube",

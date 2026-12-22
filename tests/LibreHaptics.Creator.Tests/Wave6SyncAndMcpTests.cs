@@ -301,10 +301,10 @@ namespace LibreHaptics.Tests
                     Assert.Equal("0x850757E7", hashes[1].GetProperty("hashHex").GetString());
                 }
 
-                // 2. lhfx_list_hardware_topologies (9 topologies)
+                // 2. lhfx_list_hardware_topologies (13 topologies)
                 using (var topoDoc = await CallToolAsync(server, "lhfx_list_hardware_topologies", new { includeActuators = false }))
                 {
-                    Assert.Equal(9, topoDoc.RootElement.GetProperty("topologies").GetArrayLength());
+                    Assert.Equal(13, topoDoc.RootElement.GetProperty("topologies").GetArrayLength());
                 }
 
                 // 3. lhfx_create_effect + save to pack src dir

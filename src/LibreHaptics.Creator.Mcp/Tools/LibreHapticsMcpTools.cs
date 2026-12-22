@@ -68,8 +68,8 @@ public sealed class LibreHapticsMcpTools
 
         registry.RegisterTool(
             "lhfx_list_hardware_topologies",
-            "Lists all 9 LibreHaptics virtual hardware actuator topologies with TCS coordinates, vibro vs EMS actuator counts, zones, and actuator names.",
-            """{"type":"object","properties":{"overlayId":{"type":"string","description":"Optional topology ID or alias filter (e.g. bhaptics_x40, bhaptics_x16, owo_skin, bhaptics_tactal, bhaptics_tactosy_arms, bhaptics_tactosy_hands, bhaptics_tactosy_feet, forcetube_stock, truegear_vest)."},"includeActuators":{"type":"boolean","default":true,"description":"When false, returns only summary counts per topology."}}}""",
+            "Lists all 13 LibreHaptics virtual hardware actuator topologies (including single-arm Tactosy L/R 3M and Tactosy2 L/R 6M) with TCS coordinates, vibro vs EMS actuator counts, zones, and actuator names.",
+            """{"type":"object","properties":{"overlayId":{"type":"string","description":"Optional topology ID or alias filter (e.g. bhaptics_x40, bhaptics_x16, owo_skin, bhaptics_tactal, bhaptics_tactosy_arms, bhaptics_tactosy_left, bhaptics_tactosy_right, bhaptics_tactosy2_left, bhaptics_tactosy2_right, bhaptics_tactosy_hands, bhaptics_tactosy_feet, forcetube_stock, truegear_vest)."},"includeActuators":{"type":"boolean","default":true,"description":"When false, returns only summary counts per topology."}}}""",
             HandleListHardwareTopologies);
 
         registry.RegisterTool(
@@ -110,8 +110,8 @@ public sealed class LibreHapticsMcpTools
 
         registry.RegisterTool(
             "lhfx_simulate_hvbap",
-            "Simulates an .lhfx effect offline across time (ADSR envelopes, Catmull-Rom splines, motor_frames, telemetry bindings, H-VBAP gains) and returns peak actuator intensities, software EMS charge-cap check (inspired by IEC 60601-2-10), and an ASCII Front/Back heatmap.",
-            """{"type":"object","properties":{"filePath":{"type":"string"},"lhfxJson":{"type":"string"},"overlayId":{"type":"string","default":"bhaptics_x40"},"stepMs":{"type":"integer","minimum":1,"maximum":250,"default":20},"totalDurationMs":{"type":"integer","minimum":10,"maximum":10000},"incomingPosition":{"description":"Optional incoming TCS vector [x,y,z] used when default_position is null."},"spreadRadiusOverride":{"type":"number","minimum":0.01,"maximum":2.5},"telemetryOverrides":{"type":"object","additionalProperties":{"type":"number"},"description":"Telemetry variable overrides (e.g. player_hp, last_damage, damage_type, vehicle_rpm)."}}}""",
+            "Simulates an .lhfx effect offline across time (ADSR envelopes, Catmull-Rom splines, motor_frames, dynamic packet/inline formulas, WaveTextureModulator, C.2 ballistic exit voices, and multi-device H-VBAP routing).",
+            """{"type":"object","properties":{"filePath":{"type":"string"},"lhfxJson":{"type":"string"},"overlayId":{"type":"string","default":"bhaptics_x40"},"overlayIds":{"type":"array","items":{"type":"string"},"description":"Optional list of overlays for multi-device SmartOffload/SmartCrossover routing simulation."},"routingPolicy":{"type":"object","properties":{"zoneFallback":{"type":"string","enum":["SmartOffload","AlwaysMirror","StrictZones"]},"hybridModality":{"type":"string","enum":["SmartCrossover","ExclusiveSplit","LayeredBoost","MirrorAll"]},"vibroDuckingUnderEms":{"type":"number","minimum":0.0,"maximum":1.0},"antiTetanusVibroFallback":{"type":"boolean"}}},"packetTelemetry":{"type":"object","properties":{"energy":{"type":"number"},"sharpness":{"type":"number"},"spread":{"type":"number"},"decayMs":{"type":"number"},"baseFreqHz":{"type":"number"},"freqGlideHz":{"type":"number"},"posX":{"type":"number"},"posY":{"type":"number"},"posZ":{"type":"number"},"zoneHint":{"type":"string"},"busId":{"type":"string"}},"description":"Optional synthetic LH_EventPacket values populating $energy, $sharpness, $spread, $decay_ms, $base_freq_hz, $freq_glide_hz, $pos_x/y/z."},"stepMs":{"type":"integer","minimum":1,"maximum":250,"default":20},"totalDurationMs":{"type":"integer","minimum":10,"maximum":10000},"incomingPosition":{"description":"Optional incoming TCS vector [x,y,z] used when default_position is null."},"spreadRadiusOverride":{"type":"number","minimum":0.01,"maximum":2.5},"telemetryOverrides":{"type":"object","additionalProperties":{"type":"number"},"description":"Telemetry variable overrides (e.g. player_hp, last_damage, damage_type, vehicle_rpm)."}}}""",
             HandleSimulateHvbap);
 
         registry.RegisterTool(
@@ -159,7 +159,7 @@ public sealed class LibreHapticsMcpTools
         registry.RegisterResource(
             "lhfx://hardware/topologies",
             "Hardware Actuator Topologies (TCS)",
-            "All 9 virtual hardware overlays with actuator TCS coordinates, normals, zone hints, and EMS flags.",
+            "All 13 virtual hardware overlays with actuator TCS coordinates, normals, zone hints, and EMS flags.",
             "application/json",
             _ =>
             {
@@ -398,10 +398,11 @@ public sealed class LibreHapticsMcpTools
         {
             spec["modalities"] = new
             {
-                vibro = new[] { "base_freq_hz", "glide_hz", "intensity", "sharpness", "wave_shape", "active_braking", "allow_ems", "pos_x", "pos_y", "pos_z", "spread_radius", "motor_frames", "transition_mode", "transition_ms" },
-                ems = new[] { "pulse_width_us", "intensity", "base_freq_hz", "sharpness", "muscle_group_hint", "wave_shape", "allow_ems", "pos_x", "pos_y", "pos_z", "spread_radius", "motor_frames", "transition_mode", "transition_ms" },
-                thermal = new[] { "temp_delta_c", "temp_bias", "ramp_rate_c_per_s", "heating_rate", "intensity", "pos_x", "pos_y", "pos_z", "spread_radius" },
-                pressure = new[] { "target_pressure_kpa", "pressure_level", "hold_duration_ms", "hold_ms", "intensity", "pos_x", "pos_y", "pos_z", "spread_radius" }
+                vibro = new[] { "base_freq_hz", "freq_glide_hz", "glide_hz", "intensity", "sharpness", "decay_ms", "duration_scale", "wave_shape", "active_braking", "allow_ems", "penetration_depth", "exit_dir_x", "exit_dir_y", "exit_dir_z", "pos_x", "pos_y", "pos_z", "spread_radius", "motor_frames", "transition_mode", "transition_ms" },
+                ems = new[] { "pulse_width_us", "intensity", "base_freq_hz", "freq_glide_hz", "sharpness", "decay_ms", "duration_scale", "muscle_group_hint", "wave_shape", "allow_ems", "pos_x", "pos_y", "pos_z", "spread_radius", "motor_frames", "transition_mode", "transition_ms" },
+                thermal = new[] { "temp_delta_c", "temp_bias", "ramp_rate_c_per_s", "heating_rate", "intensity", "decay_ms", "duration_scale", "pos_x", "pos_y", "pos_z", "spread_radius" },
+                pressure = new[] { "target_pressure_kpa", "pressure_level", "hold_duration_ms", "hold_ms", "intensity", "decay_ms", "duration_scale", "pos_x", "pos_y", "pos_z", "spread_radius" },
+                waveShapes = new[] { "sine", "triangle", "square", "noise", "impulse" }
             };
         }
 
@@ -422,7 +423,7 @@ public sealed class LibreHapticsMcpTools
                     sustained = (ushort)LH_Flags.Sustained,
                     suppressVibro = (ushort)LH_Flags.SuppressVibro
                 },
-                previewHashRule = "Creator/MCP live preview packets ALWAYS keep effect_hash = 0 to prevent PlayerLite TryResolveByHash substitution.",
+                previewHashRule = "Creator/MCP live preview uses reserved internal hashes (CreatorPreviewEffectHash / ComputePreviewLayerHash) with ReplaceByHash and StopByHash so Player replaces and cancels preview voices without colliding with real game effect IDs.",
                 muteOverrideRule = "Intentional mute override files use a single disabled layer ('muted_override', enabled=false, 0 active voices), metadata.tags=['mute_override'], and allowMuteOverride=true during optimization."
             };
         }
@@ -448,7 +449,8 @@ public sealed class LibreHapticsMcpTools
             spec["telemetry"] = new
             {
                 variables = new TelemetryContext().GetAllSnapshot(),
-                bindings = new[] { "dynamic_energy", "dynamic_sharpness", "dynamic_freq" },
+                packetVariables = new[] { "energy", "sharpness", "attack_sharpness", "base_freq_hz", "freq_glide_hz", "decay_ms", "spread", "spread_radius", "pos_x", "pos_y", "pos_z", "zone_hint", "bus_id" },
+                bindings = new[] { "dynamic_energy", "dynamic_sharpness", "dynamic_freq", "layers.<layerId>.<param>" },
                 functions = new[] { "Clamp(v,min,max)", "Lerp(a,b,t)", "SmoothStep(e0,e1,x)", "If(c,t,f)", "Abs(x)", "Sqrt(x)", "Sin(x)", "Cos(x)", "Pow(b,e)" }
             };
         }
@@ -701,10 +703,10 @@ public sealed class LibreHapticsMcpTools
             warnings.Add("Asset has 0 layers without a 'mute_override' tag; optimizer strips 0-layer assets unless allowMuteOverride=true.");
         }
 
-        // Telemetry AST check
+        // Telemetry AST check (asset bindings + inline string formulas inside layer parameters)
+        var compiler = new FastFormulaCompiler();
         if (asset.TelemetryBindings != null)
         {
-            var compiler = new FastFormulaCompiler();
             foreach (var kvp in asset.TelemetryBindings)
             {
                 try
@@ -714,6 +716,29 @@ public sealed class LibreHapticsMcpTools
                 catch (Exception ex)
                 {
                     errors.Add($"Telemetry binding '{kvp.Key}' syntax error: {ex.Message}");
+                }
+            }
+        }
+
+        foreach (var layer in asset.Layers)
+        {
+            if (layer.Parameters == null) continue;
+            foreach (var key in HapticSimulationEngine.InlineFormulaKeys)
+            {
+                if (!layer.Parameters.TryGetValue(key, out var raw) || raw == null) continue;
+                string? rawStr = raw is JsonElement je && je.ValueKind == JsonValueKind.String
+                    ? je.GetString()
+                    : raw as string;
+                if (string.IsNullOrWhiteSpace(rawStr)) continue;
+                string trimmed = rawStr.Trim();
+                if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) continue;
+                try
+                {
+                    _ = compiler.Compile(trimmed);
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"Layer '{layer.Id}' parameter '{key}' formula syntax error: {ex.Message}");
                 }
             }
         }
@@ -795,6 +820,7 @@ public sealed class LibreHapticsMcpTools
     {
         var asset = LoadAssetFromArgs(args);
         string overlayId = McpArg.GetString(args, "overlayId", "bhaptics_x40") ?? "bhaptics_x40";
+        var overlayIds = McpArg.GetStringList(args, "overlayIds");
         int stepMs = McpArg.GetInt(args, "stepMs", 20);
         int? totalDurationMs = McpArg.TryGetProperty(args, "totalDurationMs", out _)
             ? McpArg.GetInt(args, "totalDurationMs", 0)
@@ -802,6 +828,8 @@ public sealed class LibreHapticsMcpTools
         Vector3? incomingPos = ParseVector3Property(args, "incomingPosition");
         float? spreadOverride = McpArg.GetNullableFloat(args, "spreadRadiusOverride");
         var telemetryOverrides = McpArg.GetFloatDictionary(args, "telemetryOverrides");
+        MultiDeviceRoutingPolicy? routingPolicy = ParseRoutingPolicy(args);
+        LH_EventPacket? incomingPacket = ParsePacketTelemetry(args, incomingPos);
 
         var report = _simulator.Simulate(asset, new HapticSimulationRequest(
             OverlayId: overlayId,
@@ -809,9 +837,60 @@ public sealed class LibreHapticsMcpTools
             TotalDurationMs: totalDurationMs,
             IncomingPosition: incomingPos,
             SpreadRadiusOverride: spreadOverride,
-            TelemetryOverrides: telemetryOverrides));
+            TelemetryOverrides: telemetryOverrides,
+            OverlayIds: overlayIds,
+            RoutingPolicy: routingPolicy,
+            IncomingPacket: incomingPacket));
 
         return Task.FromResult(McpToolCallResult.OkJson(report));
+    }
+
+    private static MultiDeviceRoutingPolicy? ParseRoutingPolicy(JsonElement? args)
+    {
+        if (!McpArg.TryGetProperty(args, "routingPolicy", out var polEl) || polEl.ValueKind != JsonValueKind.Object)
+            return null;
+
+        ZoneFallbackMode zoneFallback = ZoneFallbackMode.SmartOffload;
+        string? zfRaw = McpArg.GetString(polEl, "zoneFallback");
+        if (!string.IsNullOrWhiteSpace(zfRaw) && Enum.TryParse(zfRaw.Trim(), ignoreCase: true, out ZoneFallbackMode parsedZf) && Enum.IsDefined(parsedZf))
+            zoneFallback = parsedZf;
+
+        HybridModalityMode hybridMode = HybridModalityMode.SmartCrossover;
+        string? hmRaw = McpArg.GetString(polEl, "hybridModality");
+        if (!string.IsNullOrWhiteSpace(hmRaw) && Enum.TryParse(hmRaw.Trim(), ignoreCase: true, out HybridModalityMode parsedHm) && Enum.IsDefined(parsedHm))
+            hybridMode = parsedHm;
+
+        float ducking = McpArg.GetNullableFloat(polEl, "vibroDuckingUnderEms") ?? 0.40f;
+        bool antiTetanus = McpArg.GetBool(polEl, "antiTetanusVibroFallback", true);
+
+        return new MultiDeviceRoutingPolicy(zoneFallback, hybridMode, ducking, antiTetanus).Normalized();
+    }
+
+    private static LH_EventPacket? ParsePacketTelemetry(JsonElement? args, Vector3? fallbackPos)
+    {
+        if (!McpArg.TryGetProperty(args, "packetTelemetry", out var pktEl) || pktEl.ValueKind != JsonValueKind.Object)
+            return null;
+
+        Vector3 pos = new(
+            McpArg.GetNullableFloat(pktEl, "posX") ?? fallbackPos?.X ?? 0f,
+            McpArg.GetNullableFloat(pktEl, "posY") ?? fallbackPos?.Y ?? 0.2f,
+            McpArg.GetNullableFloat(pktEl, "posZ") ?? fallbackPos?.Z ?? 1.0f);
+        float energy = McpArg.GetNullableFloat(pktEl, "energy") ?? 1.0f;
+        float sharpness = McpArg.GetNullableFloat(pktEl, "sharpness") ?? 0.7f;
+        float spread = McpArg.GetNullableFloat(pktEl, "spread") ?? 0.25f;
+        float decayMs = McpArg.GetNullableFloat(pktEl, "decayMs") ?? 80f;
+        float baseFreq = McpArg.GetNullableFloat(pktEl, "baseFreqHz") ?? 140f;
+        float freqGlide = McpArg.GetNullableFloat(pktEl, "freqGlideHz") ?? 0f;
+
+        LH_BusID bus = LivePreviewRunner.MapBus(McpArg.GetString(pktEl, "busId"));
+        LH_ZoneHint zone = LH_ZoneHint.Torso;
+        string? zRaw = McpArg.GetString(pktEl, "zoneHint");
+        if (!string.IsNullOrWhiteSpace(zRaw) && Enum.TryParse(zRaw.Trim(), ignoreCase: true, out LH_ZoneHint parsedZ) && Enum.IsDefined(parsedZ))
+            zone = parsedZ;
+
+        var pkt = LH_EventPacket.CreateKinetic(pos, energy, sharpness, baseFreq, decayMs, spread, bus, zone);
+        pkt.freq_glide_hz = Math.Clamp(freqGlide, -1000f, 1000f);
+        return pkt;
     }
 
     private async Task<McpToolCallResult> HandlePreviewLive(JsonElement? args, CancellationToken ct)
@@ -1390,9 +1469,13 @@ public sealed class LibreHapticsMcpTools
         - Safe maximum at `200 us` is `intensity <= 1.25` (practically `<= 1.0` = `20.0 uC`).
         - Software limits do not certify or replace hardware electrical safety.
 
-        ## 5. Wave 6 Live Preview & Mute Overrides
-        - Live preview packets MUST keep `effect_hash = 0` so PlayerLite synthesizes parameters directly.
+        ## 5. Wave 6 Live Preview, Dynamic Templates & Routing
+        - Creator/MCP live preview uses reserved internal FNV-1a hashes (`CreatorPreviewEffectHash` and `ComputePreviewLayerHash(layerId)`) with `ReplaceByHash` and `StopByHash`, avoiding collisions with real game effect IDs.
         - EMS-only frames emit `PreferEms | SuppressVibro`; vibro-only frames emit `SuppressEms`.
+        - Dynamic `.lhfx` templates support packet variables (`$energy`, `$sharpness`, `$spread`, `$decay_ms`, `$base_freq_hz`, `$freq_glide_hz`, `$pos_x/y/z`), per-layer bindings (`layers.<id>.<param>`), and inline string formulas on `intensity`, `sharpness`, `base_freq_hz`, `freq_glide_hz`, `pulse_width_us`, `spread_radius`, `decay_ms`, `duration_scale`, and `pos_x/y/z`.
+        - Supported `wave_shape` values: `sine`, `triangle`, `square`, `noise`, `impulse`.
+        - C.2 ballistic layers use `penetration_depth` `[0..1]` and `exit_dir_x/y/z`.
+        - Multi-device simulation supports `SmartOffload`/`AlwaysMirror`/`StrictZones` and `SmartCrossover`/`ExclusiveSplit`/`LayeredBoost`/`MirrorAll` across all 13 topologies (including `bhaptics_tactosy_left/right` 3M and `bhaptics_tactosy2_left/right` 6M).
         - Intentional Mute Overrides use a single disabled layer (`id: "muted_override", enabled: false`, 0 active voices) tagged `"mute_override"`.
         """;
 }

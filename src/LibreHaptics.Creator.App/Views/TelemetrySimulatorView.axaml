@@ -33,6 +33,7 @@
                         <Button Content="{Binding [telemetry.preset_redline], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetVehicleRedlineCommand}" ToolTip.Tip="tip.telemetry_preset_redline" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
                         <Button Content="{Binding [telemetry.preset_shotgun], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetShotgunBlastCommand}" ToolTip.Tip="tip.telemetry_preset_shotgun" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
                         <Button Content="{Binding [telemetry.preset_ricochet], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetRicochetCommand}" ToolTip.Tip="tip.telemetry_preset_ricochet" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                        <Button Content="{Binding [telemetry.preset_packet], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetDynamicPacketHitCommand}" ToolTip.Tip="tip.telemetry_preset_packet" Background="#102530" BorderBrush="#264C62" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
                     </WrapPanel>
                 </StackPanel>
             </Border>
@@ -122,6 +123,45 @@
                     <Slider Minimum="-3.0" Maximum="3.0" Value="{Binding GForceZ}" ToolTip.Tip="tip.telemetry_gforce"/>
                 </StackPanel>
             </Border>
+
+            <!-- 5. ABI v1.1 dynamic packet variables ($energy, $sharpness, $spread, $decay_ms, $base_freq_hz) -->
+            <Expander IsExpanded="False">
+                <Expander.Header>
+                    <TextBlock Text="{Binding [telemetry.section_packet_vars], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#00E5FF" FontWeight="SemiBold" FontSize="11"/>
+                </Expander.Header>
+                <StackPanel Spacing="5" Margin="0,4,0,0">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="$energy" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PacketEnergy, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0.0" Maximum="2.0" SmallChange="0.05" Value="{Binding PacketEnergy}" ToolTip.Tip="tip.telemetry_pkt_energy"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="$sharpness" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PacketSharpness, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0.0" Maximum="1.0" SmallChange="0.05" Value="{Binding PacketSharpness}" ToolTip.Tip="tip.telemetry_pkt_sharpness"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="$spread" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PacketSpread, StringFormat={}{0:F2} m}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0.01" Maximum="2.50" SmallChange="0.05" Value="{Binding PacketSpread}" ToolTip.Tip="tip.telemetry_pkt_spread"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="$decay_ms" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PacketDecayMs, StringFormat={}{0:F0} ms}" Foreground="#90CAF9" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="5" Maximum="1000" SmallChange="5" Value="{Binding PacketDecayMs}" ToolTip.Tip="tip.telemetry_pkt_decay"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="$base_freq_hz" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PacketBaseFreqHz, StringFormat={}{0:F0} Hz}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="20" Maximum="400" SmallChange="5" Value="{Binding PacketBaseFreqHz}" ToolTip.Tip="tip.telemetry_pkt_freq"/>
+                </StackPanel>
+            </Expander>
 
         </StackPanel>
     </ScrollViewer>

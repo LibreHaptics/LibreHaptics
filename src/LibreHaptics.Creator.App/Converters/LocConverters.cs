@@ -48,10 +48,22 @@ namespace LibreHaptics.Creator.App.Converters
         public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
         {
             string id = value as string ?? string.Empty;
+            if (string.Equals(id, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                return LocalizationService.Instance.Get("overlay.none");
+            }
+
             var svc = LocalizationService.Instance;
-            string label = svc.Get("overlay." + id.Replace("bhaptics_", "").Replace("tactosy_", "tactosy"));
-            if (label.StartsWith("overlay.", StringComparison.Ordinal))
-                return id;
+            string directKey = "overlay." + id;
+            string label = svc.Get(directKey);
+            if (string.Equals(label, directKey, StringComparison.Ordinal))
+            {
+                string legacyKey = "overlay." + id.Replace("bhaptics_", "").Replace("tactosy_", "tactosy");
+                string legacyLabel = svc.Get(legacyKey);
+                if (string.Equals(legacyLabel, legacyKey, StringComparison.Ordinal))
+                    return id;
+                label = legacyLabel;
+            }
             return $"{id} - {label}";
         }
 
@@ -71,6 +83,10 @@ namespace LibreHaptics.Creator.App.Converters
             "bhaptics_x16" => "device.bhaptics_x16",
             "bhaptics_tactal" => "device.bhaptics_tactal",
             "tactosy_arms" => "device.tactosy_arms",
+            "tactosy_left" => "device.tactosy_left",
+            "tactosy_right" => "device.tactosy_right",
+            "tactosy2_left" => "device.tactosy2_left",
+            "tactosy2_right" => "device.tactosy2_right",
             "tactosy_hands" => "device.tactosy_hands",
             "tactosy_feet" => "device.tactosy_feet",
             "owo_skin" => "device.owo_skin",
@@ -154,6 +170,69 @@ namespace LibreHaptics.Creator.App.Converters
                 _ => "preview.mode_auto"
             };
             return LocalizationService.Instance.Get(key);
+        }
+
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+            => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// Converts a <see cref="LibreHaptics.Common.ABI.ZoneFallbackMode"/> value into its localized display label.
+    /// </summary>
+    public sealed class ZoneFallbackModeToLabelConverter : IValueConverter
+    {
+        public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        {
+            string key = value switch
+            {
+                LibreHaptics.Common.ABI.ZoneFallbackMode.AlwaysMirror => "routing.zone_always_mirror",
+                LibreHaptics.Common.ABI.ZoneFallbackMode.StrictZones => "routing.zone_strict_zones",
+                _ => "routing.zone_smart_offload"
+            };
+            return LocalizationService.Instance.Get(key);
+        }
+
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+            => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// Converts a <see cref="LibreHaptics.Common.ABI.HybridModalityMode"/> value into its localized display label.
+    /// </summary>
+    public sealed class HybridModalityModeToLabelConverter : IValueConverter
+    {
+        public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        {
+            string key = value switch
+            {
+                LibreHaptics.Common.ABI.HybridModalityMode.ExclusiveSplit => "routing.hybrid_exclusive_split",
+                LibreHaptics.Common.ABI.HybridModalityMode.LayeredBoost => "routing.hybrid_layered_boost",
+                LibreHaptics.Common.ABI.HybridModalityMode.MirrorAll => "routing.hybrid_mirror_all",
+                _ => "routing.hybrid_smart_crossover"
+            };
+            return LocalizationService.Instance.Get(key);
+        }
+
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+            => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// Converts a waveform shape name (sine/triangle/square/noise/impulse) into a display label.
+    /// </summary>
+    public sealed class WaveShapeToLabelConverter : IValueConverter
+    {
+        public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        {
+            string shape = (value as string)?.Trim().ToLowerInvariant() ?? "sine";
+            return shape switch
+            {
+                "triangle" => "Triangle",
+                "square" => "Square",
+                "noise" => "Noise",
+                "impulse" => "Impulse",
+                _ => "Sine"
+            };
         }
 
         public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)

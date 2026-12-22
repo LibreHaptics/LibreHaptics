@@ -3,6 +3,7 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -13,10 +14,13 @@ using LibreHaptics.Common.ABI;
 using LibreHaptics.Core.LHFX.Compiler;
 using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.Core.LHFX.Serialization;
+using LibreHaptics.Creator.Core.Routing;
 using LibreHaptics.Creator.Core.Safety;
+using LibreHaptics.Loom.Ballistics;
 using LibreHaptics.Loom.Envelopes;
 using LibreHaptics.Loom.HVBAP;
 using LibreHaptics.Loom.Splines;
+using LibreHaptics.Loom.Waveforms;
 
 namespace LibreHaptics.Creator.Mcp.Services;
 
@@ -26,7 +30,10 @@ public sealed record HapticSimulationRequest(
     int? TotalDurationMs = null,
     Vector3? IncomingPosition = null,
     float? SpreadRadiusOverride = null,
-    IReadOnlyDictionary<string, float>? TelemetryOverrides = null);
+    IReadOnlyDictionary<string, float>? TelemetryOverrides = null,
+    IReadOnlyList<string>? OverlayIds = null,
+    MultiDeviceRoutingPolicy? RoutingPolicy = null,
+    LH_EventPacket? IncomingPacket = null);
 
 public sealed record HapticSimulationFrameSummary(
     float TimeMs,
@@ -52,6 +59,13 @@ public sealed record HapticEmsSafetySummary(
     float MaxUnclampedChargeMicroCoulombs,
     int MaxPulseWidthUs);
 
+public sealed record HapticDeviceSimulationSummary(
+    string OverlayId,
+    int ActuatorCount,
+    float PeakEnergy,
+    IReadOnlyList<HapticActuatorSummary> TopActuators,
+    string AsciiHeatmap);
+
 public sealed record HapticSimulationReport(
     string EffectId,
     string EffectHashHex,
@@ -67,14 +81,45 @@ public sealed record HapticSimulationReport(
     float GlobalPeakEnergy,
     IReadOnlyList<HapticActuatorSummary> TopActuators,
     string AsciiHeatmap,
-    IReadOnlyList<HapticSimulationFrameSummary> TimelineSamples);
+    IReadOnlyList<HapticSimulationFrameSummary> TimelineSamples,
+    string? RoutingSummary = null,
+    IReadOnlyList<HapticDeviceSimulationSummary>? PerDeviceSummaries = null,
+    int BallisticSecondaryVoiceCount = 0);
 
 /// <summary>
 /// Headless LHFX simulation engine: evaluates ADSR envelopes, Catmull-Rom trajectories,
-/// motor_frames grids, telemetry formulas, and H-VBAP distribution on virtual hardware topologies.
+/// motor_frames grids, dynamic telemetry formulas (global, per-layer, inline string parameters),
+/// WaveTextureModulator shaping, C.2 ballistic secondary voices, and multi-device H-VBAP routing.
 /// </summary>
 public sealed class HapticSimulationEngine
 {
+    private static readonly FastFormulaCompiler SharedFormulaCompiler = new();
+    private static readonly ConcurrentDictionary<string, Func<TelemetryContext, float>?> FormulaCache = new(StringComparer.Ordinal);
+
+    internal static readonly string[] InlineFormulaKeys =
+    [
+        "intensity", "sharpness", "base_freq_hz", "frequency_hz", "freq_glide_hz",
+        "pulse_width_us", "spread_radius", "decay_ms", "duration_scale",
+        "pos_x", "pos_y", "pos_z"
+    ];
+
+    private sealed class DeviceBuffer
+    {
+        public required string OverlayId;
+        public required List<ActuatorDefinition> Actuators;
+        public required BridgeZoneCoverage Coverage;
+        public required bool HasVibro;
+        public required float[] Peak;
+        public required double[] Sum;
+        public required float[] FrameGains;
+        public required float[] ScratchGains;
+    }
+
+    private sealed record ScheduledBallisticVoice(
+        string LayerId,
+        LH_EventPacket Packet,
+        float StartDelayMs);
+
     private readonly StudioSafetyInterceptor _safety = new();
 
     public HapticSimulationReport Simulate(LhfxAsset asset, HapticSimulationRequest? request = null)
@@ -83,13 +128,48 @@ public sealed class HapticSimulationEngine
         request ??= new HapticSimulationRequest();
 
         var validationIssues = LhfxSerializer.Validate(asset);
-        var actuators = HardwareTopologyPresets.CreateById(request.OverlayId);
-        int actuatorCount = actuators.Count;
-        bool hasVibroActuators = actuators.Any(a => !a.IsEms);
+        bool useMultiDevice = (request.OverlayIds is { Count: >= 2 }) || request.RoutingPolicy.HasValue;
+
+        var overlayIds = new List<string>();
+        if (request.OverlayIds is { Count: > 0 })
+        {
+            foreach (var rawId in request.OverlayIds)
+            {
+                if (!string.IsNullOrWhiteSpace(rawId))
+                    overlayIds.Add(rawId.Trim());
+            }
+        }
+        if (overlayIds.Count == 0)
+        {
+            overlayIds.Add(string.IsNullOrWhiteSpace(request.OverlayId) ? "bhaptics_x40" : request.OverlayId.Trim());
+        }
+
+        var devices = new List<DeviceBuffer>(overlayIds.Count);
+        var coverages = new List<BridgeZoneCoverage>(overlayIds.Count);
+        foreach (var id in overlayIds)
+        {
+            var acts = HardwareTopologyPresets.CreateById(id);
+            var cov = MultiDevicePreviewRouter.ComputeTopologyCoverage(acts);
+            coverages.Add(cov);
+            devices.Add(new DeviceBuffer
+            {
+                OverlayId = id,
+                Actuators = acts,
+                Coverage = cov,
+                HasVibro = acts.Any(a => !a.IsEms),
+                Peak = new float[acts.Count],
+                Sum = new double[acts.Count],
+                FrameGains = new float[acts.Count],
+                ScratchGains = new float[acts.Count]
+            });
+        }
+
+        var routingPolicy = (request.RoutingPolicy ?? MultiDeviceRoutingPolicy.Default).Normalized();
+        var routingContext = MultiDevicePreviewRouter.BuildContext(coverages, in routingPolicy);
 
         int stepMs = Math.Clamp(request.StepMs, 1, 250);
-        var telemetryContext = BuildTelemetryContext(request.TelemetryOverrides);
-        var compiledBindings = CompileBindings(asset, telemetryContext);
+        var telemetryContext = BuildTelemetryContext(request.TelemetryOverrides, request.IncomingPacket);
+        var (evalCtx, compiledBindings, failedBindings) = EvaluateBindingsSequential(asset, telemetryContext);
 
         float dynamicEnergy = compiledBindings.TryGetValue("dynamic_energy", out float de) ? Math.Clamp(de, 0.0f, 2.0f) : 1.0f;
         float? dynamicSharpness = compiledBindings.TryGetValue("dynamic_sharpness", out float ds) ? Math.Clamp(ds, 0.0f, 1.0f) : null;
@@ -100,35 +180,79 @@ public sealed class HapticSimulationEngine
             ? Math.Clamp(request.TotalDurationMs.Value, 10, 10000)
             : Math.Clamp(autoDurationMs, 10.0f, 10000.0f);
 
-        float[] peakPerActuator = new float[actuatorCount];
-        double[] sumPerActuator = new double[actuatorCount];
-        float[] scratchGains = new float[actuatorCount];
-        float[] frameGains = new float[actuatorCount];
-
         bool hasEmsLayers = false;
         bool anyEmsOver25Uc = false;
         float maxEmsChargeUc = 0f;
         int maxPulseWidthUs = 0;
 
+        var ballisticVoices = new List<ScheduledBallisticVoice>();
+
         foreach (var layer in asset.Layers)
         {
             if (!layer.Enabled || layer.IsMuted) continue;
             bool isEms = IsEmsLayer(layer);
-            if (!isEms) continue;
-
-            hasEmsLayers = true;
-            float baseIntensity = GetParamFloat(layer.Parameters, "intensity", 0.5f) * dynamicEnergy;
-            int pulseWidthUs = Math.Clamp((int)MathF.Round(GetParamFloat(layer.Parameters, "pulse_width_us", 180f)), 20, 500);
-            maxPulseWidthUs = Math.Max(maxPulseWidthUs, pulseWidthUs);
-
-            // StudioSafetyInterceptor: I_max = 100 mA -> Q(uC) = (I * PW_us) / 1000
-            float qUc = (baseIntensity * 100.0f * pulseWidthUs) / 1000.0f;
-            maxEmsChargeUc = Math.Max(maxEmsChargeUc, qUc);
-
-            var (_, _, trimmed) = _safety.ValidateEmsPulse(baseIntensity, pulseWidthUs);
-            if (trimmed)
+            if (isEms)
             {
-                anyEmsOver25Uc = true;
+                float resolvedBase = ResolveLayerParameter(layer, "intensity", "energy", 0.5f, evalCtx, compiledBindings, failedBindings);
+                float baseIntensity = resolvedBase * dynamicEnergy;
+                if (!float.IsFinite(baseIntensity) || baseIntensity <= 0.001f)
+                    continue;
+
+                hasEmsLayers = true;
+                int pulseWidthUs = Math.Clamp(
+                    (int)MathF.Round(ResolveLayerParameter(layer, "pulse_width_us", null, 180f, evalCtx, compiledBindings, failedBindings)),
+                    20,
+                    500);
+                maxPulseWidthUs = Math.Max(maxPulseWidthUs, pulseWidthUs);
+
+                // StudioSafetyInterceptor: I_max = 100 mA -> Q(uC) = (I * PW_us) / 1000
+                float qUc = (baseIntensity * 100.0f * pulseWidthUs) / 1000.0f;
+                maxEmsChargeUc = Math.Max(maxEmsChargeUc, qUc);
+
+                var (_, _, trimmed) = _safety.ValidateEmsPulse(baseIntensity, pulseWidthUs);
+                if (trimmed)
+                {
+                    anyEmsOver25Uc = true;
+                }
+            }
+            else if (string.Equals(layer.Modality, "vibro", StringComparison.OrdinalIgnoreCase))
+            {
+                float penDepth = GetParamFloat(layer.Parameters, "penetration_depth", 0f);
+                if (penDepth > 0.001f)
+                {
+                    Vector3 entryPos = ResolveSpatialPosition(asset, layer, layer.TimeOffsetMs, totalDurationMs, request.IncomingPosition, evalCtx, compiledBindings, failedBindings);
+                    Vector3 exitDir = new(
+                        GetParamFloat(layer.Parameters, "exit_dir_x", 0f),
+                        GetParamFloat(layer.Parameters, "exit_dir_y", 0f),
+                        GetParamFloat(layer.Parameters, "exit_dir_z", -1f));
+                    if (exitDir.LengthSquared() < 1e-6f) exitDir = new Vector3(0f, 0f, -1f);
+                    float spread = request.SpreadRadiusOverride
+                        ?? ResolveNullableLayerParameter(layer, "spread_radius", "spread", evalCtx, compiledBindings, failedBindings)
+                        ?? asset.Spatial?.SpreadRadius
+                        ?? 0.15f;
+                    float baseInt = Math.Clamp(
+                        ResolveLayerParameter(layer, "intensity", "energy", 0.8f, evalCtx, compiledBindings, failedBindings) * dynamicEnergy,
+                        0.05f,
+                        2.0f);
+                    var penPkt = LH_EventPacket.CreatePenetration(
+                        entryPos,
+                        exitDir,
+                        Math.Clamp(penDepth, 0.01f, 1.0f),
+                        baseInt,
+                        spreadRadius: Math.Clamp(spread, 0.01f, 2.50f),
+                        bus: MapBus(asset.Metadata?.TargetBus));
+                    if (BallisticTrajectorySolver.IsValidBallisticTrajectoryPacket(in penPkt))
+                    {
+                        var ballisticResult = BallisticTrajectorySolver.SynthesizeTrajectory(in penPkt);
+                        float startDelay = layer.TimeOffsetMs + (float)ballisticResult.Secondary.StartDelayMs;
+                        ballisticVoices.Add(new ScheduledBallisticVoice(layer.Id + "_exit", ballisticResult.Secondary.Packet, startDelay));
+                        if (!request.TotalDurationMs.HasValue)
+                        {
+                            float exitEnd = startDelay + ballisticResult.Secondary.Packet.decay_ms;
+                            totalDurationMs = Math.Clamp(Math.Max(totalDurationMs, exitEnd), 10f, 10000f);
+                        }
+                    }
+                }
             }
         }
 
@@ -138,13 +262,17 @@ public sealed class HapticSimulationEngine
 
         for (float tMs = 0f; tMs <= totalDurationMs + 0.001f; tMs += stepMs)
         {
-            Array.Clear(frameGains, 0, frameGains.Length);
+            for (int d = 0; d < devices.Count; d++)
+            {
+                Array.Clear(devices[d].FrameGains, 0, devices[d].FrameGains.Length);
+            }
+
             float peakVibro = 0f;
             float peakEms = 0f;
             float frameFreq = dynamicFreq ?? 0f;
             float frameSharpness = dynamicSharpness ?? 0f;
             var activeLayerIds = new List<string>();
-            Vector3 primaryPos = ResolveSpatialPosition(asset, null, tMs, totalDurationMs, request.IncomingPosition);
+            Vector3 primaryPos = ResolveSpatialPosition(asset, null, tMs, totalDurationMs, request.IncomingPosition, evalCtx, compiledBindings, failedBindings);
             float primarySpread = request.SpreadRadiusOverride ?? asset.Spatial?.SpreadRadius ?? 0.08f;
 
             foreach (var layer in asset.Layers)
@@ -154,7 +282,11 @@ public sealed class HapticSimulationEngine
                 if (localMs < -0.001f) continue;
 
                 bool layerIsEms = IsEmsLayer(layer);
-                float baseIntensity = Math.Clamp(GetParamFloat(layer.Parameters, "intensity", 0.8f), 0f, 1.5f);
+                float baseIntensity = Math.Clamp(
+                    ResolveLayerParameter(layer, "intensity", "energy", 0.8f, evalCtx, compiledBindings, failedBindings),
+                    0f,
+                    1.5f);
+                if (baseIntensity <= 0.001f) continue;
 
                 if (SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var explicitFrames))
                 {
@@ -165,20 +297,15 @@ public sealed class HapticSimulationEngine
                         motorMap.Count > 0)
                     {
                         activeLayerIds.Add(layer.Id);
+                        var primaryDevice = devices[0];
                         foreach (var kvp in motorMap)
                         {
-                            if (kvp.Key >= 0 && kvp.Key < actuatorCount)
+                            if (kvp.Key >= 0 && kvp.Key < primaryDevice.Actuators.Count)
                             {
                                 float weighted = Math.Clamp(kvp.Value * dynamicEnergy, 0f, 1.0f);
-                                frameGains[kvp.Key] = Math.Max(frameGains[kvp.Key], weighted);
-                                if (actuators[kvp.Key].IsEms)
-                                {
-                                    peakEms = Math.Max(peakEms, weighted);
-                                }
-                                else
-                                {
-                                    peakVibro = Math.Max(peakVibro, weighted);
-                                }
+                                primaryDevice.FrameGains[kvp.Key] = Math.Max(primaryDevice.FrameGains[kvp.Key], weighted);
+                                if (primaryDevice.Actuators[kvp.Key].IsEms) peakEms = Math.Max(peakEms, weighted);
+                                else peakVibro = Math.Max(peakVibro, weighted);
                             }
                         }
                     }
@@ -186,55 +313,122 @@ public sealed class HapticSimulationEngine
                 }
 
                 var env = layer.Envelope ?? new LhfxEnvelope();
-                float envDuration = env.AttackMs + env.DecayMs + env.ReleaseMs;
+                float durScale = Math.Clamp(
+                    ResolveLayerParameter(layer, "duration_scale", null, 1.0f, evalCtx, compiledBindings, failedBindings),
+                    0.05f,
+                    10.0f);
+                float rawDecay = ResolveLayerParameter(layer, "decay_ms", null, Math.Max(1f, env.DecayMs), evalCtx, compiledBindings, failedBindings);
+                float scaledAttackMs = Math.Max(0f, env.AttackMs * durScale);
+                float scaledDecayMs = Math.Max(1f, rawDecay * durScale);
+                float scaledReleaseMs = Math.Max(0f, env.ReleaseMs * durScale);
+                float envDuration = Math.Max(1f, scaledAttackMs + scaledDecayMs + scaledReleaseMs);
                 if (localMs > envDuration + 0.001f) continue;
 
                 var curve = EnvelopeCalculator.ParseCurveType(env.CurveType);
                 float adsrGain = EnvelopeCalculator.CalculateAdsrGain(
                     Math.Max(0f, localMs),
-                    env.AttackMs,
-                    env.DecayMs,
+                    scaledAttackMs,
+                    scaledDecayMs,
                     env.SustainLevel,
-                    env.ReleaseMs,
+                    scaledReleaseMs,
                     curve);
 
                 if (adsrGain <= 0.001f) continue;
 
-                float energy = Math.Clamp(baseIntensity * adsrGain * dynamicEnergy, 0f, 1.0f);
+                float f0 = Math.Clamp(
+                    ResolveLayerParameter(layer, "base_freq_hz", "frequency_hz", layerIsEms ? 60f : 180f, evalCtx, compiledBindings, failedBindings),
+                    10f,
+                    400f);
+                float glide = ResolveNullableLayerParameter(layer, "freq_glide_hz", null, evalCtx, compiledBindings, failedBindings)
+                    ?? GetParamFloat(layer.Parameters, "glide_hz", 0f);
+                LH_WaveShape waveShape = ParseWaveShape(layer.Parameters);
+
+                float textureMult = WaveTextureModulator.EvaluateMultiplier(
+                    waveShape,
+                    f0,
+                    glide,
+                    Math.Max(0f, localMs),
+                    envDuration,
+                    scaledAttackMs,
+                    maxModulationHz: 25.0f,
+                    voiceSeed: LH_EffectHash.ComputeFnv1a32(layer.Id));
+
+                float energy = Math.Clamp(baseIntensity * adsrGain * textureMult * dynamicEnergy, 0f, 1.0f);
                 if (layerIsEms)
                 {
-                    int pwUs = Math.Clamp((int)MathF.Round(GetParamFloat(layer.Parameters, "pulse_width_us", 180f)), 20, 500);
+                    int pwUs = Math.Clamp(
+                        (int)MathF.Round(ResolveLayerParameter(layer, "pulse_width_us", null, 180f, evalCtx, compiledBindings, failedBindings)),
+                        20,
+                        500);
                     var (safeIntensity, _, _) = _safety.ValidateEmsPulse(energy, pwUs);
                     energy = safeIntensity;
                 }
 
-                Vector3 pos = ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, request.IncomingPosition);
+                Vector3 pos = ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, request.IncomingPosition, evalCtx, compiledBindings, failedBindings);
                 float spread = request.SpreadRadiusOverride
-                    ?? GetNullableParamFloat(layer.Parameters, "spread_radius")
+                    ?? ResolveNullableLayerParameter(layer, "spread_radius", "spread", evalCtx, compiledBindings, failedBindings)
                     ?? asset.Spatial?.SpreadRadius
                     ?? 0.08f;
+                spread = Math.Clamp(spread, 0.01f, 2.50f);
 
-                Array.Clear(scratchGains, 0, scratchGains.Length);
-                HVBAPCalculator.CalculateGains(pos, Math.Clamp(spread, 0.01f, 2.50f), actuators, scratchGains);
+                float layerSharpness = Math.Clamp(
+                    ResolveLayerParameter(layer, "sharpness", null, 0.7f, evalCtx, compiledBindings, failedBindings),
+                    0f,
+                    1f);
+
+                LH_ZoneHint layerZone = ResolveLayerZone(layer, pos);
+                LH_Flags layerFlags = layerIsEms
+                    ? LH_Flags.PreferEms
+                    : (GetParamBool(layer.Parameters, "allow_ems", false) ? LH_Flags.PreferEms : LH_Flags.SuppressEms);
+                var voicePacket = LH_EventPacket.CreateKinetic(
+                    pos,
+                    energy,
+                    layerSharpness,
+                    f0,
+                    envDuration,
+                    spread,
+                    MapBus(asset.Metadata?.TargetBus),
+                    layerZone,
+                    layerFlags);
 
                 bool contributed = false;
-                for (int i = 0; i < actuatorCount; i++)
+                for (int d = 0; d < devices.Count; d++)
                 {
-                    if (layerIsEms && !actuators[i].IsEms)
+                    var dev = devices[d];
+                    Array.Clear(dev.ScratchGains, 0, dev.ScratchGains.Length);
+
+                    if (useMultiDevice)
                     {
-                        continue;
+                        MultiDevicePreviewRouter.CalculateRoutedGains(
+                            in voicePacket,
+                            hasExplicitEmsOverride: layerIsEms,
+                            dev.Actuators,
+                            in dev.Coverage,
+                            in routingContext,
+                            in routingPolicy,
+                            dev.ScratchGains);
                     }
-                    if (!layerIsEms && actuators[i].IsEms && hasVibroActuators)
+                    else
                     {
-                        continue;
+                        HVBAPCalculator.CalculateGains(pos, spread, dev.Actuators, dev.ScratchGains);
                     }
-                    float g = Math.Clamp(scratchGains[i] * energy, 0f, 1.0f);
-                    if (g > 0.001f)
+
+                    for (int i = 0; i < dev.Actuators.Count; i++)
                     {
-                        contributed = true;
-                        frameGains[i] = Math.Max(frameGains[i], g);
-                        if (actuators[i].IsEms) peakEms = Math.Max(peakEms, g);
-                        else peakVibro = Math.Max(peakVibro, g);
+                        if (!useMultiDevice)
+                        {
+                            if (layerIsEms && !dev.Actuators[i].IsEms) continue;
+                            if (!layerIsEms && dev.Actuators[i].IsEms && dev.HasVibro) continue;
+                        }
+
+                        float g = Math.Clamp(dev.ScratchGains[i] * energy, 0f, 1.0f);
+                        if (g > 0.001f)
+                        {
+                            contributed = true;
+                            dev.FrameGains[i] = Math.Max(dev.FrameGains[i], g);
+                            if (dev.Actuators[i].IsEms) peakEms = Math.Max(peakEms, g);
+                            else peakVibro = Math.Max(peakVibro, g);
+                        }
                     }
                 }
 
@@ -245,26 +439,85 @@ public sealed class HapticSimulationEngine
                     primarySpread = spread;
                     if (!dynamicFreq.HasValue)
                     {
-                        float f0 = GetParamFloat(layer.Parameters, "base_freq_hz", layerIsEms ? 60f : 180f);
-                        float glide = GetNullableParamFloat(layer.Parameters, "freq_glide_hz")
-                            ?? GetParamFloat(layer.Parameters, "glide_hz", 0f);
                         float progress = envDuration > 0f ? Math.Clamp(localMs / envDuration, 0f, 1f) : 0f;
                         frameFreq = Math.Max(frameFreq, Math.Clamp(f0 + glide * progress, 10f, 400f));
                     }
                     if (!dynamicSharpness.HasValue)
                     {
-                        frameSharpness = Math.Max(frameSharpness, GetParamFloat(layer.Parameters, "sharpness", 0.7f));
+                        frameSharpness = Math.Max(frameSharpness, layerSharpness);
                     }
                 }
             }
 
-            float frameMax = 0f;
-            for (int i = 0; i < actuatorCount; i++)
+            // Evaluate delayed C.2 ballistic secondary voices
+            for (int b = 0; b < ballisticVoices.Count; b++)
             {
-                float val = frameGains[i];
-                if (val > peakPerActuator[i]) peakPerActuator[i] = val;
-                sumPerActuator[i] += val;
-                if (val > frameMax) frameMax = val;
+                var bv = ballisticVoices[b];
+                float ageMs = tMs - bv.StartDelayMs;
+                float durMs = Math.Max(10f, bv.Packet.decay_ms);
+                if (ageMs < 0f || ageMs > durMs) continue;
+
+                float envGain = EnvelopeCalculator.CalculateAdsrGain(
+                    ageMs, 2f, durMs, 0f, 0f, EnvelopeCurveType.ExponentialDecay);
+                float energy = Math.Clamp(bv.Packet.energy * envGain, 0f, 1.0f);
+                if (energy <= 0.001f) continue;
+
+                var bPos = new Vector3(bv.Packet.entry_pos_x, bv.Packet.entry_pos_y, bv.Packet.entry_pos_z);
+                float bSpread = Math.Clamp(bv.Packet.spread_radius, 0.01f, 2.50f);
+                bool contributed = false;
+
+                for (int d = 0; d < devices.Count; d++)
+                {
+                    var dev = devices[d];
+                    Array.Clear(dev.ScratchGains, 0, dev.ScratchGains.Length);
+
+                    if (useMultiDevice)
+                    {
+                        var bvPkt = bv.Packet;
+                        MultiDevicePreviewRouter.CalculateRoutedGains(
+                            in bvPkt,
+                            hasExplicitEmsOverride: false,
+                            dev.Actuators,
+                            in dev.Coverage,
+                            in routingContext,
+                            in routingPolicy,
+                            dev.ScratchGains);
+                    }
+                    else
+                    {
+                        HVBAPCalculator.CalculateGains(bPos, bSpread, dev.Actuators, dev.ScratchGains);
+                    }
+
+                    for (int i = 0; i < dev.Actuators.Count; i++)
+                    {
+                        if (dev.Actuators[i].IsEms && dev.HasVibro) continue;
+                        float g = Math.Clamp(dev.ScratchGains[i] * energy, 0f, 1.0f);
+                        if (g > 0.001f)
+                        {
+                            contributed = true;
+                            dev.FrameGains[i] = Math.Max(dev.FrameGains[i], g);
+                            peakVibro = Math.Max(peakVibro, g);
+                        }
+                    }
+                }
+
+                if (contributed)
+                {
+                    activeLayerIds.Add(bv.LayerId);
+                }
+            }
+
+            float frameMax = 0f;
+            for (int d = 0; d < devices.Count; d++)
+            {
+                var dev = devices[d];
+                for (int i = 0; i < dev.Actuators.Count; i++)
+                {
+                    float val = dev.FrameGains[i];
+                    if (val > dev.Peak[i]) dev.Peak[i] = val;
+                    dev.Sum[i] += val;
+                    if (val > frameMax) frameMax = val;
+                }
             }
             globalPeak = Math.Max(globalPeak, frameMax);
             sampleCount++;
@@ -283,34 +536,29 @@ public sealed class HapticSimulationEngine
             }
         }
 
-        var actuatorSummaries = new List<HapticActuatorSummary>(actuatorCount);
-        for (int i = 0; i < actuatorCount; i++)
+        var perDeviceSummaries = new List<HapticDeviceSimulationSummary>(devices.Count);
+        foreach (var dev in devices)
         {
-            float avg = sampleCount > 0 ? (float)(sumPerActuator[i] / sampleCount) : 0f;
-            actuatorSummaries.Add(new HapticActuatorSummary(
-                actuators[i].Index,
-                actuators[i].Name,
-                actuators[i].IsFront,
-                actuators[i].IsEms,
-                MathF.Round(peakPerActuator[i], 4),
-                MathF.Round(avg, 4)));
+            var summaries = BuildActuatorSummaries(dev.Actuators, dev.Peak, dev.Sum, sampleCount);
+            float devPeak = dev.Peak.Length > 0 ? dev.Peak.Max() : 0f;
+            string devAscii = RenderAsciiHeatmap(dev.OverlayId, dev.Actuators, dev.Peak);
+            perDeviceSummaries.Add(new HapticDeviceSimulationSummary(
+                dev.OverlayId,
+                dev.Actuators.Count,
+                MathF.Round(devPeak, 4),
+                summaries,
+                devAscii));
         }
 
-        var topActuators = actuatorSummaries
-            .Where(a => a.PeakIntensity > 0.001f)
-            .OrderByDescending(a => a.PeakIntensity)
-            .Take(12)
-            .ToList();
-
+        var primary = perDeviceSummaries[0];
         string effectId = asset.Metadata?.Id ?? string.Empty;
-        string ascii = RenderAsciiHeatmap(request.OverlayId, actuators, peakPerActuator);
 
         return new HapticSimulationReport(
             EffectId: effectId,
             EffectHashHex: LH_EffectHash.ComputeHex(effectId),
-            OverlayId: request.OverlayId,
+            OverlayId: primary.OverlayId,
             InheritIncomingPosition: asset.Spatial?.DefaultPosition is null,
-            ActuatorCount: actuatorCount,
+            ActuatorCount: primary.ActuatorCount,
             SampleCount: sampleCount,
             StepMs: stepMs,
             TotalDurationMs: MathF.Round(totalDurationMs, 2),
@@ -322,14 +570,51 @@ public sealed class HapticSimulationEngine
                 MathF.Round(maxEmsChargeUc, 2),
                 maxPulseWidthUs),
             GlobalPeakEnergy: MathF.Round(globalPeak, 4),
-            TopActuators: topActuators,
-            AsciiHeatmap: ascii,
-            TimelineSamples: timelineSamples);
+            TopActuators: primary.TopActuators,
+            AsciiHeatmap: primary.AsciiHeatmap,
+            TimelineSamples: timelineSamples,
+            RoutingSummary: useMultiDevice ? MultiDevicePreviewRouter.FormatRoutingSummary(in routingContext, in routingPolicy) : null,
+            PerDeviceSummaries: useMultiDevice ? perDeviceSummaries : null,
+            BallisticSecondaryVoiceCount: ballisticVoices.Count);
     }
 
-    public static TelemetryContext BuildTelemetryContext(IReadOnlyDictionary<string, float>? overrides)
+    private static List<HapticActuatorSummary> BuildActuatorSummaries(
+        IReadOnlyList<ActuatorDefinition> actuators,
+        float[] peak,
+        double[] sum,
+        int sampleCount)
+    {
+        var all = new List<HapticActuatorSummary>(actuators.Count);
+        for (int i = 0; i < actuators.Count; i++)
+        {
+            float avg = sampleCount > 0 ? (float)(sum[i] / sampleCount) : 0f;
+            all.Add(new HapticActuatorSummary(
+                actuators[i].Index,
+                actuators[i].Name,
+                actuators[i].IsFront,
+                actuators[i].IsEms,
+                MathF.Round(peak[i], 4),
+                MathF.Round(avg, 4)));
+        }
+
+        return all
+            .Where(a => a.PeakIntensity > 0.001f)
+            .OrderByDescending(a => a.PeakIntensity)
+            .Take(12)
+            .ToList();
+    }
+
+    public static TelemetryContext BuildTelemetryContext(
+        IReadOnlyDictionary<string, float>? overrides,
+        LH_EventPacket? incomingPacket = null)
     {
         var ctx = new TelemetryContext();
+        if (incomingPacket.HasValue)
+        {
+            var pkt = incomingPacket.Value;
+            ctx.PopulateFromPacket(in pkt);
+        }
+
         if (overrides != null)
         {
             foreach (var kvp in overrides)
@@ -342,28 +627,200 @@ public sealed class HapticSimulationEngine
 
     public static Dictionary<string, float> CompileBindings(LhfxAsset asset, TelemetryContext context)
     {
-        var result = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-        if (asset.TelemetryBindings == null || asset.TelemetryBindings.Count == 0)
-        {
-            return result;
-        }
+        var (_, evaluated, _) = EvaluateBindingsSequential(asset, context);
+        return evaluated;
+    }
 
-        var compiler = new FastFormulaCompiler();
+    internal static (TelemetryContext Context, Dictionary<string, float> Evaluated, HashSet<string> Failed) EvaluateBindingsSequential(
+        LhfxAsset asset,
+        TelemetryContext sourceContext)
+    {
+        var evalCtx = new TelemetryContext();
+        evalCtx.CopyFrom(sourceContext);
+        var evaluated = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        var failed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (asset.TelemetryBindings == null || asset.TelemetryBindings.Count == 0)
+            return (evalCtx, evaluated, failed);
+
         foreach (var kvp in asset.TelemetryBindings)
         {
-            if (string.IsNullOrWhiteSpace(kvp.Value)) continue;
+            if (string.IsNullOrWhiteSpace(kvp.Key) || string.IsNullOrWhiteSpace(kvp.Value)) continue;
+            string cleanKey = kvp.Key.Trim().TrimStart('$');
+
+            if (TryEvaluateFormula(kvp.Value, evalCtx, out float val))
+            {
+                evaluated[cleanKey] = val;
+                evalCtx.SetVariable(cleanKey, val);
+            }
+            else
+            {
+                failed.Add(cleanKey);
+            }
+        }
+
+        return (evalCtx, evaluated, failed);
+    }
+
+    internal static bool TryEvaluateFormula(string expression, TelemetryContext context, out float value)
+    {
+        value = 0f;
+        if (string.IsNullOrWhiteSpace(expression)) return false;
+
+        var compiled = FormulaCache.GetOrAdd(expression, static expr =>
+        {
             try
             {
-                var compiled = compiler.Compile(kvp.Value);
-                result[kvp.Key] = compiled.Evaluate(context);
+                return SharedFormulaCompiler.Compile(expr).Evaluate;
             }
             catch
             {
-                // Keep simulation resilient when custom game variables appear
+                return null;
             }
-        }
-        return result;
+        });
+
+        if (compiled == null) return false;
+        float res = compiled(context);
+        if (!float.IsFinite(res)) return false;
+        value = res;
+        return true;
     }
+
+    private static float ResolveLayerParameter(
+        LhfxLayer layer,
+        string primaryKey,
+        string? aliasKey,
+        float fallback,
+        TelemetryContext evalCtx,
+        Dictionary<string, float> bindings,
+        HashSet<string> failedBindings)
+    {
+        float val = ResolveNullableLayerParameter(layer, primaryKey, aliasKey, evalCtx, bindings, failedBindings) ?? fallback;
+        return float.IsFinite(val) ? val : fallback;
+    }
+
+    private static float? ResolveNullableLayerParameter(
+        LhfxLayer layer,
+        string primaryKey,
+        string? aliasKey,
+        TelemetryContext evalCtx,
+        Dictionary<string, float> bindings,
+        HashSet<string> failedBindings)
+    {
+        float? val = null;
+        if (layer.Parameters != null)
+        {
+            if (TryReadFloatOrFormula(layer.Parameters, primaryKey, evalCtx, failedBindings, out float p))
+                val = p;
+            else if (aliasKey != null && TryReadFloatOrFormula(layer.Parameters, aliasKey, evalCtx, failedBindings, out float a))
+                val = a;
+        }
+
+        if (bindings.Count > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(layer.Id))
+            {
+                if (bindings.TryGetValue($"layers.{layer.Id}.{primaryKey}", out float lp)) return lp;
+                if (aliasKey != null && bindings.TryGetValue($"layers.{layer.Id}.{aliasKey}", out float la)) return la;
+            }
+            if (bindings.TryGetValue(primaryKey, out float gp)) return gp;
+            if (aliasKey != null && bindings.TryGetValue(aliasKey, out float ga)) return ga;
+        }
+
+        return val;
+    }
+
+    private static bool TryReadFloatOrFormula(
+        Dictionary<string, object> parameters,
+        string key,
+        TelemetryContext evalCtx,
+        HashSet<string> failedBindings,
+        out float value)
+    {
+        value = 0f;
+        if (!parameters.TryGetValue(key, out object? raw) || raw is null) return false;
+
+        if (raw is JsonElement je)
+        {
+            if (je.ValueKind == JsonValueKind.Number && je.TryGetDouble(out double d))
+            {
+                value = (float)d;
+                return double.IsFinite(d);
+            }
+            if (je.ValueKind == JsonValueKind.String)
+                return ParseOrEvaluateString(je.GetString(), evalCtx, failedBindings, out value);
+            return false;
+        }
+
+        if (raw is string s) return ParseOrEvaluateString(s, evalCtx, failedBindings, out value);
+        if (raw is float f) { value = f; return float.IsFinite(f); }
+        if (raw is double db) { value = (float)db; return double.IsFinite(db); }
+        if (raw is int iv) { value = iv; return true; }
+        if (raw is long lv) { value = lv; return true; }
+        if (raw is decimal dec) { value = (float)dec; return true; }
+        return ParseOrEvaluateString(raw.ToString(), evalCtx, failedBindings, out value);
+    }
+
+    private static bool ParseOrEvaluateString(
+        string? raw,
+        TelemetryContext evalCtx,
+        HashSet<string> failedBindings,
+        out float value)
+    {
+        value = 0f;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim();
+        if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+        {
+            value = parsed;
+            return float.IsFinite(parsed);
+        }
+
+        foreach (var bad in failedBindings)
+        {
+            if (trimmed.Contains(bad, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return TryEvaluateFormula(trimmed, evalCtx, out value);
+    }
+
+    internal static LH_WaveShape ParseWaveShape(Dictionary<string, object>? parameters)
+    {
+        if (parameters == null || !parameters.TryGetValue("wave_shape", out var raw) || raw is null)
+            return LH_WaveShape.Sine;
+        string? s = raw is JsonElement je && je.ValueKind == JsonValueKind.String ? je.GetString() : raw.ToString();
+        return s?.Trim().ToLowerInvariant() switch
+        {
+            "triangle" => LH_WaveShape.Triangle,
+            "square" => LH_WaveShape.Square,
+            "noise" => LH_WaveShape.Noise,
+            "impulse" => LH_WaveShape.Impulse,
+            _ => LH_WaveShape.Sine
+        };
+    }
+
+    private static LH_ZoneHint ResolveLayerZone(LhfxLayer layer, Vector3 pos)
+    {
+        if (!string.IsNullOrWhiteSpace(layer.ZoneHint) &&
+            Enum.TryParse<LH_ZoneHint>(layer.ZoneHint.Trim(), ignoreCase: true, out var parsed) &&
+            Enum.IsDefined(parsed))
+        {
+            return parsed;
+        }
+        return new LibreHaptics.Common.Coordinates.TcsVector3(pos.X, pos.Y, pos.Z).DetermineZoneHint();
+    }
+
+    private static LH_BusID MapBus(string? targetBus) =>
+        (targetBus?.Trim().ToUpperInvariant()) switch
+        {
+            "CRITICAL_IMPACT" => LH_BusID.CriticalImpact,
+            "WEAPON_RECOIL" => LH_BusID.WeaponRecoil,
+            "ENVIRONMENT" => LH_BusID.Environment,
+            "PLAYER_VITALS" => LH_BusID.PlayerVitals,
+            "UI_FEEDBACK" => LH_BusID.UiFeedback,
+            _ => LH_BusID.CriticalImpact
+        };
 
     public static float ComputeTotalDurationMs(LhfxAsset asset)
     {
@@ -397,17 +854,38 @@ public sealed class HapticSimulationEngine
         LhfxLayer? layer,
         float tMs,
         float totalDurationMs,
-        Vector3? incomingPosition)
+        Vector3? incomingPosition) =>
+        ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, incomingPosition, null, null, null);
+
+    private static Vector3 ResolveSpatialPosition(
+        LhfxAsset asset,
+        LhfxLayer? layer,
+        float tMs,
+        float totalDurationMs,
+        Vector3? incomingPosition,
+        TelemetryContext? evalCtx,
+        Dictionary<string, float>? bindings,
+        HashSet<string>? failedBindings)
     {
         if (layer?.Parameters != null &&
-            layer.Parameters.ContainsKey("pos_x") &&
-            layer.Parameters.ContainsKey("pos_y") &&
-            layer.Parameters.ContainsKey("pos_z"))
+            (layer.Parameters.ContainsKey("pos_x") || layer.Parameters.ContainsKey("pos_y") || layer.Parameters.ContainsKey("pos_z")))
         {
+            Vector3 fallbackPos = asset.Spatial?.DefaultPosition is { } dpBase
+                ? new Vector3(dpBase.X, dpBase.Y, dpBase.Z)
+                : (incomingPosition ?? new Vector3(0f, 0f, 1f));
+
+            if (evalCtx != null && bindings != null && failedBindings != null)
+            {
+                return new Vector3(
+                    Math.Clamp(ResolveLayerParameter(layer, "pos_x", null, fallbackPos.X, evalCtx, bindings, failedBindings), -2f, 2f),
+                    Math.Clamp(ResolveLayerParameter(layer, "pos_y", null, fallbackPos.Y, evalCtx, bindings, failedBindings), -2f, 2f),
+                    Math.Clamp(ResolveLayerParameter(layer, "pos_z", null, fallbackPos.Z, evalCtx, bindings, failedBindings), -1f, 1f));
+            }
+
             return new Vector3(
-                GetParamFloat(layer.Parameters, "pos_x", 0f),
-                GetParamFloat(layer.Parameters, "pos_y", 0f),
-                GetParamFloat(layer.Parameters, "pos_z", 1f));
+                GetParamFloat(layer.Parameters, "pos_x", fallbackPos.X),
+                GetParamFloat(layer.Parameters, "pos_y", fallbackPos.Y),
+                GetParamFloat(layer.Parameters, "pos_z", fallbackPos.Z));
         }
 
         if (asset.Spatial?.Keyframes is { Count: >= 2 } kfs)
@@ -443,9 +921,7 @@ public sealed class HapticSimulationEngine
     public static float? GetNullableParamFloat(Dictionary<string, object>? parameters, string key)
     {
         if (parameters == null || !parameters.TryGetValue(key, out object? raw) || raw is null)
-        {
             return null;
-        }
 
         if (raw is JsonElement je)
         {

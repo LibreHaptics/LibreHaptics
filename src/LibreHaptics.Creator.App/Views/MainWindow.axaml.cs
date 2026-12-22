@@ -37,6 +37,13 @@ public partial class MainWindow : Window
 
         // Keyboard shortcuts (HotKeyGesture is unavailable on MenuItem in Avalonia 12)
         AddHandler(KeyDownEvent, OnGlobalKeyDown, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        Closed += (_, _) =>
+        {
+            if (DataContext is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        };
     }
 
     /// <summary>Opens the help window (F1), created lazily.</summary>

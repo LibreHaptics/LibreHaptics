@@ -34,6 +34,18 @@ namespace LibreHaptics.Creator.App.Rendering.Overlays
         public static List<ActuatorDefinition> CreateBhapticsTactosyArms() =>
             HardwareTopologyPresets.CreateBhapticsTactosyArms();
 
+        public static List<ActuatorDefinition> CreateBhapticsTactosyLeft() =>
+            HardwareTopologyPresets.CreateBhapticsTactosyArm(isLeft: true);
+
+        public static List<ActuatorDefinition> CreateBhapticsTactosyRight() =>
+            HardwareTopologyPresets.CreateBhapticsTactosyArm(isLeft: false);
+
+        public static List<ActuatorDefinition> CreateBhapticsTactosy2Left() =>
+            HardwareTopologyPresets.CreateBhapticsTactosy2Arm(isLeft: true);
+
+        public static List<ActuatorDefinition> CreateBhapticsTactosy2Right() =>
+            HardwareTopologyPresets.CreateBhapticsTactosy2Arm(isLeft: false);
+
         public static List<ActuatorDefinition> CreateBhapticsTactosyHands() =>
             HardwareTopologyPresets.CreateBhapticsTactosyHands();
 

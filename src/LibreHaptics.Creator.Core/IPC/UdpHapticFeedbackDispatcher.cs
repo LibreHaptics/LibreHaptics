@@ -19,11 +19,13 @@ namespace LibreHaptics.Creator.Core.IPC
     /// </summary>
     public sealed class UdpHapticFeedbackDispatcher : IHapticFeedbackDispatcher
     {
+        private const int MaxTrackedActiveHashes = 64;
+
         private readonly object _lock = new();
+        private readonly System.Collections.Generic.HashSet<uint> _activeEffectHashes = new();
         private Socket? _socket;
         private IPEndPoint? _endpoint;
         private uint _sequence;
-        private uint _lastNonZeroEffectHash;
         private bool _disposed;
 
         public string Host { get; private set; }
@@ -117,9 +119,16 @@ namespace LibreHaptics.Creator.Core.IPC
                     MemoryMarshal.Write(buffer, in packetCopy);
                     int sent = _socket.SendTo(buffer, SocketFlags.None, _endpoint);
                     bool ok = sent == LH_EventPacket.PacketSizeBytes;
-                    if (ok && packetCopy.effect_hash != 0u && (packetCopy.flags & LH_Flags.StopByHash) == 0)
+                    if (ok && packetCopy.effect_hash != 0u)
                     {
-                        _lastNonZeroEffectHash = packetCopy.effect_hash;
+                        if ((packetCopy.flags & LH_Flags.StopByHash) != 0)
+                        {
+                            _activeEffectHashes.Remove(packetCopy.effect_hash);
+                        }
+                        else if (_activeEffectHashes.Count < MaxTrackedActiveHashes)
+                        {
+                            _activeEffectHashes.Add(packetCopy.effect_hash);
+                        }
                     }
                     return ok;
                 }
@@ -139,20 +148,30 @@ namespace LibreHaptics.Creator.Core.IPC
         {
             if (!IsConnected && !TryConnect()) return;
 
-            uint lastHash;
+            uint[] snapshot;
             lock (_lock)
             {
-                lastHash = _lastNonZeroEffectHash;
-                _lastNonZeroEffectHash = 0u;
+                snapshot = _activeEffectHashes.Count > 0
+                    ? new uint[_activeEffectHashes.Count]
+                    : Array.Empty<uint>();
+                if (snapshot.Length > 0)
+                {
+                    _activeEffectHashes.CopyTo(snapshot);
+                    _activeEffectHashes.Clear();
+                }
             }
 
             var stopPreview = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
             SendPacket(in stopPreview);
 
-            if (lastHash != 0u && lastHash != SafeHapticIpcClient.CreatorPreviewEffectHash)
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                var stopLast = LH_EventPacket.CreateStopByHash(lastHash, asControlPacket: false);
-                SendPacket(in stopLast);
+                uint hash = snapshot[i];
+                if (hash != 0u && hash != SafeHapticIpcClient.CreatorPreviewEffectHash)
+                {
+                    var stopLayer = LH_EventPacket.CreateStopByHash(hash, asControlPacket: false);
+                    SendPacket(in stopLayer);
+                }
             }
         }
 

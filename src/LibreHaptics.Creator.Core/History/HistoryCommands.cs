@@ -191,8 +191,15 @@ namespace LibreHaptics.Creator.Core.History
                     _layer.Envelope.CurveType = (string)value;
                     break;
                 default:
-                    if (_layer.Parameters != null)
+                    if (value == null)
+                    {
+                        _layer.Parameters?.Remove(_property);
+                    }
+                    else
+                    {
+                        _layer.Parameters ??= new Dictionary<string, object>();
                         _layer.Parameters[_property] = value;
+                    }
                     break;
             }
         }

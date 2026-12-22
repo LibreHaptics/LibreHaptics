@@ -5,11 +5,16 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LibreHaptics.Common.ABI;
+using LibreHaptics.Core.LHFX.Compiler;
+using LibreHaptics.Loom.Envelopes;
 using LibreHaptics.Loom.Splines;
 using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.Core.LHFX.Serialization;
@@ -25,12 +30,17 @@ using LibreHaptics.Creator.Core.Safety;
 
 namespace LibreHaptics.Creator.App.ViewModels
 {
-    public sealed partial class MainWindowViewModel : ViewModelBase
+    public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
     {
         private readonly HistoryManager _history = new();
         private readonly IHapticFeedbackDispatcher _ipcClient;
         private readonly AutoHapticFeedbackDispatcher? _autoDispatcher;
+        private readonly SafeHapticIpcClient? _shmDirectClient;
         private readonly StudioSafetyInterceptor _safetyInterceptor = new();
+        private readonly FastFormulaCompiler _previewFormulaCompiler = new();
+        private readonly Dictionary<string, Func<TelemetryContext, float>?> _previewFormulaCache = new(StringComparer.Ordinal);
+        private readonly DispatcherTimer _telemetryPollTimer;
+        private bool _disposed;
 
         public ViewportViewModel ViewportVM { get; }
         public TimelineViewModel TimelineVM { get; }
@@ -54,6 +64,24 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         [ObservableProperty]
         private bool _isIpcConnected;
+
+        [ObservableProperty]
+        private bool _hasLiveTelemetry;
+
+        [ObservableProperty]
+        private string _liveTelemetrySummary = string.Empty;
+
+        [ObservableProperty]
+        private string _liveTelemetryHardwareLabel = "None";
+
+        [ObservableProperty]
+        private byte _liveTelemetrySaturationPct;
+
+        [ObservableProperty]
+        private byte _liveTelemetryBatteryPct;
+
+        [ObservableProperty]
+        private float _liveTelemetryLatencyMs;
 
         [ObservableProperty]
         private bool _isEmergencyStopped;
@@ -89,6 +117,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 _ipcClient = customDispatcher;
                 _autoDispatcher = customDispatcher as AutoHapticFeedbackDispatcher;
+                _shmDirectClient = customDispatcher as SafeHapticIpcClient;
             }
             else
             {
@@ -98,6 +127,12 @@ namespace LibreHaptics.Creator.App.ViewModels
                     LH_IpcConstants.DefaultUdpPort);
                 _ipcClient = _autoDispatcher;
             }
+
+            _telemetryPollTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(250)
+            };
+            _telemetryPollTimer.Tick += (_, _) => PollLiveTelemetry();
 
             ViewportVM = new ViewportViewModel();
             TimelineVM = new TimelineViewModel(_history);
@@ -201,6 +236,11 @@ namespace LibreHaptics.Creator.App.ViewModels
                 if (layer != null) TimelineVM.NotifyLayerRenamed(layer);
             };
 
+            InspectorVM.ApplyViewportBallisticsRequested += (s, e) =>
+            {
+                ApplyViewportBallisticsToSelectedLayer();
+            };
+
             ViewportVM.ViewportParametersChanged += (s, e) =>
             {
                 SendPreviewFrame();
@@ -233,12 +273,9 @@ namespace LibreHaptics.Creator.App.ViewModels
                     {
                         _safetyInterceptor.ResetWatchdog();
                     }
-                    else if (_wasPreviewActive && _ipcClient.IsConnected)
+                    else if (_activePreviewLayerZones.Count > 0 && _ipcClient.IsConnected)
                     {
-                        var stopPkt = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
-                        _ipcClient.SendPacket(in stopPkt);
-                        _wasPreviewActive = false;
-                        _lastPreviewZone = null;
+                        StopAllActivePreviewLayers();
                     }
                 }
             };
@@ -293,6 +330,8 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             IsIpcConnected = _ipcClient.TryConnect();
             UpdateTransportStatusMessage();
+            PollLiveTelemetry();
+            _telemetryPollTimer.Start();
 
             L10n.PropertyChanged += (s, e) =>
             {
@@ -428,8 +467,94 @@ namespace LibreHaptics.Creator.App.ViewModels
         private bool _isUpdatingPreview;
         private bool _isCommittingSimpleMotors;
         private float _lastPreviewTimeMs;
-        private bool _wasPreviewActive;
-        private LH_ZoneHint? _lastPreviewZone;
+        private readonly Dictionary<uint, LH_ZoneHint> _activePreviewLayerZones = new();
+
+        /// <summary>
+        /// Polls back-channel compositor telemetry from 128 KB SHM (offset 0x1FF00) and updates status bar properties.
+        /// </summary>
+        public void PollLiveTelemetry()
+        {
+            LH_DeviceTelemetry tel = default;
+            bool ok = false;
+            if (_autoDispatcher != null)
+            {
+                ok = _autoDispatcher.TryGetTelemetry(out tel);
+            }
+            else if (_shmDirectClient != null)
+            {
+                ok = _shmDirectClient.TryGetTelemetry(out tel);
+            }
+
+            if (ok && ShmTelemetryFormatter.IsPopulated(in tel))
+            {
+                HasLiveTelemetry = true;
+                LiveTelemetryHardwareLabel = ShmTelemetryFormatter.FormatHardwareMask(tel.active_hardware_mask);
+                LiveTelemetrySaturationPct = tel.mixer_saturation_pct;
+                LiveTelemetryBatteryPct = tel.battery_charge_pct;
+                LiveTelemetryLatencyMs = tel.estimated_output_latency_ms;
+                LiveTelemetrySummary = ShmTelemetryFormatter.FormatCompactSummary(in tel);
+            }
+            else
+            {
+                HasLiveTelemetry = false;
+                LiveTelemetrySummary = string.Empty;
+                LiveTelemetryHardwareLabel = "None";
+                LiveTelemetrySaturationPct = 0;
+                LiveTelemetryBatteryPct = 0;
+                LiveTelemetryLatencyMs = 0f;
+            }
+        }
+
+        private void ApplyViewportBallisticsToSelectedLayer()
+        {
+            var layer = TimelineVM.SelectedLayer;
+            if (layer == null || !string.Equals(layer.Modality, "vibro", StringComparison.OrdinalIgnoreCase))
+            {
+                layer = TimelineVM.Layers.FirstOrDefault(l => string.Equals(l.Modality, "vibro", StringComparison.OrdinalIgnoreCase) && l.Enabled && !l.IsMuted)
+                    ?? TimelineVM.Layers.FirstOrDefault();
+            }
+            if (layer == null) return;
+
+            var entry = ViewportVM.GetHitPosition();
+            var exitDir = ViewportVM.HasBallisticSolution
+                ? ViewportVM.LastBallisticDirection
+                : new System.Numerics.Vector3(0f, 0f, -1f);
+            float depth = ViewportVM.HasBallisticSolution && ViewportVM.LastBallisticNormalizedDepth > 0.001f
+                ? ViewportVM.LastBallisticNormalizedDepth
+                : 0.75f;
+
+            var oldParams = CloneParametersDictionary(layer.Parameters);
+            var targetLayer = layer;
+            var cmd = new DelegateCommand(
+                $"Apply 3D ballistics to {targetLayer.Id}",
+                execute: () =>
+                {
+                    targetLayer.Parameters ??= new Dictionary<string, object>();
+                    targetLayer.Parameters["penetration_depth"] = MathF.Round(depth, 3);
+                    targetLayer.Parameters["exit_dir_x"] = MathF.Round(exitDir.X, 3);
+                    targetLayer.Parameters["exit_dir_y"] = MathF.Round(exitDir.Y, 3);
+                    targetLayer.Parameters["exit_dir_z"] = MathF.Round(exitDir.Z, 3);
+                },
+                undo: () =>
+                {
+                    targetLayer.Parameters = CloneParametersDictionary(oldParams);
+                });
+
+            _history.ExecuteCommand(cmd);
+            InspectorVM.BindLayer(targetLayer);
+            StatusMessage = string.Format(L10n.Get("msg.ballistics_applied"), targetLayer.Id, depth, entry.Z >= 0f ? "front" : "back");
+        }
+
+        private void StopAllActivePreviewLayers()
+        {
+            if (_activePreviewLayerZones.Count == 0) return;
+            foreach (var hash in _activePreviewLayerZones.Keys.ToList())
+            {
+                var stopPkt = LH_EventPacket.CreateStopByHash(hash, asControlPacket: false);
+                _ipcClient.SendPacket(in stopPkt);
+            }
+            _activePreviewLayerZones.Clear();
+        }
 
         private void SetupDemoCutOnTimeline()
         {
@@ -1126,23 +1251,16 @@ namespace LibreHaptics.Creator.App.ViewModels
                     ViewportVM.SetHitPosition(animPos);
                 }
 
-                // Evaluate multi-step frames from active layers at CurrentTimeMs.
+                // Evaluate multi-step frames for 2D grid live preview highlight.
                 Dictionary<int, float>? liveOverlayMotors = null;
-                LH_ZoneHint previewZone = LH_ZoneHint.Torso;
-                if (EvaluateActiveMotorFramesAtTime(TimelineVM.CurrentTimeMs, ViewportVM.SelectedOverlayId, out var frameMotors, out var framePos, out float frameSpread, out var frameZone))
+                if (EvaluateActiveMotorFramesAtTime(TimelineVM.CurrentTimeMs, ViewportVM.SelectedOverlayId, out var frameMotors, out var framePos, out float frameSpread, out _))
                 {
                     liveOverlayMotors = frameMotors;
-                    previewZone = frameZone;
                     if (TimelineVM.IsPlaying)
                     {
                         ViewportVM.SetHitPosition(framePos);
                         ViewportVM.SpreadRadius = frameSpread;
                     }
-                }
-                else
-                {
-                    previewZone = new LibreHaptics.Common.Coordinates.TcsVector3(
-                        ViewportVM.HitX, ViewportVM.HitY, ViewportVM.HitZ).DetermineZoneHint();
                 }
 
                 if (ViewportVM.IsSimpleGridMode)
@@ -1175,41 +1293,260 @@ namespace LibreHaptics.Creator.App.ViewModels
                     TimelineVM.Stop();
                 }
 
-                float sharpness = TelemetryVM.CalculatedSharpness;
-                float freq = TelemetryVM.CalculatedFreq;
+                // Build live TelemetryContext (game + packet variables + current TCS hit point + asset bindings).
+                var evalCtx = new TelemetryContext();
+                TelemetryVM.CopyContextInto(evalCtx);
+                evalCtx.SetVariable("pos_x", hitPos.X);
+                evalCtx.SetVariable("pos_y", hitPos.Y);
+                evalCtx.SetVariable("pos_z", hitPos.Z);
+                var evaluatedBindings = EvaluatePreviewBindings(_currentProject.Asset, evalCtx);
 
-                if (_ipcClient.IsConnected && safeEnergy > 0.001f)
+                float fallbackSharpness = TelemetryVM.CalculatedSharpness;
+                float fallbackFreq = TelemetryVM.CalculatedFreq;
+                var currentFrameActive = new Dictionary<uint, LH_ZoneHint>();
+                bool anyActiveEms = false;
+                bool anyActiveVibro = false;
+                float peakActiveSharpness = fallbackSharpness;
+
+                bool anySolo = TimelineVM.HasAnySoloLayer;
+                float tMs = TimelineVM.CurrentTimeMs;
+
+                // Per-layer independent live preview dispatch (matches Player multi-voice ReplaceByHash/StopByHash).
+                foreach (var layer in TimelineVM.Layers)
                 {
-                    if (_wasPreviewActive && _lastPreviewZone.HasValue && _lastPreviewZone.Value != previewZone)
+                    if (!layer.Enabled || layer.IsMuted) continue;
+                    if (anySolo && !layer.IsSolo) continue;
+
+                    float localTime = tMs - layer.TimeOffsetMs;
+                    if (localTime < 0.0f) continue;
+
+                    var p = layer.Parameters;
+                    string modality = layer.Modality ?? "vibro";
+                    bool isEms = string.Equals(modality, "ems", StringComparison.OrdinalIgnoreCase);
+                    bool isVibro = string.Equals(modality, "vibro", StringComparison.OrdinalIgnoreCase);
+                    if (!isEms && !isVibro) continue;
+
+                    float durScale = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "duration_scale", null, 1.0f, evalCtx, evaluatedBindings),
+                        0.05f, 10.0f);
+
+                    float baseIntensity = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "intensity", "energy", 0.8f, evalCtx, evaluatedBindings),
+                        0.0f, 1.5f);
+
+                    float layerEnergy = 0f;
+                    float resolvedDecayMs = 45f;
+                    System.Numerics.Vector3 layerPos = hitPos;
+                    float layerSpread = ViewportVM.SpreadRadius;
+                    LH_ZoneHint layerZone;
+
+                    if (SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var frames))
                     {
-                        var stopPrev = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
-                        _ipcClient.SendPacket(in stopPrev);
+                        float frameDur = SimpleMotorFrameCodec.ComputeTotalDurationMs(frames);
+                        if (localTime > frameDur + 0.01f) continue;
+                        if (!SimpleMotorFrameCodec.EvaluateMotorsAtLocalTime(layer, localTime, out var motorMap) || motorMap.Count == 0)
+                            continue;
+
+                        float peakMotor = 0f;
+                        foreach (float mv in motorMap.Values)
+                        {
+                            if (mv > peakMotor) peakMotor = mv;
+                        }
+                        layerEnergy = peakMotor * TelemetryVM.CalculatedEnergy;
+                        resolvedDecayMs = 45f;
+
+                        string matchOverlay = layer.DeviceFilter?.FirstOrDefault() ?? ViewportVM.SelectedOverlayId;
+                        var topology = HardwareOverlayDefinitions.CreateById(matchOverlay);
+                        var byIdx = topology.ToDictionary(a => a.Index);
+                        System.Numerics.Vector3 sum = System.Numerics.Vector3.Zero;
+                        float wSum = 0f;
+                        foreach (var kv in motorMap)
+                        {
+                            if (kv.Value > 0.005f && byIdx.TryGetValue(kv.Key, out var act))
+                            {
+                                sum += act.PositionTcs * kv.Value;
+                                wSum += kv.Value;
+                            }
+                        }
+                        if (wSum > 0f) layerPos = sum / wSum;
+                    }
+                    else
+                    {
+                        var env = layer.Envelope ?? new LhfxEnvelope();
+                        float attackMs = Math.Max(0f, env.AttackMs * durScale);
+                        float rawDecay = ResolvePreviewParam(layer.Id, p, "decay_ms", null, Math.Max(1f, env.DecayMs), evalCtx, evaluatedBindings);
+                        float decayMs = Math.Max(1f, rawDecay * durScale);
+                        float releaseMs = Math.Max(0f, env.ReleaseMs * durScale);
+                        float envDur = Math.Max(1f, attackMs + decayMs + releaseMs);
+                        if (localTime > envDur + 0.01f) continue;
+
+                        float adsrGain = EnvelopeCalculator.CalculateAdsrGain(
+                            localTime,
+                            attackMs,
+                            decayMs,
+                            env.SustainLevel,
+                            releaseMs,
+                            EnvelopeCalculator.ParseCurveType(env.CurveType));
+                        layerEnergy = baseIntensity * adsrGain * TelemetryVM.CalculatedEnergy;
+                        resolvedDecayMs = Math.Clamp(decayMs, 25f, 120f);
+
+                        if (p != null && (p.ContainsKey("pos_x") || p.ContainsKey("pos_y") || p.ContainsKey("pos_z")))
+                        {
+                            layerPos = new System.Numerics.Vector3(
+                                ResolvePreviewParam(layer.Id, p, "pos_x", null, hitPos.X, evalCtx, evaluatedBindings),
+                                ResolvePreviewParam(layer.Id, p, "pos_y", null, hitPos.Y, evalCtx, evaluatedBindings),
+                                ResolvePreviewParam(layer.Id, p, "pos_z", null, hitPos.Z, evalCtx, evaluatedBindings));
+                        }
                     }
 
-                    LH_Flags modalityFlags = ResolvePreviewModalityFlags();
-                    var packet = LH_EventPacket.CreateKinetic(
-                        hitPos,
-                        safeEnergy,
-                        sharpness,
-                        freq,
-                        decayMs: 45f,
-                        spreadRadius: ViewportVM.SpreadRadius,
-                        bus: LH_BusID.UiFeedback,
-                        zone: previewZone,
-                        flags: LH_Flags.BypassLimiter | LH_Flags.ActiveBraking | LH_Flags.ReplaceByHash | modalityFlags,
-                        effectHash: SafeHapticIpcClient.CreatorPreviewEffectHash);
+                    if (layerEnergy <= 0.001f) continue;
+                    if (timeoutReached && TimelineVM.IsPlaying) continue;
 
-                    _ipcClient.SendPacket(in packet);
-                    _wasPreviewActive = true;
-                    _lastPreviewZone = previewZone;
+                    if (isEms)
+                    {
+                        int pwUs = Math.Clamp((int)MathF.Round(ResolvePreviewParam(layer.Id, p, "pulse_width_us", null, 180f, evalCtx, evaluatedBindings)), 20, 500);
+                        var (safeLayerEms, _, _) = _safetyInterceptor.ValidateEmsPulse(layerEnergy, pwUs);
+                        layerEnergy = safeLayerEms;
+                        anyActiveEms = true;
+                    }
+                    else
+                    {
+                        anyActiveVibro = true;
+                    }
+
+                    layerSpread = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "spread_radius", "spread", ViewportVM.SpreadRadius, evalCtx, evaluatedBindings),
+                        0.01f, 2.50f);
+                    float layerSharpness = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "sharpness", null, fallbackSharpness, evalCtx, evaluatedBindings),
+                        0f, 1f);
+                    float layerFreq = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "base_freq_hz", "frequency_hz", fallbackFreq, evalCtx, evaluatedBindings),
+                        10f, 400f);
+                    float layerGlide = Math.Clamp(
+                        ResolvePreviewParam(layer.Id, p, "freq_glide_hz", null, 0f, evalCtx, evaluatedBindings),
+                        -300f, 300f);
+                    LH_WaveShape waveShape = ParseWaveShapeParam(p);
+                    bool activeBraking = ReadBoolParam(p, "active_braking", fallback: true);
+                    bool allowEms = ReadBoolParam(p, "allow_ems", fallback: false);
+
+                    if (!string.IsNullOrWhiteSpace(layer.ZoneHint) &&
+                        Enum.TryParse<LH_ZoneHint>(layer.ZoneHint.Trim(), ignoreCase: true, out var explicitZone) &&
+                        Enum.IsDefined(explicitZone))
+                    {
+                        layerZone = explicitZone;
+                    }
+                    else
+                    {
+                        layerZone = new LibreHaptics.Common.Coordinates.TcsVector3(layerPos.X, layerPos.Y, layerPos.Z).DetermineZoneHint();
+                    }
+
+                    peakActiveSharpness = Math.Max(peakActiveSharpness, layerSharpness);
+
+                    LH_Flags flags = LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash;
+                    if (layerZone == LH_ZoneHint.Head) flags |= LH_Flags.Headshot;
+                    if (isEms)
+                    {
+                        flags |= LH_Flags.PreferEms | LH_Flags.SuppressVibro;
+                    }
+                    else
+                    {
+                        if (activeBraking) flags |= LH_Flags.ActiveBraking;
+                        flags |= allowEms ? LH_Flags.PreferEms : LH_Flags.SuppressEms;
+                    }
+
+                    uint layerHash = SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id);
+                    currentFrameActive[layerHash] = layerZone;
+
+                    if (_ipcClient.IsConnected)
+                    {
+                        if (_activePreviewLayerZones.TryGetValue(layerHash, out var prevZone) && prevZone != layerZone)
+                        {
+                            var stopPrev = LH_EventPacket.CreateStopByHash(layerHash, asControlPacket: false);
+                            _ipcClient.SendPacket(in stopPrev);
+                        }
+
+                        var packet = LH_EventPacket.CreateKinetic(
+                            layerPos,
+                            Math.Clamp(layerEnergy, 0f, 1.5f),
+                            layerSharpness,
+                            layerFreq,
+                            decayMs: resolvedDecayMs,
+                            spreadRadius: layerSpread,
+                            bus: LH_BusID.UiFeedback,
+                            zone: layerZone,
+                            flags: flags,
+                            effectHash: layerHash);
+                        packet.freq_glide_hz = layerGlide;
+                        packet.wave_shape = waveShape;
+                        _ipcClient.SendPacket(in packet);
+                    }
                 }
-                else if (_wasPreviewActive && _ipcClient.IsConnected)
+
+                // Stopped single-point drag fallback when playhead sits outside active clips.
+                if (currentFrameActive.Count == 0 && !TimelineVM.IsPlaying && safeEnergy > 0.001f)
                 {
-                    var stopPkt = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
-                    _ipcClient.SendPacket(in stopPkt);
-                    _wasPreviewActive = false;
-                    _lastPreviewZone = null;
+                    LH_ZoneHint previewZone = new LibreHaptics.Common.Coordinates.TcsVector3(
+                        hitPos.X, hitPos.Y, hitPos.Z).DetermineZoneHint();
+                    LH_Flags modalityFlags = ResolvePreviewModalityFlags();
+                    if ((modalityFlags & LH_Flags.PreferEms) != 0) anyActiveEms = true;
+                    else anyActiveVibro = true;
+
+                    uint fallbackHash = SafeHapticIpcClient.CreatorPreviewEffectHash;
+                    currentFrameActive[fallbackHash] = previewZone;
+
+                    if (_ipcClient.IsConnected)
+                    {
+                        if (_activePreviewLayerZones.TryGetValue(fallbackHash, out var prevZone) && prevZone != previewZone)
+                        {
+                            var stopPrev = LH_EventPacket.CreateStopByHash(fallbackHash, asControlPacket: false);
+                            _ipcClient.SendPacket(in stopPrev);
+                        }
+
+                        var packet = LH_EventPacket.CreateKinetic(
+                            hitPos,
+                            safeEnergy,
+                            fallbackSharpness,
+                            fallbackFreq,
+                            decayMs: 45f,
+                            spreadRadius: ViewportVM.SpreadRadius,
+                            bus: LH_BusID.UiFeedback,
+                            zone: previewZone,
+                            flags: LH_Flags.BypassLimiter | LH_Flags.ActiveBraking | LH_Flags.ReplaceByHash | modalityFlags,
+                            effectHash: fallbackHash);
+                        _ipcClient.SendPacket(in packet);
+                    }
                 }
+
+                // Stop any previously active layer voices that ended, were muted, or were soloed out.
+                if (_ipcClient.IsConnected && _activePreviewLayerZones.Count > 0)
+                {
+                    foreach (var staleHash in _activePreviewLayerZones.Keys.ToList())
+                    {
+                        if (!currentFrameActive.ContainsKey(staleHash))
+                        {
+                            var stopStale = LH_EventPacket.CreateStopByHash(staleHash, asControlPacket: false);
+                            _ipcClient.SendPacket(in stopStale);
+                        }
+                    }
+                }
+
+                _activePreviewLayerZones.Clear();
+                foreach (var kv in currentFrameActive)
+                {
+                    _activePreviewLayerZones[kv.Key] = kv.Value;
+                }
+
+                // Mirror live modality flags & sharpness into the 3D Multi-Device Routing preview.
+                ViewportVM.PreviewSharpness = peakActiveSharpness;
+                if (anyActiveEms && !anyActiveVibro)
+                    ViewportVM.PreviewPacketFlags = LH_Flags.PreferEms | LH_Flags.SuppressVibro;
+                else if (anyActiveEms)
+                    ViewportVM.PreviewPacketFlags = LH_Flags.PreferEms;
+                else if (anyActiveVibro)
+                    ViewportVM.PreviewPacketFlags = LH_Flags.SuppressEms;
+                else
+                    ViewportVM.PreviewPacketFlags = LH_Flags.None;
 
                 ViewportVM.CurrentEnergy = safeEnergy;
             }
@@ -1217,6 +1554,140 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 _isUpdatingPreview = false;
             }
+        }
+
+        private Dictionary<string, float> EvaluatePreviewBindings(LhfxAsset asset, TelemetryContext evalCtx)
+        {
+            var result = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            if (asset.TelemetryBindings == null || asset.TelemetryBindings.Count == 0)
+                return result;
+
+            foreach (var kv in asset.TelemetryBindings)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value)) continue;
+                string key = kv.Key.Trim().TrimStart('$');
+                if (TryEvalPreviewFormula(kv.Value, evalCtx, out float val))
+                {
+                    result[key] = val;
+                    evalCtx.SetVariable(key, val);
+                }
+            }
+            return result;
+        }
+
+        private float ResolvePreviewParam(
+            string layerId,
+            Dictionary<string, object>? parameters,
+            string primaryKey,
+            string? aliasKey,
+            float fallback,
+            TelemetryContext evalCtx,
+            Dictionary<string, float> bindings)
+        {
+            float val = fallback;
+            if (parameters != null)
+            {
+                if (TryReadPreviewFloatOrFormula(parameters, primaryKey, evalCtx, out float primary))
+                    val = primary;
+                else if (aliasKey != null && TryReadPreviewFloatOrFormula(parameters, aliasKey, evalCtx, out float alias))
+                    val = alias;
+            }
+
+            if (bindings.Count > 0)
+            {
+                if (bindings.TryGetValue($"layers.{layerId}.{primaryKey}", out float lp)) return lp;
+                if (aliasKey != null && bindings.TryGetValue($"layers.{layerId}.{aliasKey}", out float la)) return la;
+                if (bindings.TryGetValue(primaryKey, out float gp)) return gp;
+                if (aliasKey != null && bindings.TryGetValue(aliasKey, out float ga)) return ga;
+            }
+
+            return val;
+        }
+
+        private bool TryReadPreviewFloatOrFormula(Dictionary<string, object> parameters, string key, TelemetryContext evalCtx, out float value)
+        {
+            value = 0f;
+            if (!parameters.TryGetValue(key, out var raw) || raw == null) return false;
+            if (raw is float f) { value = float.IsFinite(f) ? f : 0f; return float.IsFinite(f); }
+            if (raw is double d) { value = (float)d; return double.IsFinite(d); }
+            if (raw is int i) { value = i; return true; }
+            if (raw is long l) { value = l; return true; }
+            if (raw is JsonElement je)
+            {
+                if (je.ValueKind == JsonValueKind.Number && je.TryGetSingle(out float jf)) { value = jf; return float.IsFinite(jf); }
+                if (je.ValueKind == JsonValueKind.String) return ParseOrEvalPreviewString(je.GetString(), evalCtx, out value);
+                return false;
+            }
+            if (raw is string s) return ParseOrEvalPreviewString(s, evalCtx, out value);
+            return false;
+        }
+
+        private bool ParseOrEvalPreviewString(string? raw, TelemetryContext evalCtx, out float value)
+        {
+            value = 0f;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string trimmed = raw.Trim();
+            if (float.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            {
+                value = parsed;
+                return float.IsFinite(parsed);
+            }
+            return TryEvalPreviewFormula(trimmed, evalCtx, out value);
+        }
+
+        private bool TryEvalPreviewFormula(string expression, TelemetryContext evalCtx, out float value)
+        {
+            value = 0f;
+            if (!_previewFormulaCache.TryGetValue(expression, out var evaluator))
+            {
+                try
+                {
+                    var compiled = _previewFormulaCompiler.Compile(expression);
+                    evaluator = compiled.Evaluate;
+                }
+                catch
+                {
+                    evaluator = null;
+                }
+                if (_previewFormulaCache.Count < 256)
+                    _previewFormulaCache[expression] = evaluator;
+            }
+
+            if (evaluator == null) return false;
+            float res = evaluator(evalCtx);
+            if (!float.IsFinite(res)) return false;
+            value = res;
+            return true;
+        }
+
+        private static LH_WaveShape ParseWaveShapeParam(Dictionary<string, object>? parameters)
+        {
+            if (parameters == null || !parameters.TryGetValue("wave_shape", out var val) || val == null)
+                return LH_WaveShape.Sine;
+            string? raw = val is JsonElement je && je.ValueKind == JsonValueKind.String ? je.GetString() : val.ToString();
+            return raw?.Trim().ToLowerInvariant() switch
+            {
+                "triangle" => LH_WaveShape.Triangle,
+                "square" => LH_WaveShape.Square,
+                "noise" => LH_WaveShape.Noise,
+                "impulse" => LH_WaveShape.Impulse,
+                _ => LH_WaveShape.Sine
+            };
+        }
+
+        private static bool ReadBoolParam(Dictionary<string, object>? parameters, string key, bool fallback)
+        {
+            if (parameters == null || !parameters.TryGetValue(key, out var val) || val == null)
+                return fallback;
+            if (val is bool b) return b;
+            if (val is JsonElement je)
+            {
+                if (je.ValueKind == JsonValueKind.True) return true;
+                if (je.ValueKind == JsonValueKind.False) return false;
+                if (je.ValueKind == JsonValueKind.String && bool.TryParse(je.GetString(), out bool pb)) return pb;
+                return fallback;
+            }
+            return bool.TryParse(val.ToString(), out bool parsed) ? parsed : fallback;
         }
 
         private LH_Flags ResolvePreviewModalityFlags()
@@ -1339,8 +1810,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         public void EmergencyKillSwitch()
         {
             _safetyInterceptor.TriggerKillSwitch();
-            _wasPreviewActive = false;
-            _lastPreviewZone = null;
+            _activePreviewLayerZones.Clear();
             _ipcClient.EmergencyStop();
             TimelineVM.Stop();
             IsEmergencyStopped = true;
@@ -1670,6 +2140,15 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 StatusMessage = string.Format(L10n.Get("msg.audio_error"), ex.Message);
             }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _telemetryPollTimer.Stop();
+            InspectorVM.Dispose();
+            _ipcClient.Dispose();
         }
     }
 }

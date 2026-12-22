@@ -162,7 +162,7 @@ namespace LibreHaptics.Tests
         public void FullSuite_RemovedFromAvailableOverlays()
         {
             Assert.DoesNotContain("full_suite", HardwareOverlayDefinitions.AllOverlayIds);
-            Assert.Equal(9, HardwareOverlayDefinitions.AllOverlayIds.Count);
+            Assert.Equal(13, HardwareOverlayDefinitions.AllOverlayIds.Count);
         }
 
         [Fact]

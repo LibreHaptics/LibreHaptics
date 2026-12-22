@@ -17,6 +17,9 @@
         <conv:ZoneHintToLabelConverter x:Key="ZoneHintToLabel"/>
         <conv:TransitionModeToLabelConverter x:Key="TransitionModeToLabel"/>
         <conv:PreviewModeToLabelConverter x:Key="PreviewModeToLabel"/>
+        <conv:ZoneFallbackModeToLabelConverter x:Key="ZoneFallbackModeToLabel"/>
+        <conv:HybridModalityModeToLabelConverter x:Key="HybridModalityModeToLabel"/>
+        <conv:WaveShapeToLabelConverter x:Key="WaveShapeToLabel"/>
     </Application.Resources>
 
     <Application.DataTemplates>

@@ -39,13 +39,23 @@ namespace LibreHaptics.Creator.Core.IPC
         /// </summary>
         public static readonly uint CreatorPreviewEffectHash = LH_EffectHash.ComputeFnv1a32("__lh_creator_live_preview__");
 
+        private const int MaxTrackedActiveHashes = 64;
+
+        /// <summary>
+        /// Computes a deterministic per-layer FNV-1a preview hash isolated from game effect IDs.
+        /// </summary>
+        public static uint ComputePreviewLayerHash(string? layerId) =>
+            string.IsNullOrWhiteSpace(layerId)
+                ? CreatorPreviewEffectHash
+                : LH_EffectHash.ComputeFnv1a32($"__lh_creator_preview__:{layerId.Trim()}");
+
         private readonly string? _customShmFilePath;
         private MemoryMappedFile? _mmf;
         private MemoryMappedViewAccessor? _accessor;
         private readonly object _lock = new();
+        private readonly System.Collections.Generic.HashSet<uint> _activeEffectHashes = new();
         private uint _ringCapacity = LH_IpcConstants.DefaultRingCapacity;
         private uint _sequence;
-        private uint _lastNonZeroEffectHash;
         private bool _disposed;
 
         public SafeHapticIpcClient(string? customShmFilePath = null)
@@ -207,9 +217,16 @@ namespace LibreHaptics.Creator.Core.IPC
                         return false;
                     }
 
-                    if (ok && packetCopy.effect_hash != 0u && (packetCopy.flags & LH_Flags.StopByHash) == 0)
+                    if (ok && packetCopy.effect_hash != 0u)
                     {
-                        _lastNonZeroEffectHash = packetCopy.effect_hash;
+                        if ((packetCopy.flags & LH_Flags.StopByHash) != 0)
+                        {
+                            _activeEffectHashes.Remove(packetCopy.effect_hash);
+                        }
+                        else if (_activeEffectHashes.Count < MaxTrackedActiveHashes)
+                        {
+                            _activeEffectHashes.Add(packetCopy.effect_hash);
+                        }
                     }
 
                     return ok;
@@ -315,26 +332,36 @@ namespace LibreHaptics.Creator.Core.IPC
         }
 
         /// <summary>
-        /// Emergency Kill-Switch: cancels all active and queued Creator preview voices (and the last
-        /// non-zero effect hash sent through this client) via ABI v1.1 <see cref="LH_Flags.StopByHash"/>.
+        /// Emergency Kill-Switch: cancels all active and queued Creator preview voices (including every
+        /// tracked per-layer non-zero effect hash sent through this client) via ABI v1.1 <see cref="LH_Flags.StopByHash"/>.
         /// </summary>
         public void EmergencyStop()
         {
-            uint lastHash;
+            uint[] snapshot;
             lock (_lock)
             {
                 if (!IsConnected || _accessor == null || _disposed) return;
-                lastHash = _lastNonZeroEffectHash;
-                _lastNonZeroEffectHash = 0u;
+                snapshot = _activeEffectHashes.Count > 0
+                    ? new uint[_activeEffectHashes.Count]
+                    : Array.Empty<uint>();
+                if (snapshot.Length > 0)
+                {
+                    _activeEffectHashes.CopyTo(snapshot);
+                    _activeEffectHashes.Clear();
+                }
             }
 
             var stopPreview = LH_EventPacket.CreateStopByHash(CreatorPreviewEffectHash, asControlPacket: false);
             SendPacket(in stopPreview);
 
-            if (lastHash != 0u && lastHash != CreatorPreviewEffectHash)
+            for (int i = 0; i < snapshot.Length; i++)
             {
-                var stopLast = LH_EventPacket.CreateStopByHash(lastHash, asControlPacket: false);
-                SendPacket(in stopLast);
+                uint hash = snapshot[i];
+                if (hash != 0u && hash != CreatorPreviewEffectHash)
+                {
+                    var stopLayer = LH_EventPacket.CreateStopByHash(hash, asControlPacket: false);
+                    SendPacket(in stopLayer);
+                }
             }
         }
 

@@ -218,65 +218,64 @@ namespace LibreHaptics.Tests
         public void MainWindowViewModel_SendPreviewFrame_SetsUiFeedbackAndEmsModalityFlags()
         {
             var recorder = new RecordingDispatcher();
-            var mainVm = new MainWindowViewModel(recorder);
+            using var mainVm = new MainWindowViewModel(recorder);
+            var primaryLayer = mainVm.TimelineVM.Layers[0];
+            uint primaryHash = SafeHapticIpcClient.ComputePreviewLayerHash(primaryLayer.Id);
 
-            // 1. Default vibro layer -> UiFeedback + BypassLimiter | SuppressEms (without PreferEms)
+            // 1. Default vibro layer -> per-layer hash + UiFeedback + BypassLimiter | ReplaceByHash | SuppressEms
             recorder.Packets.Clear();
             mainVm.TimelineVM.CurrentTimeMs = 10f;
             mainVm.ViewportVM.SetHitPosition(new Vector3(0f, 0.2f, 1f));
 
             Assert.NotEmpty(recorder.Packets);
-            var vibroPacket = recorder.Packets[^1];
+            var vibroPacket = recorder.Packets.Last(p => p.effect_hash == primaryHash && !p.flags.HasFlag(LH_Flags.StopByHash));
             Assert.Equal(LH_BusID.UiFeedback, vibroPacket.bus_id);
             Assert.True(vibroPacket.flags.HasFlag(LH_Flags.BypassLimiter));
             Assert.True(vibroPacket.flags.HasFlag(LH_Flags.SuppressEms));
             Assert.False(vibroPacket.flags.HasFlag(LH_Flags.PreferEms));
             Assert.True(vibroPacket.flags.HasFlag(LH_Flags.ReplaceByHash));
-            Assert.Equal(SafeHapticIpcClient.CreatorPreviewEffectHash, vibroPacket.effect_hash);
 
-            // 2. EMS-only active layer -> UiFeedback + BypassLimiter | ReplaceByHash | PreferEms | SuppressVibro
+            // 2. EMS-only solo layer -> stops primary vibro hash, sends EMS hash with PreferEms | SuppressVibro
             mainVm.TimelineVM.AddNewEmsLayer();
             var emsLayer = mainVm.TimelineVM.SelectedLayer!;
             emsLayer.TimeOffsetMs = 0f;
             emsLayer.IsSolo = true;
+            uint emsHash = SafeHapticIpcClient.ComputePreviewLayerHash(emsLayer.Id);
 
             recorder.Packets.Clear();
             mainVm.ViewportVM.SetHitPosition(new Vector3(-1.40f, 0.35f, 0.25f));
 
-            Assert.NotEmpty(recorder.Packets);
-            var emsPacket = recorder.Packets[^1];
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == primaryHash);
+            var emsPacket = recorder.Packets.Last(p => p.effect_hash == emsHash && !p.flags.HasFlag(LH_Flags.StopByHash));
             Assert.Equal(LH_BusID.UiFeedback, emsPacket.bus_id);
             Assert.True(emsPacket.flags.HasFlag(LH_Flags.BypassLimiter));
             Assert.True(emsPacket.flags.HasFlag(LH_Flags.ReplaceByHash));
             Assert.True(emsPacket.flags.HasFlag(LH_Flags.PreferEms));
             Assert.True(emsPacket.flags.HasFlag(LH_Flags.SuppressVibro));
             Assert.False(emsPacket.flags.HasFlag(LH_Flags.SuppressEms));
-            Assert.Equal(SafeHapticIpcClient.CreatorPreviewEffectHash, emsPacket.effect_hash);
 
-            // 3. Concurrent Vibro + EMS -> PreferEms WITHOUT SuppressVibro or SuppressEms
+            // 3. Concurrent Vibro + EMS -> independent per-layer packets dispatched simultaneously
             emsLayer.IsSolo = false;
             recorder.Packets.Clear();
             mainVm.ViewportVM.SetHitPosition(new Vector3(0.25f, 0.20f, 1.0f));
 
-            Assert.NotEmpty(recorder.Packets);
-            var hybridPacket = recorder.Packets[^1];
-            Assert.Equal(LH_BusID.UiFeedback, hybridPacket.bus_id);
-            Assert.True(hybridPacket.flags.HasFlag(LH_Flags.ReplaceByHash));
-            Assert.True(hybridPacket.flags.HasFlag(LH_Flags.PreferEms));
-            Assert.False(hybridPacket.flags.HasFlag(LH_Flags.SuppressVibro));
-            Assert.False(hybridPacket.flags.HasFlag(LH_Flags.SuppressEms));
-            Assert.Equal(SafeHapticIpcClient.CreatorPreviewEffectHash, hybridPacket.effect_hash);
+            var concurrentVibro = recorder.Packets.Last(p => p.effect_hash == primaryHash && !p.flags.HasFlag(LH_Flags.StopByHash));
+            var concurrentEms = recorder.Packets.Last(p => p.effect_hash == emsHash && !p.flags.HasFlag(LH_Flags.StopByHash));
+            Assert.True(concurrentVibro.flags.HasFlag(LH_Flags.SuppressEms));
+            Assert.True(concurrentEms.flags.HasFlag(LH_Flags.PreferEms) && concurrentEms.flags.HasFlag(LH_Flags.SuppressVibro));
 
-            // 4. Zone change emits StopByHash(CreatorPreviewEffectHash) before sending new zone packet
+            // 4. Zone change emits StopByHash for each active layer before sending new zone packets
             recorder.Packets.Clear();
             mainVm.ViewportVM.SetHitPosition(new Vector3(1.50f, 0.35f, 0.25f));
-            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == SafeHapticIpcClient.CreatorPreviewEffectHash);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == primaryHash);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == emsHash);
 
-            // 5. Stopping playback emits StopByHash(CreatorPreviewEffectHash)
+            // 5. Stopping playback emits StopByHash for all active layers
             mainVm.TimelineVM.TogglePlay();
             recorder.Packets.Clear();
             mainVm.TimelineVM.Stop();
-            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == SafeHapticIpcClient.CreatorPreviewEffectHash);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == primaryHash);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == emsHash);
         }
 
         [Fact]

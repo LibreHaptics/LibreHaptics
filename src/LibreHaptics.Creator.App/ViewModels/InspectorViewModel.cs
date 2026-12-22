@@ -10,7 +10,9 @@ using System.Linq;
 using System.Text;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using LibreHaptics.Common.ABI;
+using LibreHaptics.Core.LHFX.Compiler;
 using LibreHaptics.Creator.App.Localization;
 using LibreHaptics.Creator.Core.History;
 using LibreHaptics.Core.LHFX.Models;
@@ -40,7 +42,14 @@ namespace LibreHaptics.Creator.App.ViewModels
         /// </summary>
         public event EventHandler<LhfxLayer>? LayerIdChanged;
 
+        /// <summary>
+        /// Raised when the user clicks "Apply 3D Ballistics" in the Inspector.
+        /// MainWindowViewModel reads the viewport ballistic solution and records an undoable edit.
+        /// </summary>
+        public event EventHandler? ApplyViewportBallisticsRequested;
+
         private readonly HistoryManager? _history;
+        private readonly FastFormulaCompiler _formulaCompiler = new();
 
         private LhfxAsset? _boundAsset;
         private LhfxLayer? _boundLayer;
@@ -208,6 +217,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 "truegear_vest" => "truegear",
                 "bhaptics_tactosy_arms" => "tactosy_arms",
+                "bhaptics_tactosy_left" => "tactosy_left",
+                "bhaptics_tactosy_right" => "tactosy_right",
+                "bhaptics_tactosy2_left" => "tactosy2_left",
+                "bhaptics_tactosy2_right" => "tactosy2_right",
                 "bhaptics_tactosy_hands" => "tactosy_hands",
                 "bhaptics_tactosy_feet" => "tactosy_feet",
                 "forcetube_stock" => "forcetube",
@@ -308,7 +321,41 @@ namespace LibreHaptics.Creator.App.ViewModels
         private float _freqGlideHz = 0.0f;
 
         [ObservableProperty]
+        private string _waveShape = "sine";
+
+        [ObservableProperty]
         private bool _activeBraking = true;
+
+        // C.2 Ballistic Penetration Parameters (vibro layers)
+        [ObservableProperty]
+        private float _penetrationDepth;
+
+        [ObservableProperty]
+        private float _exitDirX;
+
+        [ObservableProperty]
+        private float _exitDirY;
+
+        [ObservableProperty]
+        private float _exitDirZ = -1.0f;
+
+        public bool HasBallisticPenetration => PenetrationDepth > 0.001f;
+
+        // Per-layer dynamic formulas (LHFX v1.1)
+        [ObservableProperty]
+        private string _intensityFormula = string.Empty;
+
+        [ObservableProperty]
+        private string _decayMsFormula = string.Empty;
+
+        [ObservableProperty]
+        private string _durationScaleFormula = string.Empty;
+
+        [ObservableProperty]
+        private string _layerFormulaValidationMessage = string.Empty;
+
+        [ObservableProperty]
+        private bool _isLayerFormulaValid = true;
 
         // EMS Parameters
         [ObservableProperty]
@@ -334,6 +381,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         public ObservableCollection<string> AvailableModalities { get; } = new() { "vibro", "ems", "thermal", "pressure" };
         public ObservableCollection<string> AvailableBuses { get; } = new() { "CRITICAL_IMPACT", "WEAPON_RECOIL", "ENVIRONMENT", "PLAYER_VITALS", "UI_FEEDBACK", "UI_AND_BODY" };
         public ObservableCollection<string> AvailableCurves { get; } = new() { "linear", "exponential_decay", "smoothstep", "logarithmic" };
+        public ObservableCollection<string> AvailableWaveShapes { get; } = new() { "sine", "triangle", "square", "noise", "impulse" };
         public ObservableCollection<string> AvailableZoneHints { get; } = new()
             { "Auto (TCS)", "Torso", "Head", "ArmLeft", "ArmRight", "HandLeft", "HandRight", "Feet" };
 
@@ -342,7 +390,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         /// IDs match HardwareOverlayDefinitions.AllOverlayIds + "All".
         /// </summary>
         public ObservableCollection<string> AvailableDevices { get; } = new()
-            { "All", "bhaptics_x40", "bhaptics_x16", "bhaptics_tactal", "tactosy_arms", "tactosy_hands", "tactosy_feet", "owo_skin", "truegear", "forcetube" };
+            { "All", "bhaptics_x40", "bhaptics_x16", "bhaptics_tactal", "tactosy_arms", "tactosy_left", "tactosy_right", "tactosy2_left", "tactosy2_right", "tactosy_hands", "tactosy_feet", "owo_skin", "truegear", "forcetube" };
 
         public ObservableCollection<DeviceFilterOption> DeviceOptions { get; } = new();
 
@@ -395,13 +443,45 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
 
             var p = layer.Parameters;
+            IntensityFormula = string.Empty;
+            DecayMsFormula = string.Empty;
+            DurationScaleFormula = string.Empty;
+            WaveShape = "sine";
+            PenetrationDepth = 0f;
+            ExitDirX = 0f;
+            ExitDirY = 0f;
+            ExitDirZ = -1.0f;
+            IsLayerFormulaValid = true;
+            LayerFormulaValidationMessage = string.Empty;
+
             if (p != null)
             {
-                if (TryGetFloat(p, "intensity", out float fInt)) Intensity = fInt;
+                if (IsStringFormulaParam(p, "intensity", out string? intExpr))
+                {
+                    IntensityFormula = intExpr!;
+                }
+                else if (TryGetFloat(p, "intensity", out float fInt))
+                {
+                    Intensity = fInt;
+                }
+
+                if (IsStringFormulaParam(p, "decay_ms", out string? decExpr))
+                    DecayMsFormula = decExpr!;
+                if (IsStringFormulaParam(p, "duration_scale", out string? durExpr))
+                    DurationScaleFormula = durExpr!;
+
                 if (TryGetFloat(p, "sharpness", out float fSh)) Sharpness = fSh;
                 if (TryGetFloat(p, "base_freq_hz", out float fFreq)) BaseFreqHz = fFreq;
                 if (TryGetFloat(p, "freq_glide_hz", out float fGlide)) FreqGlideHz = fGlide;
+                if (TryGetString(p, "wave_shape", out string? sWave) && !string.IsNullOrWhiteSpace(sWave))
+                    WaveShape = NormalizeWaveShape(sWave);
                 if (TryGetBool(p, "active_braking", out bool bBrk)) ActiveBraking = bBrk;
+
+                if (TryGetFloat(p, "penetration_depth", out float fPen)) PenetrationDepth = Math.Clamp(fPen, 0f, 1f);
+                if (TryGetFloat(p, "exit_dir_x", out float fEx)) ExitDirX = Math.Clamp(fEx, -1f, 1f);
+                if (TryGetFloat(p, "exit_dir_y", out float fEy)) ExitDirY = Math.Clamp(fEy, -1f, 1f);
+                if (TryGetFloat(p, "exit_dir_z", out float fEz)) ExitDirZ = Math.Clamp(fEz, -1f, 1f);
+
                 if (TryGetInt(p, "pulse_width_us", out int pw)) PulseWidthUs = pw;
                 if (TryGetString(p, "muscle_group_hint", out string? sMg)) MuscleGroup = sMg!;
                 if (TryGetFloat(p, "temperature_bias", out float fTb)) TemperatureBias = fTb;
@@ -412,6 +492,9 @@ namespace LibreHaptics.Creator.App.ViewModels
                 else if (TryGetFloat(p, "hold_duration_ms", out float fHd)) HoldMs = fHd;
             }
 
+            OnPropertyChanged(nameof(HasBallisticPenetration));
+            ValidateLayerFormulas(out _);
+
             // Priority/TargetBus (from asset or defaults)
             ZoneHint = string.IsNullOrWhiteSpace(layer.ZoneHint) ? "Auto (TCS)" : layer.ZoneHint;
             SyncDeviceOptionsFromLayer(layer);
@@ -419,6 +502,68 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             _isApplyingLayerChange = false;
         }
+
+        private static string NormalizeWaveShape(string? raw) => (raw?.Trim().ToLowerInvariant()) switch
+        {
+            "triangle" => "triangle",
+            "square" => "square",
+            "noise" => "noise",
+            "impulse" => "impulse",
+            _ => "sine"
+        };
+
+        private static bool IsStringFormulaParam(Dictionary<string, object> p, string key, out string? expression)
+        {
+            expression = null;
+            if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            string? str = obj as string;
+            if (str == null && obj is System.Text.Json.JsonElement je && je.ValueKind == System.Text.Json.JsonValueKind.String)
+                str = je.GetString();
+
+            if (!string.IsNullOrWhiteSpace(str) &&
+                !float.TryParse(str.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                expression = str.Trim();
+                return true;
+            }
+            return false;
+        }
+
+        private bool ValidateLayerFormulas(out (bool IntOk, bool DecOk, bool DurOk) flags)
+        {
+            bool intOk = true;
+            bool decOk = true;
+            bool durOk = true;
+            string? error = null;
+
+            if (!string.IsNullOrWhiteSpace(IntensityFormula))
+            {
+                try { _ = _formulaCompiler.Compile(IntensityFormula.Trim()); }
+                catch (Exception ex) { intOk = false; error ??= $"intensity: {ex.Message}"; }
+            }
+            if (!string.IsNullOrWhiteSpace(DecayMsFormula))
+            {
+                try { _ = _formulaCompiler.Compile(DecayMsFormula.Trim()); }
+                catch (Exception ex) { decOk = false; error ??= $"decay_ms: {ex.Message}"; }
+            }
+            if (!string.IsNullOrWhiteSpace(DurationScaleFormula))
+            {
+                try { _ = _formulaCompiler.Compile(DurationScaleFormula.Trim()); }
+                catch (Exception ex) { durOk = false; error ??= $"duration_scale: {ex.Message}"; }
+            }
+
+            flags = (intOk, decOk, durOk);
+            IsLayerFormulaValid = intOk && decOk && durOk;
+            LayerFormulaValidationMessage = IsLayerFormulaValid
+                ? (HasAnyLayerFormula() ? LocalizationService.Instance.Get("inspector.formula_valid") : string.Empty)
+                : error ?? "Invalid formula";
+            return IsLayerFormulaValid;
+        }
+
+        private bool HasAnyLayerFormula() =>
+            !string.IsNullOrWhiteSpace(IntensityFormula) ||
+            !string.IsNullOrWhiteSpace(DecayMsFormula) ||
+            !string.IsNullOrWhiteSpace(DurationScaleFormula);
 
         private static bool TryGetFloat(System.Collections.Generic.Dictionary<string, object> p, string key, out float value)
         {
@@ -513,6 +658,18 @@ namespace LibreHaptics.Creator.App.ViewModels
         }
         partial void OnCurveTypeChanged(string value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
         partial void OnFreqGlideHzChanged(float value) => SyncToBoundLayer();
+        partial void OnWaveShapeChanged(string value) => SyncToBoundLayer();
+        partial void OnPenetrationDepthChanged(float value)
+        {
+            OnPropertyChanged(nameof(HasBallisticPenetration));
+            SyncToBoundLayer();
+        }
+        partial void OnExitDirXChanged(float value) => SyncToBoundLayer();
+        partial void OnExitDirYChanged(float value) => SyncToBoundLayer();
+        partial void OnExitDirZChanged(float value) => SyncToBoundLayer();
+        partial void OnIntensityFormulaChanged(string value) => SyncToBoundLayer();
+        partial void OnDecayMsFormulaChanged(string value) => SyncToBoundLayer();
+        partial void OnDurationScaleFormulaChanged(string value) => SyncToBoundLayer();
         partial void OnPulseWidthUsChanged(int value) => SyncToBoundLayer();
         partial void OnMuscleGroupChanged(string value) => SyncToBoundLayer();
         partial void OnTemperatureBiasChanged(float value) => SyncToBoundLayer();
@@ -527,6 +684,69 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnIntensityChanged(float value) => SyncToBoundLayer();
         partial void OnSharpnessChanged(float value) => SyncToBoundLayer();
         partial void OnActiveBrakingChanged(bool value) => SyncToBoundLayer();
+
+        [RelayCommand]
+        public void ApplyBallisticsFromViewport()
+        {
+            ApplyViewportBallisticsRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        [RelayCommand]
+        public void ClearBallistics()
+        {
+            if (_boundLayer == null) return;
+            FlushPendingHistoryCommand();
+            var layer = _boundLayer;
+            layer.Parameters ??= new Dictionary<string, object>();
+
+            var oldPen = GetParameter(layer, "penetration_depth");
+            var oldX = GetParameter(layer, "exit_dir_x");
+            var oldY = GetParameter(layer, "exit_dir_y");
+            var oldZ = GetParameter(layer, "exit_dir_z");
+
+            if (_history != null && (oldPen != null || oldX != null || oldY != null || oldZ != null))
+            {
+                _history.ExecuteCommand(new DelegateCommand(
+                    $"Clear ballistics on {layer.Id}",
+                    execute: () =>
+                    {
+                        layer.Parameters?.Remove("penetration_depth");
+                        layer.Parameters?.Remove("exit_dir_x");
+                        layer.Parameters?.Remove("exit_dir_y");
+                        layer.Parameters?.Remove("exit_dir_z");
+                    },
+                    undo: () =>
+                    {
+                        layer.Parameters ??= new Dictionary<string, object>();
+                        if (oldPen != null) layer.Parameters["penetration_depth"] = oldPen;
+                        if (oldX != null) layer.Parameters["exit_dir_x"] = oldX;
+                        if (oldY != null) layer.Parameters["exit_dir_y"] = oldY;
+                        if (oldZ != null) layer.Parameters["exit_dir_z"] = oldZ;
+                    }));
+            }
+            else
+            {
+                layer.Parameters.Remove("penetration_depth");
+                layer.Parameters.Remove("exit_dir_x");
+                layer.Parameters.Remove("exit_dir_y");
+                layer.Parameters.Remove("exit_dir_z");
+            }
+
+            _isApplyingLayerChange = true;
+            try
+            {
+                PenetrationDepth = 0f;
+                ExitDirX = 0f;
+                ExitDirY = 0f;
+                ExitDirZ = -1.0f;
+                OnPropertyChanged(nameof(HasBallisticPenetration));
+            }
+            finally
+            {
+                _isApplyingLayerChange = false;
+            }
+            LayerModified?.Invoke(this, EventArgs.Empty);
+        }
 
         private void SyncToBoundLayer()
         {
@@ -547,11 +767,68 @@ namespace LibreHaptics.Creator.App.ViewModels
             CaptureLayerChange(layer, "Envelope.CurveType", layer.Envelope.CurveType, CurveType);
 
             layer.Parameters ??= new System.Collections.Generic.Dictionary<string, object>();
-            CaptureLayerChange(layer, "intensity", GetParameter(layer, "intensity"), Intensity);
+
+            ValidateLayerFormulas(out var formulaValid);
+
+            // Preserve valid dynamic formula strings on intensity instead of overwriting with numeric float.
+            string trimmedIntFormula = IntensityFormula?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(trimmedIntFormula))
+            {
+                if (formulaValid.IntOk)
+                    CaptureLayerChange(layer, "intensity", GetParameter(layer, "intensity"), trimmedIntFormula);
+            }
+            else
+            {
+                CaptureLayerChange(layer, "intensity", GetParameter(layer, "intensity"), Intensity);
+            }
+
+            string trimmedDecayFormula = DecayMsFormula?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(trimmedDecayFormula))
+            {
+                if (formulaValid.DecOk)
+                    CaptureLayerChange(layer, "decay_ms", GetParameter(layer, "decay_ms"), trimmedDecayFormula);
+            }
+            else if (layer.Parameters.ContainsKey("decay_ms"))
+            {
+                CaptureLayerChange(layer, "decay_ms", GetParameter(layer, "decay_ms"), null);
+            }
+
+            string trimmedDurScaleFormula = DurationScaleFormula?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(trimmedDurScaleFormula))
+            {
+                if (formulaValid.DurOk)
+                    CaptureLayerChange(layer, "duration_scale", GetParameter(layer, "duration_scale"), trimmedDurScaleFormula);
+            }
+            else if (layer.Parameters.ContainsKey("duration_scale"))
+            {
+                CaptureLayerChange(layer, "duration_scale", GetParameter(layer, "duration_scale"), null);
+            }
+
             CaptureLayerChange(layer, "sharpness", GetParameter(layer, "sharpness"), Sharpness);
             CaptureLayerChange(layer, "base_freq_hz", GetParameter(layer, "base_freq_hz"), BaseFreqHz);
             CaptureLayerChange(layer, "freq_glide_hz", GetParameter(layer, "freq_glide_hz"), FreqGlideHz);
+            string normalizedWave = NormalizeWaveShape(WaveShape);
+            if (layer.Parameters.ContainsKey("wave_shape") || !string.Equals(normalizedWave, "sine", StringComparison.OrdinalIgnoreCase))
+            {
+                CaptureLayerChange(layer, "wave_shape", GetParameter(layer, "wave_shape"), normalizedWave);
+            }
             CaptureLayerChange(layer, "active_braking", GetParameter(layer, "active_braking"), ActiveBraking);
+
+            if (PenetrationDepth > 0.001f)
+            {
+                CaptureLayerChange(layer, "penetration_depth", GetParameter(layer, "penetration_depth"), Math.Clamp(PenetrationDepth, 0f, 1f));
+                CaptureLayerChange(layer, "exit_dir_x", GetParameter(layer, "exit_dir_x"), Math.Clamp(ExitDirX, -1f, 1f));
+                CaptureLayerChange(layer, "exit_dir_y", GetParameter(layer, "exit_dir_y"), Math.Clamp(ExitDirY, -1f, 1f));
+                CaptureLayerChange(layer, "exit_dir_z", GetParameter(layer, "exit_dir_z"), Math.Clamp(ExitDirZ, -1f, 1f));
+            }
+            else if (layer.Parameters.ContainsKey("penetration_depth"))
+            {
+                CaptureLayerChange(layer, "penetration_depth", GetParameter(layer, "penetration_depth"), null);
+                CaptureLayerChange(layer, "exit_dir_x", GetParameter(layer, "exit_dir_x"), null);
+                CaptureLayerChange(layer, "exit_dir_y", GetParameter(layer, "exit_dir_y"), null);
+                CaptureLayerChange(layer, "exit_dir_z", GetParameter(layer, "exit_dir_z"), null);
+            }
+
             CaptureLayerChange(layer, "pulse_width_us", GetParameter(layer, "pulse_width_us"), PulseWidthUs);
             CaptureLayerChange(layer, "muscle_group_hint", GetParameter(layer, "muscle_group_hint"), MuscleGroup);
             CaptureLayerChange(layer, "temperature_bias", GetParameter(layer, "temperature_bias"), TemperatureBias);
@@ -571,12 +848,9 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             if (EqualsBoxed(oldValue, newValue)) return;
 
-            // Missing key on optional fields (DeviceFilter/ZoneHint/parameters):
-            // normalize to canonical form before comparing so the first assignment
-            // (null -> value) is also undoable.
-            // (Guard against spurious commands for modality parameters: null means missing key,
-            // so initializing with the VM default does not record an entry - see below.)
-            bool isOptionalField = property is "DeviceFilter" or "ZoneHint";
+            bool isOptionalField = property is "DeviceFilter" or "ZoneHint"
+                or "wave_shape" or "decay_ms" or "duration_scale"
+                or "penetration_depth" or "exit_dir_x" or "exit_dir_y" or "exit_dir_z";
             if (oldValue == null && !isOptionalField && property != "Id" && property != "Modality")
             {
                 // Missing modality parameter key: initialize without recording history.
@@ -653,6 +927,41 @@ namespace LibreHaptics.Creator.App.ViewModels
                     ReleaseMs = layer.Envelope.ReleaseMs;
                     CurveType = layer.Envelope.CurveType ?? "exponential_decay";
                 }
+
+                IntensityFormula = string.Empty;
+                DecayMsFormula = string.Empty;
+                DurationScaleFormula = string.Empty;
+                WaveShape = "sine";
+                PenetrationDepth = 0f;
+                ExitDirX = 0f;
+                ExitDirY = 0f;
+                ExitDirZ = -1.0f;
+
+                if (layer.Parameters != null)
+                {
+                    if (IsStringFormulaParam(layer.Parameters, "intensity", out string? intExpr))
+                        IntensityFormula = intExpr!;
+                    else if (TryGetFloat(layer.Parameters, "intensity", out float fInt))
+                        Intensity = fInt;
+
+                    if (IsStringFormulaParam(layer.Parameters, "decay_ms", out string? decExpr))
+                        DecayMsFormula = decExpr!;
+                    if (IsStringFormulaParam(layer.Parameters, "duration_scale", out string? durExpr))
+                        DurationScaleFormula = durExpr!;
+                    if (TryGetString(layer.Parameters, "wave_shape", out string? sWave) && !string.IsNullOrWhiteSpace(sWave))
+                        WaveShape = NormalizeWaveShape(sWave);
+                    if (TryGetFloat(layer.Parameters, "penetration_depth", out float fPen))
+                        PenetrationDepth = Math.Clamp(fPen, 0f, 1f);
+                    if (TryGetFloat(layer.Parameters, "exit_dir_x", out float fEx))
+                        ExitDirX = Math.Clamp(fEx, -1f, 1f);
+                    if (TryGetFloat(layer.Parameters, "exit_dir_y", out float fEy))
+                        ExitDirY = Math.Clamp(fEy, -1f, 1f);
+                    if (TryGetFloat(layer.Parameters, "exit_dir_z", out float fEz))
+                        ExitDirZ = Math.Clamp(fEz, -1f, 1f);
+                }
+
+                OnPropertyChanged(nameof(HasBallisticPenetration));
+                ValidateLayerFormulas(out _);
                 UpdateAdsrPreview();
             }
             finally
@@ -712,7 +1021,14 @@ namespace LibreHaptics.Creator.App.ViewModels
                 layer.ZoneHint = value as string;
                 return;
             }
-            if (value == null) return;
+            if (value == null)
+            {
+                if (property is "decay_ms" or "duration_scale" or "penetration_depth" or "exit_dir_x" or "exit_dir_y" or "exit_dir_z")
+                {
+                    layer.Parameters?.Remove(property);
+                }
+                return;
+            }
             switch (property)
             {
                 case "Id": layer.Id = (string)value; break;
