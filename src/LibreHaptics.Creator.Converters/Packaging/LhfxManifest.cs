@@ -10,8 +10,8 @@ using System.Text.Json.Serialization;
 namespace LibreHaptics.Creator.Converters.Packaging
 {
     /// <summary>
-    /// Model pliku manifest.json w kontenerze dystrybucyjnym .lhfxpack.
-    /// Zgodny z normatywną strukturą z specyfikacji 07 (gen. pack) i LHFX.md §8.
+    /// Model for manifest.json inside the .lhfxpack distribution container.
+    /// Matches the normative structure from spec 07 (pack generation) and LHFX.md §8.
     /// </summary>
     public sealed class LhfxManifest : IJsonOnDeserialized
     {
@@ -51,7 +51,7 @@ namespace LibreHaptics.Creator.Converters.Packaging
         public string GithubRepository { get; set; } = string.Empty;
 
         /// <summary>
-        /// Zależności paczki (pack_id wersji), opcjonalnie.
+        /// Optional pack dependencies (versioned pack_id entries).
         /// </summary>
         [JsonPropertyName("dependencies")]
         public List<string> Dependencies { get; set; } = new();

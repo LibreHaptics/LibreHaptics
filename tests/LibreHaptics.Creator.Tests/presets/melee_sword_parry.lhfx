@@ -1,0 +1,44 @@
+{
+  "lhfx_version": "1.0-RC1",
+  "metadata": {
+    "id": "melee_sword_parry",
+    "name": "Steel Sword High-Frequency Parry",
+    "author": "LibreHaptics Official Presets",
+    "version": "1.0.0",
+    "priority": 8,
+    "target_bus": "WEAPON_RECOIL",
+    "tags": ["melee", "sword", "parry", "blade"]
+  },
+  "spatial": {
+    "mode": "tcs_point",
+    "default_position": { "x": 0.6, "y": 0.5, "z": 0.8 },
+    "spread_radius": 0.05,
+    "attenuation_curve": "gaussian"
+  },
+  "telemetry_bindings": {
+    "relative_speed": "Clamp(speed_m_s / 12.0, 0.4, 1.2)"
+  },
+  "layers": [
+    {
+      "id": "steel_snap",
+      "modality": "vibro",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 0.2,
+        "decay_ms": 25.0,
+        "sustain_level": 0.0,
+        "release_ms": 0.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": "$relative_speed",
+        "sharpness": 1.0,
+        "base_freq_hz": 280.0,
+        "freq_glide_hz": -40.0,
+        "wave_shape": "triangle",
+        "active_braking": true
+      }
+    }
+  ]
+}

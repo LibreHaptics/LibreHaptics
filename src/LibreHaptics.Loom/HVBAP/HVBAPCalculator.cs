@@ -9,14 +9,14 @@ using System.Numerics;
 namespace LibreHaptics.Loom.HVBAP
 {
     /// <summary>
-    /// Silnik wektorowego panoramowania przestrzennego H-VBAP (Haptic Vector Base Amplitude Panning).
-    /// Wylicza zyski wzmocnienia dla dyskretnych siatek aktuatorów oraz gradienty heatmapy energetycznej.
+    /// H-VBAP (Haptic Vector Base Amplitude Panning) spatial panning engine.
+    /// Computes actuator array gains and energy heatmap color gradients.
     /// </summary>
     public static class HVBAPCalculator
     {
         /// <summary>
-        /// Wylicza zyski dla aktuatorów w zadanym promieniu rozproszenia.
-        /// Formuła H-VBAP: Gi = max(0.0, 1.0 - (Di / R_spread)^alpha)
+        /// Computes actuator gains within the given spread radius.
+        /// H-VBAP formula: Gi = max(0.0, 1.0 - (Di / R_spread)^alpha)
         /// </summary>
         public static void CalculateGains(
             Vector3 eventPos,
@@ -32,7 +32,7 @@ namespace LibreHaptics.Loom.HVBAP
             int count = Math.Min(actuators.Count, outputGains.Length);
             if (count == 0) return;
 
-            // Wyzerowanie reszty bufora, aby nie pozostawały stare zyski z poprzedniego wywołania
+            // Clear the rest of the buffer so stale gains from the previous call do not remain
             Array.Clear(outputGains, count, outputGains.Length - count);
 
             if (spreadRadius <= 0.001f || float.IsNaN(spreadRadius) || float.IsInfinity(spreadRadius))
@@ -71,7 +71,7 @@ namespace LibreHaptics.Loom.HVBAP
                 sumSquaredGains += gain * gain;
             }
 
-            // Opcjonalna normalizacja zachowania energii (Constant Power Panning)
+            // Optional constant-power energy normalization
             if (normalizeEnergy && sumSquaredGains > 1e-6f)
             {
                 float normFactor = 1.0f / MathF.Sqrt(sumSquaredGains);
@@ -83,8 +83,8 @@ namespace LibreHaptics.Loom.HVBAP
         }
 
         /// <summary>
-        /// Oblicza zyski H-VBAP z dodatkowym zastosowaniem zasady constant-power
-        /// dla dużych odległości (bez przycinania szczytu). Używane w Viewporcie.
+        /// Computes H-VBAP gains using constant-power normalization
+        /// without clamping peaks above 1.0. Used by the Viewport.
         /// </summary>
         public static void CalculateGainsConstantPower(
             Vector3 eventPos,
@@ -136,18 +136,18 @@ namespace LibreHaptics.Loom.HVBAP
                 float n = 1f / MathF.Sqrt(sumSquared);
                 for (int i = 0; i < count; i++)
                 {
-                    // Zachowujemy właściwości constant-power, nie przycinając powyżej 1.0
+                    // Preserve constant-power scaling without clamping above 1.0
                     outputGains[i] = outputGains[i] * n;
                 }
             }
         }
 
         /// <summary>
-        /// Rzutuje znormalizowany zysk (0.0 .. 1.0) na kolor RGBA heatmapy w Viewporcie 3D.
-        /// 0% (Spoczynek): Półprzezroczysty szary (#334455, alpha 0.3)
-        /// 1 - 35%: Błękit / Cyjan (#00E5FF)
-        /// 36 - 70%: Bursztynowy / Żółty (#FFD600)
-        /// 71 - 100%: Czysta czerwień / Błysk (#FF1744)
+        /// Maps a normalized gain (0.0 .. 1.0) to a 3D Viewport heatmap RGBA color.
+        /// 0% (Idle): Semi-transparent gray (#334455, alpha 0.3)
+        /// 1 - 35%: Light blue / cyan (#00E5FF)
+        /// 36 - 70%: Amber / yellow (#FFD600)
+        /// 71 - 100%: Bright red / flash (#FF1744)
         /// </summary>
         public static Vector4 GetHeatmapColor(float gain)
         {
@@ -159,19 +159,19 @@ namespace LibreHaptics.Loom.HVBAP
 
             if (gain < 0.35f)
             {
-                // Przejście z ciemnego cyjanu do #00E5FF (R: 0.0, G: 0.90, B: 1.0, A: 0.8)
+                // Gradient from dark cyan to #00E5FF (R: 0.0, G: 0.90, B: 1.0, A: 0.8)
                 float t = gain / 0.35f;
                 return new Vector4(0.0f, Math.Clamp(0.5f + t * 0.40f, 0f, 1f), 1.0f, 0.5f + t * 0.35f);
             }
 
             if (gain < 0.70f)
             {
-                // Przejście z cyjanu do żółci/bursztynu (#FFD600)
+                // Gradient from cyan to yellow/amber (#FFD600)
                 float t = (gain - 0.35f) / 0.35f;
                 return new Vector4(t, Math.Clamp(0.90f - t * 0.06f, 0f, 1f), 1.0f - t, 0.85f + t * 0.10f);
             }
 
-            // Przejście z żółci (#FFD600) do jaskrawej czerwieni (#FF1744)
+            // Gradient from yellow (#FFD600) to bright red (#FF1744)
             float tRed = Math.Clamp((gain - 0.70f) / 0.30f, 0.0f, 1.0f);
             return new Vector4(1.0f, Math.Clamp(0.84f - tRed * 0.75f, 0f, 1f), Math.Clamp(tRed * 0.27f, 0f, 1f), 0.95f + tRed * 0.05f);
         }

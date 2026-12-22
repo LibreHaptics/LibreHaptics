@@ -1,0 +1,22 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:LibreHaptics.Creator.App.ViewModels"
+             xmlns:loc="using:LibreHaptics.Creator.App.Localization"
+             mc:Ignorable="d" d:DesignWidth="420" d:DesignHeight="120"
+             x:Class="LibreHaptics.Creator.App.Views.SharedToolTip"
+             x:DataType="vm:HelpEntry">
+
+    <!-- Two-block tooltip: bold title + separator + description. -->
+    <Border Background="#1D2026" BorderBrush="#3A4150" BorderThickness="1" CornerRadius="6"
+            Padding="10,7" MaxWidth="340">
+        <StackPanel Spacing="5">
+            <TextBlock Text="{Binding Title}" FontWeight="Bold" Foreground="#FFFFFF"
+                       FontSize="12" TextWrapping="Wrap"/>
+            <Separator Background="#2F333D"/>
+            <TextBlock Text="{Binding Description}" Foreground="#B8C0D0"
+                       FontSize="11" TextWrapping="Wrap"/>
+        </StackPanel>
+    </Border>
+</UserControl>

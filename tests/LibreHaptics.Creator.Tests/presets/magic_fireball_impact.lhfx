@@ -1,0 +1,81 @@
+{
+  "lhfx_version": "1.0-RC1",
+  "metadata": {
+    "id": "magic_fireball_impact",
+    "name": "Elemental Fireball Direct Impact",
+    "author": "WeaVR LibreHaptics",
+    "version": "1.0.0",
+    "priority": 9,
+    "target_bus": "CRITICAL_IMPACT",
+    "tags": ["magic", "fire", "explosion", "impact"]
+  },
+  "spatial": {
+    "mode": "tcs_point",
+    "default_position": { "x": 0.0, "y": 0.2, "z": 1.0 },
+    "spread_radius": 0.35,
+    "attenuation_curve": "gaussian"
+  },
+  "telemetry_bindings": {
+    "spell_power": "Clamp(last_damage / 40.0, 0.3, 1.5)",
+    "heat_intensity": "Clamp(spell_power * 0.9, 0.2, 1.0)"
+  },
+  "layers": [
+    {
+      "id": "blast_shockwave",
+      "modality": "vibro",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 1.0,
+        "decay_ms": 180.0,
+        "sustain_level": 0.0,
+        "release_ms": 0.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": "$spell_power",
+        "sharpness": 0.4,
+        "base_freq_hz": 45.0,
+        "freq_glide_hz": -20.0,
+        "wave_shape": "noise",
+        "active_braking": false
+      }
+    },
+    {
+      "id": "plasma_burn_ems",
+      "modality": "ems",
+      "enabled": true,
+      "time_offset_ms": 10,
+      "envelope": {
+        "attack_ms": 5.0,
+        "decay_ms": 250.0,
+        "sustain_level": 0.2,
+        "release_ms": 100.0,
+        "curve_type": "linear"
+      },
+      "parameters": {
+        "intensity": "$spell_power * 0.85",
+        "pulse_width_us": 300,
+        "frequency_hz": 90.0,
+        "muscle_group_hint": "pectoral"
+      }
+    },
+    {
+      "id": "thermal_scorch",
+      "modality": "thermal",
+      "enabled": true,
+      "time_offset_ms": 30,
+      "envelope": {
+        "attack_ms": 200.0,
+        "decay_ms": 800.0,
+        "sustain_level": 0.7,
+        "release_ms": 1500.0,
+        "curve_type": "smoothstep"
+      },
+      "parameters": {
+        "temperature_bias": "$heat_intensity",
+        "ramp_rate_c_per_s": 22.0
+      }
+    }
+  ]
+}

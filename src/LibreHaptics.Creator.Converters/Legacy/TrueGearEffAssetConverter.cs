@@ -125,7 +125,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
                 if (actionType == 1)
                 {
-                    // Electrical / EMS (TrueGear v2.1: 0 = lewe ramię, 100 = prawe ramię)
+                    // Electrical / EMS (TrueGear v2.1: 0 = left arm, 100 = right arm)
                     var emsChannels = new List<int>(2);
                     foreach (int idx in indices)
                     {
@@ -137,7 +137,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
                     if (emsChannels.Count == 0)
                     {
-                        // Defensywny domyślny kanał lewego ramienia przy pustej liście indeksów
+                        // Defensive default left-arm channel when index list is empty
                         emsChannels.Add(0);
                     }
 
@@ -178,7 +178,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
                 }
                 else
                 {
-                    // Shake / Wibracja (0..19 przód Z=+1, 100..119 tył Z=-1)
+                    // Shake / Vibration (0..19 front Z=+1, 100..119 back Z=-1)
                     vibroCounter++;
                     var validPositions = new List<Vector3>();
                     var normalizedIndices = new List<int>();

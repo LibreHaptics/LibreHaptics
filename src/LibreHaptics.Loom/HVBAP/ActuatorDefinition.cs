@@ -9,12 +9,12 @@ using LibreHaptics.Common.ABI;
 namespace LibreHaptics.Loom.HVBAP
 {
     /// <summary>
-    /// Definicja pojedynczego fizycznego lub wirtualnego aktuatora w przestrzeni TCS.
+    /// Definition of a single physical or virtual actuator in TCS space.
     /// </summary>
     public sealed class ActuatorDefinition
     {
         public int Index { get; set; }
-        public string HardwareId { get; set; } = string.Empty; // np. "bhaptics_x40", "owo_skin"
+        public string HardwareId { get; set; } = string.Empty; // e.g. "bhaptics_x40", "owo_skin"
         public string Name { get; set; } = string.Empty;
         public Vector3 PositionTcs { get; set; }
         public Vector3 NormalTcs { get; set; } = Vector3.UnitZ;
@@ -22,8 +22,8 @@ namespace LibreHaptics.Loom.HVBAP
         public bool IsFront { get; set; } = true;
 
         /// <summary>
-        /// Kanał elektrostymulacji (EMS) zamiast silnika wibracyjnego.
-        /// Viewport wizualizuje go innym markerem (kwadrat/romb, inny odcień).
+        /// Electrical muscle stimulation (EMS) channel rather than a vibration motor.
+        /// The viewport renders it with a distinct marker (square/diamond, different hue).
         /// </summary>
         public bool IsEms { get; set; } = false;
 

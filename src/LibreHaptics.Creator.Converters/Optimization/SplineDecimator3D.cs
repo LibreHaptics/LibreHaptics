@@ -10,16 +10,16 @@ using LibreHaptics.Core.LHFX.Models;
 namespace LibreHaptics.Creator.Converters.Optimization
 {
     /// <summary>
-    /// Implementacja trójwymiarowego algorytmu Ramera-Douglasa-Peuckera (RDP)
-    /// do redukcji nadmiarowości klatek kluczowych i upraszczania ścieżek krzywych Catmull-Rom.
-    /// Zgodny z wymaganiem specyfikacji: redukcja do minimum punktów przy tolerancji błędu &lt; 1.5 mm.
+    /// 3D implementation of the Ramer-Douglas-Peucker (RDP) algorithm
+    /// for reducing redundant keyframes and simplifying Catmull-Rom curve paths.
+    /// Meets the specification requirement: reduce to minimal points within &lt; 1.5 mm error tolerance.
     /// </summary>
     public static class SplineDecimator3D
     {
         public const float DefaultToleranceEpsilonMeters = 0.0015f; // 1.5 mm
 
         /// <summary>
-        /// Upraszcza listę wektorów 3D eliminując punkty leżące bliżej odcinka niż epsilon.
+        /// Simplifies a list of 3D vectors by removing points closer than epsilon to the segment.
         /// </summary>
         public static List<Vector3> Decimate(IReadOnlyList<Vector3> points, float epsilon = DefaultToleranceEpsilonMeters)
         {
@@ -47,8 +47,8 @@ namespace LibreHaptics.Creator.Converters.Optimization
         }
 
         /// <summary>
-        /// Upraszcza listę klatek kluczowych LhfxKeyframe w przestrzeni 3D.
-        /// Tworzy nowe instancje klatek (deep copy), aby nie mutować źródłowych obiektów.
+        /// Simplifies a list of LhfxKeyframe instances in 3D space.
+        /// Creates new keyframe instances (deep copy) to avoid mutating the source objects.
         /// </summary>
         public static List<LhfxKeyframe> DecimateKeyframes(IReadOnlyList<LhfxKeyframe> keyframes, float epsilon = DefaultToleranceEpsilonMeters)
         {
@@ -135,7 +135,7 @@ namespace LibreHaptics.Creator.Converters.Optimization
                 return Vector3.Distance(p, a);
             }
 
-            // Rzut punktu P na odcinek AB
+            // Projection of point P onto segment AB
             float t = Vector3.Dot(p - a, ab) / abLengthSquared;
             t = Math.Clamp(t, 0.0f, 1.0f);
 

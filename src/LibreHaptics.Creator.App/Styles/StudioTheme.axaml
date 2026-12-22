@@ -1,0 +1,132 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Consistent dark DAW style for buttons and toggles -->
+    <Style Selector="Button">
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="#323746"/>
+    </Style>
+
+    <Style Selector="Button:pointerover /template/ ContentPresenter">
+        <Setter Property="Opacity" Value="0.92"/>
+    </Style>
+
+    <Style Selector="ToggleButton">
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="#323746"/>
+    </Style>
+
+    <!-- Muted, consistent cyan checked state instead of bright Fluent blue -->
+    <Style Selector="ToggleButton:checked /template/ ContentPresenter">
+        <Setter Property="Background" Value="#0D3B4D"/>
+        <Setter Property="BorderBrush" Value="#00E5FF"/>
+        <Setter Property="Foreground" Value="#E0FBFF"/>
+    </Style>
+
+    <!-- Tabs (TabControl / TabItem) for the right-hand Inspector | Telemetry panel -->
+    <Style Selector="TabControl">
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Background" Value="#181A20"/>
+    </Style>
+
+    <Style Selector="TabItem">
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="MinHeight" Value="34"/>
+        <Setter Property="Padding" Value="14,6"/>
+        <Setter Property="Foreground" Value="#8B92A2"/>
+        <Setter Property="Background" Value="#14161A"/>
+    </Style>
+
+    <Style Selector="TabItem:pointerover">
+        <Setter Property="Foreground" Value="#D6DCE8"/>
+    </Style>
+
+    <Style Selector="TabItem:selected">
+        <Setter Property="Foreground" Value="#00E5FF"/>
+        <Setter Property="Background" Value="#1A1C21"/>
+    </Style>
+
+    <!-- Collapsible Inspector sections (Expander) -->
+    <Style Selector="Expander">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="Background" Value="#16181E"/>
+        <Setter Property="BorderBrush" Value="#282C38"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="Padding" Value="10,8"/>
+    </Style>
+
+    <!-- Slim DAW sliders (without extra vertical margins) -->
+    <Style Selector="Slider">
+        <Setter Property="MinHeight" Value="22"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+
+    <!-- Compact text boxes and ComboBoxes -->
+    <Style Selector="TextBox">
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Background" Value="#121419"/>
+        <Setter Property="BorderBrush" Value="#2F3442"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Padding" Value="8,4"/>
+    </Style>
+
+    <Style Selector="ComboBox">
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Background" Value="#121419"/>
+        <Setter Property="BorderBrush" Value="#2F3442"/>
+    </Style>
+
+    <!-- Motor tiles in Simple Mode (2D Grid) -->
+    <Style Selector="ToggleButton.motorTile">
+        <Setter Property="Background" Value="#1B1F29"/>
+        <Setter Property="BorderBrush" Value="#323848"/>
+        <Setter Property="BorderThickness" Value="1.5"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Foreground" Value="#B4BCCB"/>
+        <Setter Property="Padding" Value="4"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+
+    <Style Selector="ToggleButton.motorTile:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="#242A38"/>
+        <Setter Property="BorderBrush" Value="#5C6880"/>
+    </Style>
+
+    <Style Selector="ToggleButton.motorTile:checked /template/ ContentPresenter">
+        <Setter Property="Background" Value="#152230"/>
+        <Setter Property="BorderBrush" Value="#00E5FF"/>
+        <Setter Property="Foreground" Value="#FFFFFF"/>
+    </Style>
+
+    <Style Selector="ToggleButton.motorTileEms">
+        <Setter Property="Background" Value="#201829"/>
+        <Setter Property="BorderBrush" Value="#48335C"/>
+        <Setter Property="BorderThickness" Value="1.5"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Foreground" Value="#C8B6DC"/>
+        <Setter Property="Padding" Value="4"/>
+        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+
+    <Style Selector="ToggleButton.motorTileEms:checked /template/ ContentPresenter">
+        <Setter Property="Background" Value="#4B1D6E"/>
+        <Setter Property="BorderBrush" Value="#D470FF"/>
+        <Setter Property="Foreground" Value="#FFFFFF"/>
+    </Style>
+
+    <!-- Vertical group separator for toolbars -->
+    <Style Selector="Border.toolbarDivider">
+        <Setter Property="Width" Value="1"/>
+        <Setter Property="Height" Value="18"/>
+        <Setter Property="Background" Value="#323746"/>
+        <Setter Property="Margin" Value="4,0"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+</Styles>

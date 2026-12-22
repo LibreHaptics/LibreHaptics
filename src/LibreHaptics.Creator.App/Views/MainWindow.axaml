@@ -1,0 +1,163 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibreHaptics.Creator.App.ViewModels"
+        xmlns:loc="using:LibreHaptics.Creator.App.Localization"
+        xmlns:views="using:LibreHaptics.Creator.App.Views"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="1360" d:DesignHeight="820"
+        x:Class="LibreHaptics.Creator.App.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Icon="/Assets/avalonia-logo.ico"
+        Title="{Binding WindowTitle}"
+        Background="#14161A"
+        WindowState="Maximized">
+
+    <Design.DataContext>
+        <vm:MainWindowViewModel/>
+    </Design.DataContext>
+
+    <Grid RowDefinitions="Auto,*,4,Auto,Auto">
+        <!-- 1. Menu Bar and Emergency Kill-Switch -->
+        <Border Grid.Row="0" Background="#1D2026" BorderBrush="#2F333D" BorderThickness="0,0,0,1">
+            <Grid ColumnDefinitions="*,Auto">
+                <Menu Grid.Column="0" x:Name="MainMenu">
+                    <MenuItem Header="{Binding [menu.file], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem x:Name="MenuNewProject" Header="{Binding [menu.file_new], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_new" Command="{Binding NewProjectCommand}"/>
+                        <MenuItem x:Name="MenuOpenProject" Header="{Binding [menu.file_open], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_open" />
+                        <MenuItem x:Name="MenuSaveProject" Header="{Binding [menu.file_save], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_save" Command="{Binding SaveProjectCommand}"/>
+                        <Separator/>
+                        <MenuItem x:Name="MenuImportTact" Header="{Binding [menu.import_tact], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_tact" />
+                        <MenuItem x:Name="MenuImportOwo" Header="{Binding [menu.import_owo], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_owo" />
+                        <MenuItem x:Name="MenuImportTrueGear" Header="{Binding [menu.import_truegear], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_truegear" />
+                        <MenuItem x:Name="MenuImportAudio" Header="{Binding [menu.import_audio], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_audio" />
+                        <Separator/>
+                        <MenuItem x:Name="MenuExportLhfx" Header="{Binding [menu.export_lhfx], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.export_lhfx" />
+                        <MenuItem x:Name="MenuPackagePack" Header="{Binding [menu.package_pack], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.package_pack" />
+                    </MenuItem>
+                    <MenuItem Header="{Binding [menu.edit], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem Header="{Binding [menu.edit_undo], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding UndoCommand}" ToolTip.Tip="tip.menu.edit_undo" IsEnabled="{Binding CanUndo}"/>
+                        <MenuItem Header="{Binding [menu.edit_redo], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding RedoCommand}" ToolTip.Tip="tip.menu.edit_redo" IsEnabled="{Binding CanRedo}"/>
+                    </MenuItem>
+                    <MenuItem Header="{Binding [menu.audio], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem Header="{Binding [menu.audio_generate], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.GenerateHapticsFromAudioCommand}" ToolTip.Tip="tip.menu.audio_generate" IsEnabled="{Binding TimelineVM.HasAudioTrack}"/>
+                        <MenuItem Header="{Binding [menu.audio_remove], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.RemoveAudioTrackCommand}" ToolTip.Tip="tip.menu.audio_remove" IsEnabled="{Binding TimelineVM.HasAudioTrack}"/>
+                    </MenuItem>
+                    <MenuItem Header="{Binding [menu.devices], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem Header="bHaptics TactSuit X40" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_x40" ToolTip.Tip="tip.menu.overlay_x40" />
+                        <MenuItem Header="bHaptics TactSuit X16" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_x16" ToolTip.Tip="tip.menu.overlay_x16" />
+                        <MenuItem Header="OWO Skin Haptic Vest" Command="{Binding SelectOverlayCommand}" CommandParameter="owo_skin" ToolTip.Tip="tip.menu.overlay_owo" />
+                        <MenuItem Header="TrueGear Vest (40 + 2 EMS)" Command="{Binding SelectOverlayCommand}" CommandParameter="truegear_vest" ToolTip.Tip="tip.overlay.truegear" />
+                        <Separator/>
+                        <MenuItem Header="bHaptics Tactal (Head)" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_tactal" ToolTip.Tip="tip.overlay.tactal" />
+                        <MenuItem Header="bHaptics Tactosy Arms" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_tactosy_arms" ToolTip.Tip="tip.overlay.tactosy_arms" />
+                        <MenuItem Header="bHaptics Tactosy Hands" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_tactosy_hands" ToolTip.Tip="tip.overlay.tactosy_hands" />
+                        <MenuItem Header="bHaptics Tactosy Feet" Command="{Binding SelectOverlayCommand}" CommandParameter="bhaptics_tactosy_feet" ToolTip.Tip="tip.overlay.tactosy_feet" />
+                        <MenuItem Header="ForceTube Stock" Command="{Binding SelectOverlayCommand}" CommandParameter="forcetube_stock" ToolTip.Tip="tip.overlay.forcetube" />
+                    </MenuItem>
+                    <MenuItem Header="{Binding [menu.preview], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem Header="{Binding [menu.preview_play_pause], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.TogglePlayCommand}" ToolTip.Tip="tip.menu.preview_play" />
+                        <MenuItem Header="{Binding [menu.preview_stop], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.StopCommand}" ToolTip.Tip="tip.menu.preview_stop" />
+                        <Separator/>
+                        <MenuItem Header="{Binding [preview.mode_auto], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="AutoShmThenUdp" ToolTip.Tip="tip.preview_transport_mode" />
+                        <MenuItem Header="{Binding [preview.mode_shm], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="ShmOnly" ToolTip.Tip="tip.preview_transport_mode" />
+                        <MenuItem Header="{Binding [preview.mode_udp], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="UdpOnly" ToolTip.Tip="tip.preview_transport_mode" />
+                    </MenuItem>
+                    <MenuItem Header="{Binding [menu.help], Source={x:Static loc:LocalizationService.Instance}}">
+                        <MenuItem x:Name="MenuHelp" Header="{Binding [menu.help_open], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.help_open" />
+                        <MenuItem x:Name="MenuModelCredits" Header="{Binding [menu.help.model_credits], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.help.model_credits" />
+                    </MenuItem>
+                </Menu>
+
+                <!-- Safety Panel: Kill-Switch [ESC] & Reset -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,3">
+                    <Button Content="{Binding [killswitch.reset], Source={x:Static loc:LocalizationService.Instance}}"
+                            Command="{Binding ResetEmergencyStopCommand}" ToolTip.Tip="tip.killswitch_reset"
+                            Background="#37474F"
+                            Foreground="#B0BEC5"
+                            FontSize="11"
+                            Padding="10,5"
+                            CornerRadius="4"
+                            IsVisible="{Binding IsEmergencyStopped}"/>
+
+                    <Button Command="{Binding EmergencyKillSwitchCommand}" ToolTip.Tip="tip.killswitch_stop"
+                            Background="#C62828"
+                            BorderBrush="#FF5252"
+                            Foreground="White"
+                            FontWeight="Bold"
+                            FontSize="11"
+                            Padding="12,5"
+                            CornerRadius="4">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="{Binding [killswitch.stop], Source={x:Static loc:LocalizationService.Instance}}"/>
+                            <TextBlock Text="[ESC]" Opacity="0.8" FontSize="10" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- 2. Main Workspace: 3D Viewport / 2D Grid (Left) + Inspector / Telemetry Tabs (Right) -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,4,380">
+            <views:Viewport3DView Grid.Column="0" DataContext="{Binding ViewportVM}"/>
+            <GridSplitter Grid.Column="1" Background="#262932" ResizeDirection="Columns"/>
+            <Border Grid.Column="2" Background="#1A1C21" BorderBrush="#2A2E39" BorderThickness="1,0,0,0">
+                <TabControl>
+                    <TabItem Header="{Binding [tab.inspector], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.tab_inspector">
+                        <views:InspectorView DataContext="{Binding InspectorVM}"/>
+                    </TabItem>
+                    <TabItem Header="{Binding [tab.telemetry], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.tab_telemetry">
+                        <views:TelemetrySimulatorView DataContext="{Binding TelemetryVM}"/>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+
+        <GridSplitter Grid.Row="2" Background="#262932" ResizeDirection="Rows"/>
+
+        <!-- 3. Bottom Workspace: Full-Width DAW Timeline (100% window width) -->
+        <Grid Grid.Row="3" Height="260">
+            <views:TimelineView DataContext="{Binding TimelineVM}"/>
+        </Grid>
+
+        <!-- 4. Status Bar with IPC connection LED and Live Preview transport selector -->
+        <Border Grid.Row="4" Background="#101216" Padding="12,3" BorderBrush="#20232B" BorderThickness="0,1,0,0">
+            <Grid ColumnDefinitions="Auto,*,Auto,12,Auto">
+                <Ellipse Grid.Column="0" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center"
+                         Fill="{Binding IsIpcConnected, Converter={StaticResource BoolToIpcStatusBrush}}"/>
+                <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" Foreground="#9AA2B2" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+
+                <!-- Live Preview Transport: Auto / SHM 128KB / UDP PlayerLite + Host:Port -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding [preview.mode_label], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#8B92A2" FontSize="10.5" VerticalAlignment="Center"/>
+                    <ComboBox ItemsSource="{Binding AvailableLivePreviewModes}"
+                              SelectedItem="{Binding LivePreviewMode}"
+                              ToolTip.Tip="tip.preview_transport_mode"
+                              MinWidth="112" Height="22" Padding="6,1" FontSize="10.5" VerticalAlignment="Center">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Converter={StaticResource PreviewModeToLabel}}" FontSize="10.5"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBox Text="{Binding UdpPreviewEndpoint}"
+                             IsVisible="{Binding IsUdpEndpointEditable}"
+                             ToolTip.Tip="tip.preview_udp_endpoint"
+                             Width="124" Height="22" MinHeight="22" Padding="5,1" FontSize="10.5"
+                             FontFamily="Consolas, monospace" VerticalContentAlignment="Center"/>
+                    <Button Content="↻" Command="{Binding ReconnectLivePreviewCommand}"
+                            ToolTip.Tip="tip.preview_reconnect"
+                            Background="#20242E" BorderBrush="#353D4E" Foreground="#D4DEEC"
+                            Padding="6,1" Height="22" FontSize="10.5" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding [statusbar.safety], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#4CAF50" FontSize="11"/>
+                    <TextBlock Text="{Binding [statusbar.standard], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#00E5FF" FontSize="11"/>
+                    <TextBlock Text="{Binding [statusbar.engine], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#FFD600" FontSize="11"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

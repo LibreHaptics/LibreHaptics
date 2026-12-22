@@ -11,8 +11,8 @@ using System.Reflection;
 namespace LibreHaptics.Core.LHFX.Compiler
 {
     /// <summary>
-    /// Wysokowydajny kompilator wyrażeń matematycznych sekcji telemetry_bindings.
-    /// Parsuje formuły LHFX i kompiluje je do delegatów drzew wyrażeń (Expression Trees / AST).
+    /// High-performance math expression compiler for the telemetry_bindings section.
+    /// Parses LHFX formulas and compiles them into Expression Tree (AST) delegates.
     /// </summary>
     public sealed class FastFormulaCompiler
     {
@@ -74,7 +74,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
         }
 
         /// <summary>
-        /// Kompiluje wyrażenie do obiektu CompiledFormula.
+        /// Compiles an expression into a CompiledFormula.
         /// </summary>
         public CompiledFormula Compile(string expressionText)
         {
@@ -83,7 +83,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
                 return new CompiledFormula(expressionText ?? string.Empty, _ => 0.0f);
             }
 
-            // Sprawdzenie, czy wyrażenie to po prostu stała liczba
+            // Check whether the expression is just a constant number
             if (float.TryParse(expressionText, NumberStyles.Float, CultureInfo.InvariantCulture, out float constVal))
             {
                 return new CompiledFormula(expressionText, _ => constVal);
@@ -100,7 +100,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
             return new CompiledFormula(expressionText, lambda.Compile());
         }
 
-        #region Lekser (Tokenizacja)
+        #region Lexer (Tokenization)
 
         private enum TokenType
         {
@@ -159,12 +159,12 @@ namespace LibreHaptics.Core.LHFX.Compiler
                 if (char.IsDigit(c) || (c == '.' && i + 1 < len && char.IsDigit(text[i + 1])))
                 {
                     int start = i;
-                    // Liczba: cyfry, opcjonalnie jeden '.' w części ułamkowej, opcjonalnie sufiks 'f'
+                    // Number: digits, optional single '.' decimal part, optional 'f' suffix
                     while (i < len && (char.IsDigit(text[i]) || text[i] == '.'))
                     {
                         i++;
                     }
-                    // Notacja naukowa: e/E [+/-] cyfry
+                    // Scientific notation: e/E [+/-] digits
                     if (i < len && (text[i] == 'e' || text[i] == 'E'))
                     {
                         int expStart = i + 1;
@@ -249,7 +249,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
                     case ')': tokens.Add(new Token(TokenType.CloseParen, ")")); break;
                     case ',': tokens.Add(new Token(TokenType.Comma, ",")); break;
                     default:
-                        throw new FormatException($"Nieznany znak w formule: '{c}' na pozycji {i}");
+                        throw new FormatException($"Unknown character in formula: '{c}' at position {i}");
                 }
                 i++;
             }
@@ -260,7 +260,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
 
         #endregion
 
-        #region Parser Składniowy
+        #region Syntax Parser
 
         private sealed class ExpressionParser
         {
@@ -279,7 +279,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
             {
                 var tok = Current;
                 if (tok.Type != expected)
-                    throw new FormatException($"Oczekiwano tokenu {expected}, ale znaleziono {tok.Type} ('{tok.Value}').");
+                    throw new FormatException($"Expected token {expected}, but found {tok.Type} ('{tok.Value}').");
                 _pos++;
                 return tok;
             }
@@ -292,7 +292,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
             public void ExpectEnd()
             {
                 if (Current.Type != TokenType.End)
-                    throw new FormatException($"Nieoczekiwane znaki na końcu formuły: '{Current.Value}' ({Current.Type}) na pozycji {_pos}");
+                    throw new FormatException($"Unexpected characters at end of formula: '{Current.Value}' ({Current.Type}) at position {_pos}");
             }
 
             private Expression ParseLogicalOr(ParameterExpression ctx)
@@ -454,7 +454,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
                     _pos++;
                     string idName = tok.Value;
 
-                    // Czy to wywołanie funkcji? (np. Clamp(...))
+                    // Function call? (e.g. Clamp(...))
                     if (Current.Type == TokenType.OpenParen)
                     {
                         _pos++;
@@ -477,12 +477,12 @@ namespace LibreHaptics.Core.LHFX.Compiler
                         return BuildFunctionCall(idName, args);
                     }
 
-                    // Inaczej: to zmienna ze środowiska telemetrycznego
+                    // Otherwise: telemetry environment variable
                     string cleanVar = idName.StartsWith('$') ? idName[1..] : idName;
                     return Expression.Call(ctx, GetVariableMethod, Expression.Constant(cleanVar));
                 }
 
-                throw new FormatException($"Nieoczekiwany token w formule: {tok.Type} ('{tok.Value}') na pozycji {_pos}");
+                throw new FormatException($"Unexpected token in formula: {tok.Type} ('{tok.Value}') at position {_pos}");
             }
 
             private static Expression BuildFunctionCall(string funcName, List<Expression> args)
@@ -499,7 +499,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
                     "SIN" when args.Count == 1 => Expression.Call(SinMethod, args[0]),
                     "COS" when args.Count == 1 => Expression.Call(CosMethod, args[0]),
                     "POW" when args.Count == 2 => Expression.Call(PowMethod, args[0], args[1]),
-                    _ => throw new FormatException($"Nieznana funkcja lub nieprawidłowa liczba argumentów: '{funcName}' ({args.Count} arg)")
+                    _ => throw new FormatException($"Unknown function or invalid argument count: '{funcName}' ({args.Count} args)")
                 };
             }
         }

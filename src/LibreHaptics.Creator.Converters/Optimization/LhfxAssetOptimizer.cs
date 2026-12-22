@@ -10,32 +10,32 @@ using LibreHaptics.Core.LHFX.Models;
 namespace LibreHaptics.Creator.Converters.Optimization
 {
     /// <summary>
-    /// Optymalizator i kompilator produkcyjnych assetów .lhfx.
-    /// Czyści metadane edytora, redukuje nadmiarowe klatki krzywych 3D (RDP)
-    /// i przeprowadza rygorystyczną walidację schematu v1.0-RC1.
+    /// Optimizer and compiler for production .lhfx assets.
+    /// Strips editor metadata, decimates redundant 3D curve keyframes (RDP),
+    /// and performs strict v1.0-RC1 schema validation.
     /// </summary>
     public static class LhfxAssetOptimizer
     {
         /// <summary>
-        /// Dozwolone klucze parametrów per modalność (eksport .lhfx).
-        /// Parametry niepasujące do modalności warstwy są odfiltrowywane przy kompilacji
-        /// produkcyjnej (UI w .lhfxproj zachowuje wszystko — patrz decyzja ZAD2/3).
+        /// Allowed parameter keys per modality (.lhfx export).
+        /// Parameters that do not match the layer modality are filtered out during production
+        /// compilation (the UI in .lhfxproj preserves all parameters; see decision ZAD2/3).
         /// </summary>
         public static readonly IReadOnlyDictionary<string, IReadOnlySet<string>> ModalityParameterWhitelist =
             new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
             {
                 ["vibro"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "intensity", "sharpness", "base_freq_hz", "freq_glide_hz", "wave_shape", "active_braking", "penetration_depth", "exit_dir_x", "exit_dir_y", "exit_dir_z", "motor_indices", "motor_intensities", "motor_frames", "transition_mode", "transition_ms", "pos_x", "pos_y", "pos_z", "spread_radius", "allow_ems" },
+                    { "intensity", "sharpness", "base_freq_hz", "freq_glide_hz", "wave_shape", "active_braking", "penetration_depth", "exit_dir_x", "exit_dir_y", "exit_dir_z", "motor_indices", "motor_intensities", "motor_frames", "transition_mode", "transition_ms", "pos_x", "pos_y", "pos_z", "spread_radius", "decay_ms", "duration_scale", "allow_ems" },
                 ["ems"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "intensity", "pulse_width_us", "frequency_hz", "base_freq_hz", "muscle_group_hint", "motor_indices", "motor_intensities", "motor_frames", "transition_mode", "transition_ms", "pos_x", "pos_y", "pos_z", "spread_radius", "allow_ems", "wave_shape" },
+                    { "intensity", "sharpness", "pulse_width_us", "frequency_hz", "base_freq_hz", "freq_glide_hz", "muscle_group_hint", "motor_indices", "motor_intensities", "motor_frames", "transition_mode", "transition_ms", "pos_x", "pos_y", "pos_z", "spread_radius", "decay_ms", "duration_scale", "allow_ems", "wave_shape" },
                 ["thermal"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "intensity", "temperature_bias", "heating_rate_c_s", "ramp_rate_c_per_s", "pos_x", "pos_y", "pos_z", "spread_radius" },
+                    { "intensity", "temperature_bias", "heating_rate_c_s", "ramp_rate_c_per_s", "pos_x", "pos_y", "pos_z", "spread_radius", "decay_ms", "duration_scale" },
                 ["pressure"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    { "intensity", "pressure_level", "hold_ms", "hold_duration_ms", "pos_x", "pos_y", "pos_z", "spread_radius" },
+                    { "intensity", "pressure_level", "hold_ms", "hold_duration_ms", "pos_x", "pos_y", "pos_z", "spread_radius", "decay_ms", "duration_scale" },
             };
 
         /// <summary>
-        /// Normalizuje zone_hint: "Auto"/puste/null → null (pomijane w JSON przez WhenWritingNull).
+        /// Normalizes zone_hint: "Auto"/empty/null -> null (omitted in JSON via WhenWritingNull).
         /// </summary>
         public static string? NormalizeZoneHint(string? zoneHint)
         {
@@ -47,7 +47,7 @@ namespace LibreHaptics.Creator.Converters.Optimization
         }
 
         /// <summary>
-        /// Normalizuje device_filter: null/puste/"All" → null (pomijane w JSON).
+        /// Normalizes device_filter: null/empty/"All" -> null (omitted in JSON).
         /// </summary>
         public static List<string>? NormalizeDeviceFilter(List<string>? deviceFilter)
         {
@@ -70,10 +70,10 @@ namespace LibreHaptics.Creator.Converters.Optimization
         {
             ArgumentNullException.ThrowIfNull(sourceAsset);
 
-            // 1. Walidacja schematu v1.1
+            // 1. Validate v1.1 schema
             ValidateSchema(sourceAsset);
 
-            // 2. Klonowanie obiektu dla bezpiecznej modyfikacji
+            // 2. Clone object for safe modification
             var optimized = new LhfxAsset
             {
                 LhfxVersion = "1.1",
@@ -103,14 +103,14 @@ namespace LibreHaptics.Creator.Converters.Optimization
                     : null
             };
 
-            // 3. Redukcja nadmiarowości klatek kluczowych (Ramer-Douglas-Peucker 3D)
+            // 3. Decimate redundant keyframes (3D Ramer-Douglas-Peucker)
             if (sourceAsset.Spatial.Keyframes != null && sourceAsset.Spatial.Keyframes.Count > 0)
             {
                 var decimatedKeyframes = SplineDecimator3D.DecimateKeyframes(sourceAsset.Spatial.Keyframes, splineToleranceEpsilon);
                 optimized.Spatial.Keyframes = decimatedKeyframes;
             }
 
-            // 4. Selekcja i kompaktowanie warstw
+            // 4. Filter and compact layers
             var layersToProcess = stripDisabledLayers
                 ? sourceAsset.Layers.Where(l => l.Enabled)
                 : sourceAsset.Layers;
@@ -124,8 +124,8 @@ namespace LibreHaptics.Creator.Converters.Optimization
                 optimized.Layers.Add(BuildCleanedLayer(srcLayer, forceDisabled: false));
             }
 
-            // Celowy Mute Override: zachowaj pojedynczą warstwę z enabled=false, aby LhfxSerializer przeszedł walidację,
-            // a LoomLiteEngine wyciszył efekt bez powrotu do pakietu proceduralnego.
+            // Intentional Mute Override: retain a single layer with enabled=false so LhfxSerializer passes validation,
+            // and LoomLiteEngine mutes the effect without falling back to the procedural package.
             if (allowMuteOverride && optimized.Layers.Count == 0 && sourceAsset.Layers.Count > 0)
             {
                 optimized.Layers.Add(BuildCleanedLayer(sourceAsset.Layers[0], forceDisabled: true));
@@ -160,8 +160,8 @@ namespace LibreHaptics.Creator.Converters.Optimization
         }
 
         /// <summary>
-        /// Tworzy kanoniczny zasób <c>.lhfx</c> wyciszający efekt proceduralny o podanym <paramref name="effectId"/>
-        /// w hierarchii <c>LoomLiteEngine</c> (wszystkie warstwy wyłączone <c>enabled: false</c>, 0 głosów).
+        /// Creates a canonical <c>.lhfx</c> asset that mutes the procedural effect with the given <paramref name="effectId"/>
+        /// in the <c>LoomLiteEngine</c> hierarchy (all layers disabled <c>enabled: false</c>, 0 active voices).
         /// </summary>
         public static LhfxAsset CreateMuteOverride(string effectId, string targetBus = "ENVIRONMENT", string? name = null)
         {
@@ -215,8 +215,8 @@ namespace LibreHaptics.Creator.Converters.Optimization
         }
 
         /// <summary>
-        /// Odfiltrowuje parametry niepasujące do modalności (decyzja ZAD2: czyszczenie
-        /// dopiero przy eksporcie, nie w UI). Nieznana modalność → zachowaj wszystko.
+        /// Filters out parameters that do not match the modality (decision ZAD2: strip only
+        /// on export, not in the UI). Unknown modality -> keep all parameters.
         /// </summary>
         public static Dictionary<string, object> FilterParametersForModality(string modality, Dictionary<string, object>? parameters)
         {
@@ -229,7 +229,7 @@ namespace LibreHaptics.Creator.Converters.Optimization
                 if (allowed.Contains(kv.Key))
                     filtered[kv.Key] = kv.Value;
             }
-            // intensity zawsze dozwolone (mnożnik live energy).
+            // intensity is always allowed (live energy multiplier).
             if (src.TryGetValue("intensity", out var inten) && !filtered.ContainsKey("intensity"))
                 filtered["intensity"] = inten;
             return filtered;
@@ -238,36 +238,36 @@ namespace LibreHaptics.Creator.Converters.Optimization
         private static void ValidateSchema(LhfxAsset asset)
         {
             if (asset.Metadata == null)
-                throw new InvalidOperationException("Brak sekcji 'metadata' w assecie LHFX.");
+                throw new InvalidOperationException("Missing 'metadata' section in LHFX asset.");
 
             if (string.IsNullOrWhiteSpace(asset.Metadata.Id))
-                throw new InvalidOperationException("Pole 'metadata.id' nie może być puste.");
+                throw new InvalidOperationException("Field 'metadata.id' cannot be empty.");
 
             if (string.IsNullOrWhiteSpace(asset.Metadata.TargetBus))
-                throw new InvalidOperationException("Pole 'metadata.target_bus' nie może być puste.");
+                throw new InvalidOperationException("Field 'metadata.target_bus' cannot be empty.");
 
             if (asset.Spatial == null)
-                throw new InvalidOperationException("Brak sekcji 'spatial' w assecie LHFX.");
+                throw new InvalidOperationException("Missing 'spatial' section in LHFX asset.");
 
             if (asset.Layers == null || asset.Layers.Count == 0)
-                throw new InvalidOperationException("Asset LHFX musi zawierać przynajmniej jedną warstwę (layers).");
+                throw new InvalidOperationException("LHFX asset must contain at least one layer ('layers').");
 
             foreach (var layer in asset.Layers)
             {
                 if (string.IsNullOrWhiteSpace(layer.Id))
-                    throw new InvalidOperationException("Każda warstwa musi posiadać unikalne pole 'id'.");
+                    throw new InvalidOperationException("Each layer must have a unique 'id' field.");
 
                 if (string.IsNullOrWhiteSpace(layer.Modality))
-                    throw new InvalidOperationException($"Warstwa '{layer.Id}' nie ma zdefiniowanej modalności.");
+                    throw new InvalidOperationException($"Layer '{layer.Id}' has no modality defined.");
 
                 if (layer.Envelope == null)
-                    throw new InvalidOperationException($"Warstwa '{layer.Id}' nie posiada zdefiniowanej obwiedni 'envelope'.");
+                    throw new InvalidOperationException($"Layer '{layer.Id}' has no 'envelope' defined.");
 
                 if (layer.Parameters == null)
-                    throw new InvalidOperationException($"Warstwa '{layer.Id}' nie posiada sekcji 'parameters'.");
+                    throw new InvalidOperationException($"Layer '{layer.Id}' is missing its 'parameters' section.");
 
                 if (layer.Envelope.AttackMs < 0 || layer.Envelope.DecayMs < 0 || layer.Envelope.ReleaseMs < 0)
-                    throw new InvalidOperationException($"Warstwa '{layer.Id}' posiada ujemne czasy obwiedni.");
+                    throw new InvalidOperationException($"Layer '{layer.Id}' has negative envelope durations.");
             }
         }
     }

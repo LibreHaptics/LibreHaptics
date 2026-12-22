@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>lh-mcp</AssemblyName>
+    <RootNamespace>LibreHaptics.Creator.Mcp</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Core\LibreHaptics.Creator.Core.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Audio\LibreHaptics.Creator.Audio.csproj" />
+  </ItemGroup>
+
+</Project>

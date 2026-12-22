@@ -1,0 +1,774 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.ComponentModel;
+using LibreHaptics.Common.ABI;
+using LibreHaptics.Creator.App.Localization;
+using LibreHaptics.Creator.Core.History;
+using LibreHaptics.Core.LHFX.Models;
+using LibreHaptics.Loom.Envelopes;
+
+namespace LibreHaptics.Creator.App.ViewModels
+{
+    /// <summary>
+    /// Single multi-select option for the device filter (CheckBox in the Inspector).
+    /// </summary>
+    public sealed partial class DeviceFilterOption : ViewModelBase
+    {
+        [ObservableProperty]
+        private string _deviceId = "All";
+
+        [ObservableProperty]
+        private bool _isSelected;
+    }
+
+    public sealed partial class InspectorViewModel : ViewModelBase, IDisposable
+    {
+        public event EventHandler? LayerModified;
+
+        /// <summary>
+        /// Raised after an undoable change to the layer identifier (Id).
+        /// MainWindowViewModel forwards this to TimelineViewModel.NotifyLayerRenamed.
+        /// </summary>
+        public event EventHandler<LhfxLayer>? LayerIdChanged;
+
+        private readonly HistoryManager? _history;
+
+        private LhfxAsset? _boundAsset;
+        private LhfxLayer? _boundLayer;
+        private bool _isApplyingLayerChange;
+        private bool _isApplyingAssetChange;
+        private bool _isApplyingUndoRedo;
+
+        // Slider coalescing: groups rapid edits to a single property into one history command (on Dispatcher.UIThread).
+        private readonly DispatcherTimer _coalesceTimer;
+        private string? _pendingProperty;
+        private object? _pendingOldValue;
+        private bool _pendingHasOldValue;
+
+        public InspectorViewModel()
+            : this(history: null)
+        {
+        }
+
+        public InspectorViewModel(HistoryManager? history)
+        {
+            _history = history;
+            _coalesceTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(500)
+            };
+            _coalesceTimer.Tick += (s, e) =>
+            {
+                _coalesceTimer.Stop();
+                FlushPendingHistoryCommand();
+            };
+            foreach (var dev in AvailableDevices)
+            {
+                var opt = new DeviceFilterOption { DeviceId = dev, IsSelected = dev == "All" };
+                opt.PropertyChanged += (s, e) =>
+                {
+                    if (e.PropertyName == nameof(DeviceFilterOption.IsSelected))
+                        OnDeviceSelectionChanged(opt);
+                };
+                DeviceOptions.Add(opt);
+            }
+            UpdateAdsrPreview();
+            UpdateDeviceFilterSummary();
+        }
+
+        private bool _isSyncingDevices;
+
+        private void OnDeviceSelectionChanged(DeviceFilterOption changed)
+        {
+            if (_isSyncingDevices || _boundLayer == null || _isApplyingLayerChange || _isApplyingUndoRedo) return;
+
+            _isSyncingDevices = true;
+            try
+            {
+                if (changed.DeviceId == "All" && changed.IsSelected)
+                {
+                    // All = clear the rest.
+                    foreach (var o in DeviceOptions)
+                        if (o.DeviceId != "All" && o.IsSelected) o.IsSelected = false;
+                }
+                else if (changed.DeviceId != "All" && changed.IsSelected)
+                {
+                    var all = DeviceOptions.FirstOrDefault(o => o.DeviceId == "All");
+                    if (all != null && all.IsSelected) all.IsSelected = false;
+                }
+
+                var selected = DeviceOptions.Where(o => o.IsSelected).Select(o => o.DeviceId).ToList();
+                var oldValue = _boundLayer.DeviceFilter != null ? new List<string>(_boundLayer.DeviceFilter) : null;
+                var newValue = selected.Count == 0 ? null : new List<string>(selected);
+                ApplyLayerValue(_boundLayer, "DeviceFilter", newValue);
+                PushHistoryCommand("DeviceFilter", oldValue, newValue);
+                UpdateDeviceFilterSummary();
+                LayerModified?.Invoke(this, EventArgs.Empty);
+            }
+            finally
+            {
+                _isSyncingDevices = false;
+            }
+        }
+
+        [ObservableProperty]
+        private string _deviceFilterSummary = "All";
+
+        [ObservableProperty]
+        private string _adsrPreviewPath = "M 0,42 L 10,4 L 290,42";
+
+        [ObservableProperty]
+        private string _totalAdsrDurationLabel = "47 ms";
+
+        private void UpdateDeviceFilterSummary()
+        {
+            var selected = DeviceOptions.Where(o => o.IsSelected).Select(o => o.DeviceId).ToList();
+            if (selected.Count == 0 || selected.Any(d => d.Equals("All", StringComparison.OrdinalIgnoreCase)))
+            {
+                DeviceFilterSummary = LocalizationService.Instance.Get("device.all");
+                return;
+            }
+
+            if (selected.Count == 1)
+            {
+                DeviceFilterSummary = selected[0];
+            }
+            else
+            {
+                DeviceFilterSummary = $"{selected.Count}: {string.Join(", ", selected.Take(2))}{(selected.Count > 2 ? "..." : "")}";
+            }
+        }
+
+        private void UpdateAdsrPreview()
+        {
+            const float w = 290.0f;
+            const float h = 42.0f;
+            const int samples = 48;
+
+            float totalMs = Math.Max(AttackMs + DecayMs + ReleaseMs, 1.0f);
+            TotalAdsrDurationLabel = $"{totalMs:F0} ms";
+
+            var curve = EnvelopeCalculator.ParseCurveType(CurveType);
+            var sb = new StringBuilder(512);
+
+            for (int i = 0; i <= samples; i++)
+            {
+                float u = i / (float)samples;
+                float t = u * totalMs;
+                float gain = Math.Clamp(EnvelopeCalculator.CalculateAdsrGain(t, AttackMs, DecayMs, SustainLevel, ReleaseMs, curve), 0.0f, 1.0f);
+                float x = u * w;
+                float y = (h - 2.0f) - gain * (h - 6.0f);
+                sb.Append(i == 0 ? "M " : " L ");
+                sb.Append(CultureInfo.InvariantCulture, $"{x:F1},{y:F1}");
+            }
+
+            AdsrPreviewPath = sb.ToString();
+        }
+
+        private void PushHistoryCommand(string property, object? oldValue, object? newValue)
+        {
+            if (_history == null || EqualsBoxed(oldValue, newValue)) return;
+            QueuePendingHistory(property, oldValue);
+        }
+
+        private void QueuePendingHistory(string property, object? oldValue)
+        {
+            if (_history == null) return;
+            if (_pendingProperty != property)
+            {
+                FlushPendingHistoryCommand();
+                _pendingProperty = property;
+                _pendingOldValue = oldValue;
+                _pendingHasOldValue = true;
+            }
+            else if (!_pendingHasOldValue)
+            {
+                _pendingOldValue = oldValue;
+                _pendingHasOldValue = true;
+            }
+            // else: preserve the original oldValue from the start of the slider drag.
+
+            // Restart coalescing window: one slider drag = one history command.
+            _coalesceTimer.Stop();
+            _coalesceTimer.Start();
+        }
+
+        private static string NormalizeDeviceAlias(string deviceId)
+        {
+            return (deviceId?.Trim().ToLowerInvariant()) switch
+            {
+                "truegear_vest" => "truegear",
+                "bhaptics_tactosy_arms" => "tactosy_arms",
+                "bhaptics_tactosy_hands" => "tactosy_hands",
+                "bhaptics_tactosy_feet" => "tactosy_feet",
+                "forcetube_stock" => "forcetube",
+                var s => s ?? string.Empty
+            };
+        }
+
+        private void SyncDeviceOptionsFromLayer(LhfxLayer layer)
+        {
+            _isSyncingDevices = true;
+            try
+            {
+                var current = layer.DeviceFilter;
+                bool all = current == null || current.Count == 0 ||
+                    current.Any(d => d.Equals("All", StringComparison.OrdinalIgnoreCase));
+                foreach (var o in DeviceOptions)
+                {
+                    o.IsSelected = all
+                        ? o.DeviceId == "All"
+                        : current!.Any(d =>
+                            d.Equals(o.DeviceId, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(NormalizeDeviceAlias(d), NormalizeDeviceAlias(o.DeviceId), StringComparison.OrdinalIgnoreCase));
+                }
+                // No explicit selection and not All -> check All for UI consistency.
+                if (!all && !DeviceOptions.Any(o => o.IsSelected))
+                {
+                    var allOpt = DeviceOptions.FirstOrDefault(o => o.DeviceId == "All");
+                    if (allOpt != null) allOpt.IsSelected = true;
+                }
+                UpdateDeviceFilterSummary();
+            }
+            finally
+            {
+                _isSyncingDevices = false;
+            }
+        }
+
+        [ObservableProperty]
+        private string _effectId = "new_effect";
+
+        [ObservableProperty]
+        private string _effectHashHex = LH_EffectHash.ComputeHex("new_effect");
+
+        [ObservableProperty]
+        private bool _inheritIncomingPosition;
+
+        [ObservableProperty]
+        private string _layerId = "kinetic_strike";
+
+        [ObservableProperty]
+        private string _modality = "vibro";
+
+        public bool IsVibroModality => string.Equals(Modality, "vibro", StringComparison.OrdinalIgnoreCase);
+        public bool IsEmsModality => string.Equals(Modality, "ems", StringComparison.OrdinalIgnoreCase);
+        public bool IsThermalModality => string.Equals(Modality, "thermal", StringComparison.OrdinalIgnoreCase);
+        public bool IsPressureModality => string.Equals(Modality, "pressure", StringComparison.OrdinalIgnoreCase);
+
+        [ObservableProperty]
+        private int _priority = 8;
+
+        [ObservableProperty]
+        private string _targetBus = "CRITICAL_IMPACT";
+
+        /// <summary>
+        /// Anatomical zone hint for the layer: "Auto (TCS)" (= null in .lhfx) or
+        /// Torso / Head / ArmLeft / ArmRight / HandLeft / HandRight / Feet.
+        /// </summary>
+        [ObservableProperty]
+        private string _zoneHint = "Auto (TCS)";
+
+        // ADSR Envelope
+        [ObservableProperty]
+        private float _attackMs = 2.0f;
+
+        [ObservableProperty]
+        private float _decayMs = 45.0f;
+
+        [ObservableProperty]
+        private float _sustainLevel = 0.0f;
+
+        [ObservableProperty]
+        private float _releaseMs = 0.0f;
+
+        [ObservableProperty]
+        private string _curveType = "exponential_decay";
+
+        // Vibro Parameters
+        [ObservableProperty]
+        private float _intensity = 1.0f;
+
+        [ObservableProperty]
+        private float _sharpness = 0.8f;
+
+        [ObservableProperty]
+        private float _baseFreqHz = 180.0f;
+
+        [ObservableProperty]
+        private float _freqGlideHz = 0.0f;
+
+        [ObservableProperty]
+        private bool _activeBraking = true;
+
+        // EMS Parameters
+        [ObservableProperty]
+        private int _pulseWidthUs = 250;
+
+        [ObservableProperty]
+        private string _muscleGroup = "pectoral";
+
+        // Thermal Parameters
+        [ObservableProperty]
+        private float _temperatureBias = 0.0f;
+
+        [ObservableProperty]
+        private float _heatingRate = 18.0f;
+
+        // Pressure Parameters
+        [ObservableProperty]
+        private float _pressureLevel = 0.5f;
+
+        [ObservableProperty]
+        private float _holdMs = 350.0f;
+
+        public ObservableCollection<string> AvailableModalities { get; } = new() { "vibro", "ems", "thermal", "pressure" };
+        public ObservableCollection<string> AvailableBuses { get; } = new() { "CRITICAL_IMPACT", "WEAPON_RECOIL", "ENVIRONMENT", "PLAYER_VITALS", "UI_FEEDBACK", "UI_AND_BODY" };
+        public ObservableCollection<string> AvailableCurves { get; } = new() { "linear", "exponential_decay", "smoothstep", "logarithmic" };
+        public ObservableCollection<string> AvailableZoneHints { get; } = new()
+            { "Auto (TCS)", "Torso", "Head", "ArmLeft", "ArmRight", "HandLeft", "HandRight", "Feet" };
+
+        /// <summary>
+        /// Target hardware for the layer (multi-select). "All" = no filtering (null in .lhfx).
+        /// IDs match HardwareOverlayDefinitions.AllOverlayIds + "All".
+        /// </summary>
+        public ObservableCollection<string> AvailableDevices { get; } = new()
+            { "All", "bhaptics_x40", "bhaptics_x16", "bhaptics_tactal", "tactosy_arms", "tactosy_hands", "tactosy_feet", "owo_skin", "truegear", "forcetube" };
+
+        public ObservableCollection<DeviceFilterOption> DeviceOptions { get; } = new();
+
+        /// <summary>
+        /// Binds global metadata of the <see cref="LhfxAsset"/> (Effect ID, FNV-1a effect_hash, target_bus, priority, TCS position inheritance).
+        /// </summary>
+        public void BindAssetMetadata(LhfxAsset asset)
+        {
+            ArgumentNullException.ThrowIfNull(asset);
+            _isApplyingAssetChange = true;
+            try
+            {
+                _boundAsset = asset;
+                asset.Metadata ??= new LhfxMetadata();
+                asset.Spatial ??= new LhfxSpatial();
+
+                string resolvedId = string.IsNullOrWhiteSpace(asset.Metadata.Id) ? "new_effect" : asset.Metadata.Id;
+                EffectId = resolvedId;
+                EffectHashHex = LH_EffectHash.ComputeHex(resolvedId);
+                TargetBus = string.IsNullOrWhiteSpace(asset.Metadata.TargetBus) ? "CRITICAL_IMPACT" : asset.Metadata.TargetBus;
+                Priority = Math.Clamp(asset.Metadata.Priority, 0, 10);
+                InheritIncomingPosition = asset.Spatial.DefaultPosition == null;
+            }
+            finally
+            {
+                _isApplyingAssetChange = false;
+            }
+        }
+
+        public void BindLayer(LhfxLayer layer)
+        {
+            ArgumentNullException.ThrowIfNull(layer);
+            FlushPendingHistoryCommand();
+            _isApplyingLayerChange = true;
+            _boundLayer = layer;
+
+            LayerId = layer.Id;
+            Modality = layer.Modality;
+            UpdateModalityFlags();
+            ZoneHint = string.IsNullOrWhiteSpace(layer.ZoneHint) ? "Auto (TCS)" : layer.ZoneHint;
+            SyncDeviceOptionsFromLayer(layer);
+
+            if (layer.Envelope != null)
+            {
+                AttackMs = layer.Envelope.AttackMs;
+                DecayMs = layer.Envelope.DecayMs;
+                SustainLevel = layer.Envelope.SustainLevel;
+                ReleaseMs = layer.Envelope.ReleaseMs;
+                CurveType = layer.Envelope.CurveType ?? "exponential_decay";
+            }
+
+            var p = layer.Parameters;
+            if (p != null)
+            {
+                if (TryGetFloat(p, "intensity", out float fInt)) Intensity = fInt;
+                if (TryGetFloat(p, "sharpness", out float fSh)) Sharpness = fSh;
+                if (TryGetFloat(p, "base_freq_hz", out float fFreq)) BaseFreqHz = fFreq;
+                if (TryGetFloat(p, "freq_glide_hz", out float fGlide)) FreqGlideHz = fGlide;
+                if (TryGetBool(p, "active_braking", out bool bBrk)) ActiveBraking = bBrk;
+                if (TryGetInt(p, "pulse_width_us", out int pw)) PulseWidthUs = pw;
+                if (TryGetString(p, "muscle_group_hint", out string? sMg)) MuscleGroup = sMg!;
+                if (TryGetFloat(p, "temperature_bias", out float fTb)) TemperatureBias = fTb;
+                if (TryGetFloat(p, "heating_rate_c_s", out float fHr)) HeatingRate = fHr;
+                else if (TryGetFloat(p, "ramp_rate_c_per_s", out float fRr)) HeatingRate = fRr;
+                if (TryGetFloat(p, "pressure_level", out float fPl)) PressureLevel = fPl;
+                if (TryGetFloat(p, "hold_ms", out float fHm)) HoldMs = fHm;
+                else if (TryGetFloat(p, "hold_duration_ms", out float fHd)) HoldMs = fHd;
+            }
+
+            // Priority/TargetBus (from asset or defaults)
+            ZoneHint = string.IsNullOrWhiteSpace(layer.ZoneHint) ? "Auto (TCS)" : layer.ZoneHint;
+            SyncDeviceOptionsFromLayer(layer);
+            UpdateAdsrPreview();
+
+            _isApplyingLayerChange = false;
+        }
+
+        private static bool TryGetFloat(System.Collections.Generic.Dictionary<string, object> p, string key, out float value)
+        {
+            value = 0f;
+            if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is float f) { value = f; return true; }
+            if (obj is double d) { value = (float)d; return true; }
+            if (obj is int i) { value = i; return true; }
+            return float.TryParse(obj.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryGetInt(System.Collections.Generic.Dictionary<string, object> p, string key, out int value)
+        {
+            value = 0;
+            if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is int i) { value = i; return true; }
+            if (obj is float f) { value = (int)f; return true; }
+            if (obj is double d) { value = (int)d; return true; }
+            return int.TryParse(obj.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+
+        private static bool TryGetBool(System.Collections.Generic.Dictionary<string, object> p, string key, out bool value)
+        {
+            value = false;
+            if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is bool b) { value = b; return true; }
+            return bool.TryParse(obj.ToString(), out value);
+        }
+
+        private static bool TryGetString(System.Collections.Generic.Dictionary<string, object> p, string key, out string? value)
+        {
+            value = null;
+            if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            value = obj.ToString();
+            return value != null;
+        }
+
+        partial void OnEffectIdChanged(string value)
+        {
+            EffectHashHex = LH_EffectHash.ComputeHex(value);
+            if (_boundAsset != null && !_isApplyingAssetChange)
+            {
+                _boundAsset.Metadata ??= new LhfxMetadata();
+                _boundAsset.Metadata.Id = string.IsNullOrWhiteSpace(value) ? "new_effect" : value.Trim();
+            }
+        }
+
+        partial void OnTargetBusChanged(string value)
+        {
+            if (_boundAsset != null && !_isApplyingAssetChange && !string.IsNullOrWhiteSpace(value))
+            {
+                _boundAsset.Metadata ??= new LhfxMetadata();
+                _boundAsset.Metadata.TargetBus = value.Trim();
+            }
+        }
+
+        partial void OnPriorityChanged(int value)
+        {
+            int clamped = Math.Clamp(value, 0, 10);
+            if (_boundAsset != null && !_isApplyingAssetChange)
+            {
+                _boundAsset.Metadata ??= new LhfxMetadata();
+                _boundAsset.Metadata.Priority = clamped;
+            }
+        }
+
+        partial void OnInheritIncomingPositionChanged(bool value)
+        {
+            if (_boundAsset != null && !_isApplyingAssetChange)
+            {
+                _boundAsset.Spatial ??= new LhfxSpatial();
+                _boundAsset.Spatial.DefaultPosition = value
+                    ? null
+                    : (_boundAsset.Spatial.DefaultPosition ?? new LhfxPosition(0f, 0.4f, 1f));
+            }
+        }
+
+        partial void OnLayerIdChanged(string value) => SyncToBoundLayer();
+        partial void OnModalityChanged(string value)
+        {
+            UpdateModalityFlags();
+            SyncToBoundLayer();
+        }
+        partial void OnZoneHintChanged(string value) => SyncToBoundLayer();
+
+        private void UpdateModalityFlags()
+        {
+            OnPropertyChanged(nameof(IsVibroModality));
+            OnPropertyChanged(nameof(IsEmsModality));
+            OnPropertyChanged(nameof(IsThermalModality));
+            OnPropertyChanged(nameof(IsPressureModality));
+        }
+        partial void OnCurveTypeChanged(string value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnFreqGlideHzChanged(float value) => SyncToBoundLayer();
+        partial void OnPulseWidthUsChanged(int value) => SyncToBoundLayer();
+        partial void OnMuscleGroupChanged(string value) => SyncToBoundLayer();
+        partial void OnTemperatureBiasChanged(float value) => SyncToBoundLayer();
+        partial void OnHeatingRateChanged(float value) => SyncToBoundLayer();
+        partial void OnPressureLevelChanged(float value) => SyncToBoundLayer();
+        partial void OnHoldMsChanged(float value) => SyncToBoundLayer();
+        partial void OnAttackMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnDecayMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnSustainLevelChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnReleaseMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnBaseFreqHzChanged(float value) => SyncToBoundLayer();
+        partial void OnIntensityChanged(float value) => SyncToBoundLayer();
+        partial void OnSharpnessChanged(float value) => SyncToBoundLayer();
+        partial void OnActiveBrakingChanged(bool value) => SyncToBoundLayer();
+
+        private void SyncToBoundLayer()
+        {
+            if (_boundLayer == null || _isApplyingLayerChange || _isApplyingUndoRedo) return;
+
+            var layer = _boundLayer;
+            // Per-property diff snapshot: current layer value (old) vs VM value (new).
+            // Slider edits are time-coalesced into a single history command (FlushPendingHistoryCommand).
+            CaptureLayerChange(layer, "Id", layer.Id, LayerId);
+            CaptureLayerChange(layer, "Modality", layer.Modality, Modality);
+            CaptureLayerChange(layer, "ZoneHint", layer.ZoneHint, ZoneHintToModel(ZoneHint));
+
+            layer.Envelope ??= new LhfxEnvelope();
+            CaptureLayerChange(layer, "Envelope.AttackMs", layer.Envelope.AttackMs, AttackMs);
+            CaptureLayerChange(layer, "Envelope.DecayMs", layer.Envelope.DecayMs, DecayMs);
+            CaptureLayerChange(layer, "Envelope.SustainLevel", layer.Envelope.SustainLevel, SustainLevel);
+            CaptureLayerChange(layer, "Envelope.ReleaseMs", layer.Envelope.ReleaseMs, ReleaseMs);
+            CaptureLayerChange(layer, "Envelope.CurveType", layer.Envelope.CurveType, CurveType);
+
+            layer.Parameters ??= new System.Collections.Generic.Dictionary<string, object>();
+            CaptureLayerChange(layer, "intensity", GetParameter(layer, "intensity"), Intensity);
+            CaptureLayerChange(layer, "sharpness", GetParameter(layer, "sharpness"), Sharpness);
+            CaptureLayerChange(layer, "base_freq_hz", GetParameter(layer, "base_freq_hz"), BaseFreqHz);
+            CaptureLayerChange(layer, "freq_glide_hz", GetParameter(layer, "freq_glide_hz"), FreqGlideHz);
+            CaptureLayerChange(layer, "active_braking", GetParameter(layer, "active_braking"), ActiveBraking);
+            CaptureLayerChange(layer, "pulse_width_us", GetParameter(layer, "pulse_width_us"), PulseWidthUs);
+            CaptureLayerChange(layer, "muscle_group_hint", GetParameter(layer, "muscle_group_hint"), MuscleGroup);
+            CaptureLayerChange(layer, "temperature_bias", GetParameter(layer, "temperature_bias"), TemperatureBias);
+            CaptureLayerChange(layer, "heating_rate_c_s", GetParameter(layer, "heating_rate_c_s"), HeatingRate);
+            CaptureLayerChange(layer, "ramp_rate_c_per_s", GetParameter(layer, "ramp_rate_c_per_s"), HeatingRate);
+            CaptureLayerChange(layer, "pressure_level", GetParameter(layer, "pressure_level"), PressureLevel);
+            CaptureLayerChange(layer, "hold_ms", GetParameter(layer, "hold_ms"), HoldMs);
+            CaptureLayerChange(layer, "hold_duration_ms", GetParameter(layer, "hold_duration_ms"), HoldMs);
+
+            LayerModified?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void CaptureLayerChange(LhfxLayer layer, string property, object? oldValue, object? newValue)
+        {
+            // Always sync the layer to the VM value (live state = preview).
+            ApplyLayerValue(layer, property, newValue);
+
+            if (EqualsBoxed(oldValue, newValue)) return;
+
+            // Missing key on optional fields (DeviceFilter/ZoneHint/parameters):
+            // normalize to canonical form before comparing so the first assignment
+            // (null -> value) is also undoable.
+            // (Guard against spurious commands for modality parameters: null means missing key,
+            // so initializing with the VM default does not record an entry - see below.)
+            bool isOptionalField = property is "DeviceFilter" or "ZoneHint";
+            if (oldValue == null && !isOptionalField && property != "Id" && property != "Modality")
+            {
+                // Missing modality parameter key: initialize without recording history.
+                return;
+            }
+
+            // New property or idle pending command -> flush the previous command.
+            // Same property -> extend the coalescing window (one command per slider drag).
+            QueuePendingHistory(property, oldValue);
+        }
+
+        /// <summary>
+        /// Flushes the pending coalesced history command (public for tests and selection changes).
+        /// </summary>
+        public void FlushPendingHistoryCommand()
+        {
+            _coalesceTimer.Stop();
+            if (_history == null || _boundLayer == null || _pendingProperty == null || !_pendingHasOldValue)
+            {
+                _pendingProperty = null;
+                _pendingHasOldValue = false;
+                return;
+            }
+
+            string property = _pendingProperty;
+            object? oldValue = _pendingOldValue;
+            object? newValue = ReadLayerValue(_boundLayer, property);
+            _pendingProperty = null;
+            _pendingOldValue = null;
+            _pendingHasOldValue = false;
+
+            if (EqualsBoxed(oldValue, newValue)) return;
+
+            var command = new ModifyLayerValueCommand(
+                $"Change {property}",
+                _boundLayer,
+                property,
+                oldValue!,
+                newValue!);
+            _history.ExecuteCommand(command);
+
+            if (property == "Id")
+            {
+                LayerIdChanged?.Invoke(this, _boundLayer);
+            }
+
+            // Sync VM with the value after Undo/Redo without creating new commands.
+            _isApplyingUndoRedo = true;
+            try
+            {
+                RebindFromLayer(_boundLayer);
+            }
+            finally
+            {
+                _isApplyingUndoRedo = false;
+            }
+        }
+
+        private void RebindFromLayer(LhfxLayer layer)
+        {
+            _isApplyingLayerChange = true;
+            try
+            {
+                LayerId = layer.Id;
+                Modality = layer.Modality;
+                UpdateModalityFlags();
+                ZoneHint = string.IsNullOrWhiteSpace(layer.ZoneHint) ? "Auto (TCS)" : layer.ZoneHint;
+                SyncDeviceOptionsFromLayer(layer);
+                if (layer.Envelope != null)
+                {
+                    AttackMs = layer.Envelope.AttackMs;
+                    DecayMs = layer.Envelope.DecayMs;
+                    SustainLevel = layer.Envelope.SustainLevel;
+                    ReleaseMs = layer.Envelope.ReleaseMs;
+                    CurveType = layer.Envelope.CurveType ?? "exponential_decay";
+                }
+                UpdateAdsrPreview();
+            }
+            finally
+            {
+                _isApplyingLayerChange = false;
+            }
+        }
+
+        /// <summary>
+        /// Maps the UI label ("Auto (TCS)") to the model value (null = Auto).
+        /// </summary>
+        private static string? ZoneHintToModel(string zoneHint)
+        {
+            if (string.IsNullOrWhiteSpace(zoneHint)) return null;
+            string v = zoneHint.Trim();
+            if (v.Equals("Auto (TCS)", StringComparison.OrdinalIgnoreCase) ||
+                v.Equals("Auto", StringComparison.OrdinalIgnoreCase)) return null;
+            return v;
+        }
+
+        private static object? GetParameter(LhfxLayer layer, string key)
+        {
+            if (layer.Parameters != null && layer.Parameters.TryGetValue(key, out var value))
+                return value;
+            return null;
+        }
+
+        private static object? ReadLayerValue(LhfxLayer layer, string property)
+        {
+            return property switch
+            {
+                "Id" => layer.Id,
+                "Modality" => layer.Modality,
+                "ZoneHint" => layer.ZoneHint,
+                "DeviceFilter" => layer.DeviceFilter != null ? new List<string>(layer.DeviceFilter) : null,
+                "Envelope.AttackMs" => layer.Envelope?.AttackMs,
+                "Envelope.DecayMs" => layer.Envelope?.DecayMs,
+                "Envelope.SustainLevel" => layer.Envelope?.SustainLevel,
+                "Envelope.ReleaseMs" => layer.Envelope?.ReleaseMs,
+                "Envelope.CurveType" => layer.Envelope?.CurveType,
+                _ => GetParameter(layer, property)
+            };
+        }
+
+        private static void ApplyLayerValue(LhfxLayer layer, string property, object? value)
+        {
+            if (property is "DeviceFilter")
+            {
+                // null = All (no filtering); deep-copy for history safety.
+                layer.DeviceFilter = value is List<string> list && list.Count > 0
+                    ? new List<string>(list)
+                    : null;
+                return;
+            }
+            if (property is "ZoneHint")
+            {
+                layer.ZoneHint = value as string;
+                return;
+            }
+            if (value == null) return;
+            switch (property)
+            {
+                case "Id": layer.Id = (string)value; break;
+                case "Modality": layer.Modality = (string)value; break;
+                case "Envelope.AttackMs":
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.AttackMs = Convert.ToSingle(value);
+                    break;
+                case "Envelope.DecayMs":
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.DecayMs = Convert.ToSingle(value);
+                    break;
+                case "Envelope.SustainLevel":
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.SustainLevel = Convert.ToSingle(value);
+                    break;
+                case "Envelope.ReleaseMs":
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.ReleaseMs = Convert.ToSingle(value);
+                    break;
+                case "Envelope.CurveType": layer.Envelope ??= new LhfxEnvelope(); layer.Envelope.CurveType = (string)value; break;
+                default:
+                    layer.Parameters ??= new System.Collections.Generic.Dictionary<string, object>();
+                    layer.Parameters[property] = value;
+                    break;
+            }
+        }
+
+        private static bool EqualsBoxed(object? a, object? b)
+        {
+            if (a == null || b == null) return a == null && b == null;
+            if (a is List<string> la && b is List<string> lb)
+                return la.Count == lb.Count && la.SequenceEqual(lb, StringComparer.OrdinalIgnoreCase);
+            if (a is float fa && b is float fb) return Math.Abs(fa - fb) < 1e-6f;
+            if (a is double da && b is double db) return Math.Abs(da - db) < 1e-9;
+            if (TryConvertToDouble(a, out double xa) && TryConvertToDouble(b, out double xb))
+                return Math.Abs(xa - xb) < 1e-6;
+            return Equals(a, b);
+        }
+
+        private static bool TryConvertToDouble(object? value, out double result)
+        {
+            result = 0;
+            switch (value)
+            {
+                case float f: result = f; return true;
+                case double d: result = d; return true;
+                case int i: result = i; return true;
+                case long l: result = l; return true;
+                default: return false;
+            }
+        }
+
+        public void Dispose()
+        {
+            _coalesceTimer.Stop();
+        }
+    }
+}

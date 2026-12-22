@@ -1,0 +1,53 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="LibreHaptics.Creator.App.App"
+             xmlns:local="using:LibreHaptics.Creator.App"
+             xmlns:conv="using:LibreHaptics.Creator.App.Converters"
+             RequestedThemeVariant="Dark">
+             <!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
+
+    <Application.Resources>
+        <conv:HasWaveformConverter x:Key="HasWaveformConverter"/>
+        <conv:BoolToValidationBrushConverter x:Key="BoolToValidationBrush"/>
+        <conv:ModalityToAccentBrushConverter x:Key="ModalityToAccentBrush"/>
+        <conv:BoolToIpcStatusBrushConverter x:Key="BoolToIpcStatusBrush"/>
+        <conv:LocTooltipConverter x:Key="LocTooltip"/>
+        <conv:OverlayIdToLabelConverter x:Key="OverlayIdToLabel"/>
+        <conv:DeviceIdToLabelConverter x:Key="DeviceIdToLabel"/>
+        <conv:ZoneHintToLabelConverter x:Key="ZoneHintToLabel"/>
+        <conv:TransitionModeToLabelConverter x:Key="TransitionModeToLabel"/>
+        <conv:PreviewModeToLabelConverter x:Key="PreviewModeToLabel"/>
+    </Application.Resources>
+
+    <Application.DataTemplates>
+        <local:ViewLocator/>
+    </Application.DataTemplates>
+  
+    <Application.Styles>
+        <FluentTheme />
+        <StyleInclude Source="avares://LibreHaptics.Creator.App/Styles/StudioTheme.axaml"/>
+        <!-- Two-block English tooltip: ToolTip.Tip = string key.
+             Style sets content to TooltipTexts (converter) + DataTemplate below.
+             MaxWidth=340, TextWrapping: bold Title + description when available. -->
+        <Style Selector="ToolTip">
+            <Setter Property="MaxWidth" Value="340"/>
+            <Setter Property="Background" Value="#1D2026"/>
+            <Setter Property="BorderBrush" Value="#3A4150"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Content" Value="{Binding RelativeSource={RelativeSource Self}, Path=(ToolTip.Tip), Converter={StaticResource LocTooltip}}"/>
+            <Setter Property="ContentTemplate">
+                <DataTemplate x:DataType="conv:TooltipTexts">
+                    <StackPanel Spacing="5" MaxWidth="320">
+                        <TextBlock Text="{Binding Title}" FontWeight="Bold" Foreground="White"
+                                   FontSize="12" TextWrapping="Wrap"/>
+                        <Separator Background="#2F333D" IsVisible="{Binding HasDescription}"/>
+                        <TextBlock Text="{Binding Description}" Foreground="#B8C0D0"
+                                   FontSize="11" TextWrapping="Wrap" IsVisible="{Binding HasDescription}"/>
+                    </StackPanel>
+                </DataTemplate>
+            </Setter>
+        </Style>
+    </Application.Styles>
+</Application>

@@ -1,0 +1,29 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibreHaptics.Creator.App.ViewModels"
+        xmlns:loc="using:LibreHaptics.Creator.App.Localization"
+        x:Class="LibreHaptics.Creator.App.Views.ModelCreditsWindow"
+        x:DataType="vm:ModelCreditsViewModel"
+        Title="{Binding [dialog.credits.title], Source={x:Static loc:LocalizationService.Instance}}"
+        Width="560" Height="260"
+        MinWidth="420" MinHeight="200"
+        WindowStartupLocation="CenterOwner">
+
+    <Design.DataContext>
+        <vm:ModelCreditsViewModel/>
+    </Design.DataContext>
+
+    <Grid RowDefinitions="*,Auto" Background="#14161A">
+        <Border Grid.Row="0" Background="#1A1C21" BorderBrush="#2A2E38" BorderThickness="1"
+                CornerRadius="6" Padding="14,12" Margin="14,12,14,6">
+            <TextBox Text="{Binding CreditsText}" IsReadOnly="True" TextWrapping="Wrap"
+                     Background="Transparent" BorderThickness="0" Foreground="#D5D9E0"
+                     FontSize="12" SelectionBrush="#007ACC"/>
+        </Border>
+
+        <Border Grid.Row="1" Background="#101216" Padding="12,8" BorderBrush="#20232B" BorderThickness="0,1,0,0">
+            <Button Content="{Binding [help.close], Source={x:Static loc:LocalizationService.Instance}}"
+                    HorizontalAlignment="Right" Padding="20,6" Click="OnCloseClicked"/>
+        </Border>
+    </Grid>
+</Window>

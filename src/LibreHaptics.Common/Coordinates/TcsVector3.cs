@@ -9,7 +9,7 @@ using LibreHaptics.Common.ABI;
 namespace LibreHaptics.Common.Coordinates
 {
     /// <summary>
-    /// Znormalizowany punkt lub wektor w układzie współrzędnych torsu i peryferiów (TCS).
+    /// Normalized point or vector in the torso and peripheral coordinate system (TCS).
     /// </summary>
     public readonly struct TcsVector3 : IEquatable<TcsVector3>
     {
@@ -31,7 +31,7 @@ namespace LibreHaptics.Common.Coordinates
         public static readonly TcsVector3 Forehead = new(0f, 1.4f, 0.6f);
 
         /// <summary>
-        /// Zwraca true, jeśli punkt mieści się w bazowym prostopadłościanie torsu [-1.0 .. 1.0].
+        /// Returns true if the point lies inside the base torso box [-1.0 .. 1.0].
         /// </summary>
         public bool IsTorsoCore =>
             X >= -1.0f && X <= 1.0f &&
@@ -39,12 +39,12 @@ namespace LibreHaptics.Common.Coordinates
             Z >= -1.0f && Z <= 1.0f;
 
         /// <summary>
-        /// Wyznacza odpowiednią strefę anatomiczną (LH_ZoneHint) na podstawie współrzędnych TCS.
+        /// Determines the corresponding anatomical zone (<see cref="LH_ZoneHint"/>) from TCS coordinates.
         /// </summary>
         public LH_ZoneHint DetermineZoneHint()
         {
-            // Spec: dłoń (|X|>=1.8) przed ramieniem; głowa/stopy po stronie Y;
-            // ręce: 1.2 ramię, 1.5 przedramię, 1.8 dłoń — więc 1.6 był zbyt niski.
+            // Spec: hand (|X|>=1.8) before arm; head/feet along Y;
+            // arms: 1.2 upper arm, 1.5 forearm, 1.8 hand - so 1.6 was too low.
             if (Y > 1.0f)
                 return LH_ZoneHint.Head;
             if (Y < -1.0f)
@@ -62,7 +62,7 @@ namespace LibreHaptics.Common.Coordinates
         }
 
         /// <summary>
-        /// Ogranicza współrzędne torsu do sześcianu [-1.0 .. 1.0].
+        /// Clamps coordinates to the torso cube [-1.0 .. 1.0].
         /// </summary>
         public TcsVector3 ClampToTorso()
         {

@@ -11,15 +11,19 @@ using LibreHaptics.Core.LHFX.Models;
 namespace LibreHaptics.Creator.Converters.Legacy
 {
     /// <summary>
-    /// Converts OWO Skin (.owo text format) effects to multimodal LHFX assets, mapping muscle
-    /// zones to TCS coordinates and EMS layers. Software EMS parameters enforce the 25 uC
-    /// reference charge cap (Q &lt;= 25 uC at 100 mA).
+    /// Converter from OWO Skin (.owo text format) to the multimodal LHFX v1.0-RC1 standard.
+    /// Maps muscle zones (parity rule) to TCS coordinates and EMS layers.
+    /// Each muscle in a segment gets its own EMS sub-layer (scaled by activation percentage),
+    /// and the asset spatial position is the weighted centroid of all active muscles.
+    /// EMS parameters apply a software charge cap inspired by IEC 60601-2-10
+    /// (Q &lt;= 25 uC reference limit at 100 mA); software limits do not certify or replace hardware electrical safety.
     /// </summary>
     public static class OwoToLhfxConverter
     {
         /// <summary>
-        /// Maximum software pulse width for EMS at 100 mA
-        /// (240 us * 100 mA * 1e-3 = 24.0 uC &lt; 25.0 uC software charge cap).
+        /// Software-capped maximum EMS pulse width at 100 mA
+        /// (240 us * 100 mA * 1e-3 = 24.0 uC &lt; 25.0 uC reference limit inspired by IEC 60601-2-10;
+        /// software limits do not certify or replace hardware electrical safety).
         /// </summary>
         public const int SafePulseWidthUs = 240;
         public static LhfxAsset Convert(string owoContent, string effectId)
@@ -49,7 +53,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
             try
             {
-                // Format OWO: id~Name~segments~preset~category
+                // OWO format: id~Name~segments~preset~category
                 string[] parts = owoContent.Split('~');
                 if (parts.Length >= 2)
                 {
@@ -64,15 +68,15 @@ namespace LibreHaptics.Creator.Converters.Legacy
                     }
                 }
 
-                // segmentsPart tylko gdy format ma co najmniej 3 pola; inaczej zgłaszamy błąd -> fallback
+                // Parse segmentsPart only when format has at least 3 fields; otherwise throw -> fallback
                 if (parts.Length < 3)
-                    throw new FormatException("Format OWO wymaga co najmniej 3 pól rozdzielonych znakiem '~' (id~Name~segments).");
+                    throw new FormatException("OWO format requires at least 3 '~'-delimited fields (id~Name~segments).");
                 string segmentsPart = parts[2];
                 ParseOwoSegments(segmentsPart, asset);
             }
             catch (Exception)
             {
-                // Defensywny fallback
+                // Defensive fallback
                 AddDefaultEmsLayer(asset, "owo_fallback_ems", 1.0f, 100f, SafePulseWidthUs, "pectoral");
             }
 
@@ -86,9 +90,9 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
         private static void ParseOwoSegments(string segmentsText, LhfxAsset asset)
         {
-            // Segmenty mogą być rozdzielone pionowymi kreskami | (wiele segmentów czasowych).
-            // Pojedynczy segment: "waveParams|muscles", np. "100,2,80,0,100,0|1%100,3%75".
-            // Wiele segmentów: "wave1|muscles1|wave2|muscles2|..." (pary fala+mięśnie).
+            // Segments can be separated by vertical bars | (multiple time segments).
+            // Single segment: "waveParams|muscles", e.g. "100,2,80,0,100,0|1%100,3%75".
+            // Multiple segments: "wave1|muscles1|wave2|muscles2|..." (wave+muscles pairs).
             string[] subParts = segmentsText.Split('|');
 
             float intensity = 1.0f;
@@ -98,7 +102,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
             var activeMuscles = new List<(int Index, float Percent)>();
 
-            // Parsuj pary (waveParams, muscles); toleruj segmenty bez mięśni.
+            // Parse (waveParams, muscles) pairs; tolerate segments without muscles.
             for (int seg = 0; seg < subParts.Length; seg += 2)
             {
                 string waveParams = subParts[seg];
@@ -114,7 +118,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
                     if (waveTokens.Length >= 2 && int.TryParse(waveTokens[1], out int n2))
                     {
-                        // Mapowanie indeksu presetu częstotliwości OWO
+                        // Map OWO frequency preset index
                         freqHz = n2 switch
                         {
                             0 => 50.0f,
@@ -131,7 +135,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
                     }
                 }
 
-                // Rozpoznanie mięśni: np. 1%100,3%75 — WSZYSTKIE pary, nie tylko pierwsza.
+                // Parse muscles: e.g. 1%100,3%75 - ALL pairs, not just the first one.
                 if (!string.IsNullOrWhiteSpace(musclesParams))
                 {
                     string[] muscleTokens = musclesParams.Split(',');
@@ -149,7 +153,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
             if (activeMuscles.Count > 0)
             {
-                // Centroid ważony procentami pobudzenia jako pozycja przestrzenna assetu.
+                // Activation-weighted centroid as the asset spatial position.
                 float cx = 0f, cy = 0f, cz = 0f, wsum = 0f;
                 foreach (var (idx, pct) in activeMuscles)
                 {
@@ -161,7 +165,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
                 }
                 asset.Spatial.DefaultPosition = new LhfxPosition(cx / wsum, cy / wsum, cz / wsum);
 
-                // Pod-warstwa EMS na każdy mięsień (skalowana procentem pobudzenia).
+                // EMS sub-layer per muscle (scaled by activation percentage).
                 foreach (var (idx, pct) in activeMuscles)
                 {
                     string muscleHint = MuscleHintForIndex(idx);

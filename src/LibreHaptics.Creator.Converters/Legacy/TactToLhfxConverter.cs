@@ -13,8 +13,8 @@ using LibreHaptics.Loom.HVBAP;
 namespace LibreHaptics.Creator.Converters.Legacy
 {
     /// <summary>
-    /// Konwerter formatu bHaptics (.tact / Tactot JSON) do otwartego standardu LHFX v1.1.
-    /// Zapewnia bezpieczną konwersję z obsługą obu trybów bHaptics: PATH_MODE oraz DOT_MODE.
+    /// Converts bHaptics (.tact / Tactot JSON) effects into the open LHFX v1.1 standard.
+    /// Supports both bHaptics modes safely: PATH_MODE and DOT_MODE.
     /// </summary>
     public static class TactToLhfxConverter
     {
@@ -167,10 +167,10 @@ namespace LibreHaptics.Creator.Converters.Legacy
                     float x = 0.5f, y = 0.5f, timeMs = 0f;
                     if (TryGetNumber(pt, "x", out double dx)) x = (float)dx;
                     if (TryGetNumber(pt, "y", out double dy)) y = (float)dy;
-                    // Tactot przechowuje offsetTime w ms; time w sekundach traktujemy jako ms*1000
+                    // Tactot stores offsetTime in ms; values resembling seconds (0..60) are scaled to ms.
                     if (TryGetNumber(pt, "time", out double dt))
                     {
-                        // Jeśli wartość przypomina sekundy (0..60s), przeliczamy; większe (>60) traktujemy jako ms
+                        // Values <= 60 are treated as seconds; larger values (>60) as milliseconds.
                         timeMs = dt <= 60.0 ? (float)(dt * 1000.0) : (float)dt;
                     }
                     else if (TryGetNumber(pt, "offsetTime", out double dto))
@@ -196,7 +196,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
         private static void ParseDotEffect(JsonElement effect, LhfxAsset asset, int layerIndex, string? trackName)
         {
-            // DOT_MODE: centroid aktywnych silników 4x5=20 i spread_radius = Clamp(sqrt(N/20)*0.35, 0.05, 0.8)
+            // DOT_MODE: active motor centroid (4x5 = 20) and spread_radius = Clamp(sqrt(N/20)*0.35, 0.05, 0.8)
             bool isBack = IsBackLayout(effect, trackName);
             float z = isBack ? -1.0f : 1.0f;
 
@@ -223,12 +223,12 @@ namespace LibreHaptics.Creator.Converters.Legacy
 
             if (motors.Count > 0)
             {
-                // Centroid masowy w TCS (siatka 4x5; przód Z=+1, plecy Z=-1; wiersz 0 = góra +Y, wiersz 4 = dół -Y)
+                // Weighted centroid in TCS (4x5 grid; front Z=+1, back Z=-1; row 0 = upper +Y, row 4 = lower -Y)
                 float cx = 0f, cy = 0f, sum = 0f;
                 foreach (var (idx, inten) in motors)
                 {
                     int col = idx % 4;       // 0..3
-                    int row = idx / 4;       // 0..4 (0 = góra klatki/pleców, 4 = dół pasa)
+                    int row = idx / 4;       // 0..4 (0 = upper chest/back, 4 = lower waist)
                     float x = HardwareTopologyPresets.Torso4x5ColsX[col];
                     float y = HardwareTopologyPresets.Torso4x5RowsY[row];
                     float w = inten / 100f;
@@ -240,7 +240,7 @@ namespace LibreHaptics.Creator.Converters.Legacy
                 float n = motors.Count;
                 float spread = Math.Clamp(MathF.Sqrt(n / 20.0f) * 0.35f, 0.05f, 0.8f);
 
-                // Nadpisujemy domyślny Spatial dla tego efektu
+                // Override the default Spatial section for this effect
                 asset.Spatial.Mode = "tcs_point";
                 asset.Spatial.DefaultPosition = new LhfxPosition(zx, zy, z);
                 asset.Spatial.SpreadRadius = spread;

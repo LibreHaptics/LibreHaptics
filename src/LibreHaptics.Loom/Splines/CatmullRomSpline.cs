@@ -9,13 +9,13 @@ using System.Numerics;
 namespace LibreHaptics.Loom.Splines
 {
     /// <summary>
-    /// Interpolator trójwymiarowych krzywych sklejanych Catmull-Rom w układzie TCS.
-    /// Używany do wyliczania gładkich trajektorii uderzeń, cięć mieczem i fali uderzeniowej.
+    /// 3D Catmull-Rom spline interpolator in TCS coordinates.
+    /// Used to compute smooth trajectories for impacts, sword slashes, and shockwaves.
     /// </summary>
     public static class CatmullRomSpline
     {
         /// <summary>
-        /// Interpoluje pozycję pomiędzy węzłami p1 a p2, uwzględniając punkty sterujące p0 i p3.
+        /// Interpolates a position between knots p1 and p2 using control points p0 and p3.
         /// u in [0.0 .. 1.0]
         /// </summary>
         public static Vector3 Interpolate(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, float u)
@@ -33,7 +33,7 @@ namespace LibreHaptics.Loom.Splines
         }
 
         /// <summary>
-        /// Ewaluuje pozycję na całej wielopunktowej ścieżce dla znormalizowanego postępu t in [0.0 .. 1.0].
+        /// Evaluates a position along the full multi-point path for normalized progress t in [0.0 .. 1.0].
         /// </summary>
         public static Vector3 EvaluatePath(IReadOnlyList<Vector3> points, float t)
         {

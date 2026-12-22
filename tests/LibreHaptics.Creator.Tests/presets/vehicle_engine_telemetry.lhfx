@@ -1,0 +1,64 @@
+{
+  "lhfx_version": "1.0-RC1",
+  "metadata": {
+    "id": "vehicle_engine_telemetry",
+    "name": "Dynamic Vehicle Engine & G-Force Simulation",
+    "author": "Community SimRacing Pack",
+    "version": "1.0.0",
+    "priority": 3,
+    "target_bus": "ENVIRONMENT",
+    "tags": ["vehicle", "engine", "telemetry", "continuous"]
+  },
+  "spatial": {
+    "mode": "tcs_global",
+    "default_position": { "x": 0.0, "y": -0.5, "z": 0.0 },
+    "spread_radius": 1.0,
+    "attenuation_curve": "linear"
+  },
+  "telemetry_bindings": {
+    "normalized_rpm": "Clamp(vehicle_rpm / 8000.0, 0.1, 1.0)",
+    "engine_freq": "20.0 + (normalized_rpm * 110.0)",
+    "g_intensity": "Clamp(Abs(g_force_z) / 3.0, 0.0, 1.0)",
+    "rumble_power": "0.15 + (normalized_rpm * 0.45)"
+  },
+  "layers": [
+    {
+      "id": "piston_vibration",
+      "modality": "vibro",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 50.0,
+        "decay_ms": 0.0,
+        "sustain_level": 1.0,
+        "release_ms": 100.0,
+        "curve_type": "linear"
+      },
+      "parameters": {
+        "intensity": "$rumble_power",
+        "sharpness": 0.2,
+        "base_freq_hz": "$engine_freq",
+        "freq_glide_hz": 0.0,
+        "wave_shape": "sine",
+        "active_braking": false
+      }
+    },
+    {
+      "id": "harness_g_pressure",
+      "modality": "pressure",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 100.0,
+        "decay_ms": 0.0,
+        "sustain_level": 1.0,
+        "release_ms": 200.0,
+        "curve_type": "smoothstep"
+      },
+      "parameters": {
+        "pressure_level": "$g_intensity",
+        "hold_duration_ms": 0
+      }
+    }
+  ]
+}

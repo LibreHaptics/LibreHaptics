@@ -12,7 +12,7 @@ using LibreHaptics.Core.LHFX.Models;
 namespace LibreHaptics.Core.LHFX.Serialization
 {
     /// <summary>
-    /// Szybki i bezpieczny serializer/deserializer plików .lhfx w oparciu o System.Text.Json.
+    /// Fast, safe serializer/deserializer for .lhfx files built on System.Text.Json.
     /// </summary>
     public static class LhfxSerializer
     {
@@ -33,7 +33,7 @@ namespace LibreHaptics.Core.LHFX.Serialization
         };
 
         /// <summary>
-        /// Serializuje obiekt LhfxAsset do zformatowanego ciągu JSON zgodnego z LHFX v1.1.
+        /// Serializes an LhfxAsset instance to a JSON string compliant with LHFX v1.1.
         /// </summary>
         public static string Serialize(LhfxAsset asset, bool indented = true)
         {
@@ -44,32 +44,32 @@ namespace LibreHaptics.Core.LHFX.Serialization
         }
 
         /// <summary>
-        /// Deserializuje plik tekstowy JSON do modelu LhfxAsset.
+        /// Deserializes a JSON string into an LhfxAsset model.
         /// </summary>
         public static LhfxAsset Deserialize(string json)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(json);
 
             var asset = JsonSerializer.Deserialize<LhfxAsset>(json, DefaultOptions)
-                ?? throw new JsonException("Nie udało się zdeserializować obiektu LhfxAsset z podanego JSON.");
+                ?? throw new JsonException("Failed to deserialize LhfxAsset from the provided JSON.");
 
             return asset;
         }
 
         /// <summary>
-        /// Wczytuje i parsuje plik .lhfx z dysku.
+        /// Loads and parses an .lhfx file from disk.
         /// </summary>
         public static LhfxAsset DeserializeFromFile(string filePath)
         {
             if (!File.Exists(filePath))
-                throw new FileNotFoundException($"Plik efektu LHFX nie istnieje: {filePath}", filePath);
+                throw new FileNotFoundException($"LHFX effect file does not exist: {filePath}", filePath);
 
             string json = File.ReadAllText(filePath);
             return Deserialize(json);
         }
 
         /// <summary>
-        /// Zapisuje zasób LhfxAsset do pliku .lhfx.
+        /// Writes an LhfxAsset to an .lhfx file.
         /// </summary>
         public static void SerializeToFile(LhfxAsset asset, string filePath, bool indented = true)
         {
@@ -87,8 +87,8 @@ namespace LibreHaptics.Core.LHFX.Serialization
         }
 
         /// <summary>
-        /// Rygorystyczna walidacja poprawności danych schematu LHFX (v1.0-RC1 / v1.0 / v1.1).
-        /// Zwraca listę znalezionych błędów lub pustą listę, gdy plik jest w 100% poprawny.
+        /// Strict validation of LHFX schema data (v1.0-RC1 / v1.0 / v1.1).
+        /// Returns a list of errors found, or an empty list when the asset is valid.
         /// </summary>
         public static List<string> Validate(LhfxAsset asset)
         {
@@ -96,37 +96,37 @@ namespace LibreHaptics.Core.LHFX.Serialization
             var errors = new List<string>();
 
             if (string.IsNullOrWhiteSpace(asset.LhfxVersion))
-                errors.Add("Brak wymaganej wersji standardu (lhfx_version).");
+                errors.Add("Missing required standard version (lhfx_version).");
             else if (!SupportedVersions.Contains(asset.LhfxVersion.Trim()))
-                errors.Add($"Nieobsługiwana wersja standardu lhfx_version: '{asset.LhfxVersion}' (dozwolone: 1.0-RC1, 1.0, 1.1).");
+                errors.Add($"Unsupported lhfx_version: '{asset.LhfxVersion}' (allowed: 1.0-RC1, 1.0, 1.1).");
 
             if (asset.Metadata == null)
             {
-                errors.Add("Brak sekcji metadata.");
+                errors.Add("Missing metadata section.");
             }
             else
             {
                 if (string.IsNullOrWhiteSpace(asset.Metadata.Id))
-                    errors.Add("Metadata: Wymagane unikalne pole 'id'.");
+                    errors.Add("Metadata: Unique 'id' field is required.");
 
                 if (asset.Metadata.Priority < 0 || asset.Metadata.Priority > 10)
-                    errors.Add("Metadata: Priorytet musi zawierać się w przedziale 0..10.");
+                    errors.Add("Metadata: Priority must be in the range 0..10.");
 
                 if (string.IsNullOrWhiteSpace(asset.Metadata.TargetBus))
-                    errors.Add("Metadata: Wymagane pole 'target_bus'.");
+                    errors.Add("Metadata: 'target_bus' field is required.");
             }
 
             if (asset.Spatial == null)
             {
-                errors.Add("Brak sekcji spatial.");
+                errors.Add("Missing spatial section.");
             }
             else
             {
                 if (string.IsNullOrWhiteSpace(asset.Spatial.Mode))
-                    errors.Add("Spatial: Wymagane pole 'mode'.");
+                    errors.Add("Spatial: 'mode' field is required.");
 
                 if (asset.Spatial.SpreadRadius < 0.01f || asset.Spatial.SpreadRadius > 2.50f)
-                    errors.Add("Spatial: 'spread_radius' poza dopuszczalnym zakresem fizycznym [0.01 .. 2.50 m].");
+                    errors.Add("Spatial: 'spread_radius' is outside the valid physical range [0.01 .. 2.50 m].");
 
                 if (asset.Spatial.Keyframes != null)
                 {
@@ -134,7 +134,7 @@ namespace LibreHaptics.Core.LHFX.Serialization
                     {
                         if (asset.Spatial.Keyframes[k].TimeMs < asset.Spatial.Keyframes[k - 1].TimeMs)
                         {
-                            errors.Add($"Spatial: Keyframes nie są posortowane monotonicznie (pozycja {k}).");
+                            errors.Add($"Spatial: Keyframes are not monotonically sorted (index {k}).");
                             break;
                         }
                     }
@@ -143,13 +143,13 @@ namespace LibreHaptics.Core.LHFX.Serialization
                 if (asset.Spatial.Mode == "tcs_path"
                     && (asset.Spatial.Keyframes == null || asset.Spatial.Keyframes.Count < 2))
                 {
-                    errors.Add("Spatial: tryb 'tcs_path' wymaga co najmniej 2 klatek kluczowych (keyframes).");
+                    errors.Add("Spatial: 'tcs_path' mode requires at least 2 keyframes.");
                 }
             }
 
             if (asset.Layers == null || asset.Layers.Count == 0)
             {
-                errors.Add("Zasób LHFX musi posiadać co najmniej jedną zdefiniowaną warstwę (layers).");
+                errors.Add("LHFX asset must define at least one layer (layers).");
             }
             else
             {
@@ -157,28 +157,28 @@ namespace LibreHaptics.Core.LHFX.Serialization
                 {
                     var layer = asset.Layers[i];
                     if (string.IsNullOrWhiteSpace(layer.Id))
-                        errors.Add($"Warstwa [{i}]: Brak identyfikatora warstwy.");
+                        errors.Add($"Layer [{i}]: Missing layer identifier.");
 
                     if (string.IsNullOrWhiteSpace(layer.Modality))
-                        errors.Add($"Warstwa [{i}]: Brak zdefiniowanej modalności (vibro, ems, thermal, pressure).");
+                        errors.Add($"Layer [{i}]: Missing modality definition (vibro, ems, thermal, pressure).");
 
                     if (layer.Envelope == null)
                     {
-                        errors.Add($"Warstwa [{i}]: Brak sekcji envelope.");
+                        errors.Add($"Layer [{i}]: Missing envelope section.");
                     }
                     else
                     {
                         if (layer.Envelope.AttackMs < 0f || layer.Envelope.DecayMs < 0f || layer.Envelope.ReleaseMs < 0f)
-                            errors.Add($"Warstwa [{i}]: Czasy obwiedni ADSR nie mogą być ujemne.");
+                            errors.Add($"Layer [{i}]: ADSR envelope times cannot be negative.");
                         if (layer.Envelope.SustainLevel < 0f || layer.Envelope.SustainLevel > 1f)
-                            errors.Add($"Warstwa [{i}]: SustainLevel musi być w zakresie 0..1.");
+                            errors.Add($"Layer [{i}]: SustainLevel must be in the range 0..1.");
                     }
 
                     if (layer.Parameters == null)
-                        errors.Add($"Warstwa [{i}]: Brak sekcji parameters.");
+                        errors.Add($"Layer [{i}]: Missing parameters section.");
 
                     if (layer.TimeOffsetMs < 0f)
-                        errors.Add($"Warstwa [{i}]: TimeOffsetMs nie może być ujemny.");
+                        errors.Add($"Layer [{i}]: TimeOffsetMs cannot be negative.");
                 }
             }
 

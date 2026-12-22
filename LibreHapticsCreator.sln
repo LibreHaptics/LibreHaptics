@@ -1,0 +1,92 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{BDC5CA1E-C612-4A86-A179-33ACABCBCC43}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Common", "src\LibreHaptics.Common\LibreHaptics.Common.csproj", "{9E128966-A046-45B8-A2F5-E15E4FB2184C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Core.LHFX", "src\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj", "{922BB0EF-14DC-458C-B884-6880EECC4642}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Loom", "src\LibreHaptics.Loom\LibreHaptics.Loom.csproj", "{CA30666E-C8C1-4D83-8C38-06412A201E74}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Core", "src\LibreHaptics.Creator.Core\LibreHaptics.Creator.Core.csproj", "{734A4FF2-943B-4315-B1DF-87EE9BFF8841}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Converters", "src\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj", "{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.App", "src\LibreHaptics.Creator.App\LibreHaptics.Creator.App.csproj", "{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{AA06000C-B7B2-43B7-9A6F-C78A57782DCC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Tests", "tests\LibreHaptics.Creator.Tests\LibreHaptics.Creator.Tests.csproj", "{04027F89-7F26-4E46-88F1-41F4FB4041E7}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Audio", "src\LibreHaptics.Creator.Audio\LibreHaptics.Creator.Audio.csproj", "{1E9F701D-127E-4578-BE64-DB7E5CA2ED96}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Tool", "src\LibreHaptics.Creator.Tool\LibreHaptics.Creator.Tool.csproj", "{79667672-63D9-47EE-94F2-93E0CF5504C1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LibreHaptics.Creator.Mcp", "src\LibreHaptics.Creator.Mcp\LibreHaptics.Creator.Mcp.csproj", "{B43FE7C4-CE56-4B81-BE31-364E1BB31B06}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{9E128966-A046-45B8-A2F5-E15E4FB2184C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9E128966-A046-45B8-A2F5-E15E4FB2184C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9E128966-A046-45B8-A2F5-E15E4FB2184C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9E128966-A046-45B8-A2F5-E15E4FB2184C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{922BB0EF-14DC-458C-B884-6880EECC4642}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{922BB0EF-14DC-458C-B884-6880EECC4642}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{922BB0EF-14DC-458C-B884-6880EECC4642}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{922BB0EF-14DC-458C-B884-6880EECC4642}.Release|Any CPU.Build.0 = Release|Any CPU
+		{CA30666E-C8C1-4D83-8C38-06412A201E74}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CA30666E-C8C1-4D83-8C38-06412A201E74}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CA30666E-C8C1-4D83-8C38-06412A201E74}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CA30666E-C8C1-4D83-8C38-06412A201E74}.Release|Any CPU.Build.0 = Release|Any CPU
+		{734A4FF2-943B-4315-B1DF-87EE9BFF8841}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{734A4FF2-943B-4315-B1DF-87EE9BFF8841}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{734A4FF2-943B-4315-B1DF-87EE9BFF8841}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{734A4FF2-943B-4315-B1DF-87EE9BFF8841}.Release|Any CPU.Build.0 = Release|Any CPU
+		{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68}.Release|Any CPU.Build.0 = Release|Any CPU
+		{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{04027F89-7F26-4E46-88F1-41F4FB4041E7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{04027F89-7F26-4E46-88F1-41F4FB4041E7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{04027F89-7F26-4E46-88F1-41F4FB4041E7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{04027F89-7F26-4E46-88F1-41F4FB4041E7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1E9F701D-127E-4578-BE64-DB7E5CA2ED96}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1E9F701D-127E-4578-BE64-DB7E5CA2ED96}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1E9F701D-127E-4578-BE64-DB7E5CA2ED96}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1E9F701D-127E-4578-BE64-DB7E5CA2ED96}.Release|Any CPU.Build.0 = Release|Any CPU
+		{79667672-63D9-47EE-94F2-93E0CF5504C1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{79667672-63D9-47EE-94F2-93E0CF5504C1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{79667672-63D9-47EE-94F2-93E0CF5504C1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{79667672-63D9-47EE-94F2-93E0CF5504C1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B43FE7C4-CE56-4B81-BE31-364E1BB31B06}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B43FE7C4-CE56-4B81-BE31-364E1BB31B06}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B43FE7C4-CE56-4B81-BE31-364E1BB31B06}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B43FE7C4-CE56-4B81-BE31-364E1BB31B06}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{9E128966-A046-45B8-A2F5-E15E4FB2184C} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{922BB0EF-14DC-458C-B884-6880EECC4642} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{CA30666E-C8C1-4D83-8C38-06412A201E74} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{734A4FF2-943B-4315-B1DF-87EE9BFF8841} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{0EFC2C8B-147A-4ACB-8191-17B02EFD6B68} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{95BA3B70-C5A5-46FA-8EA6-C9EC099092E6} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{04027F89-7F26-4E46-88F1-41F4FB4041E7} = {AA06000C-B7B2-43B7-9A6F-C78A57782DCC}
+		{1E9F701D-127E-4578-BE64-DB7E5CA2ED96} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{79667672-63D9-47EE-94F2-93E0CF5504C1} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+		{B43FE7C4-CE56-4B81-BE31-364E1BB31B06} = {BDC5CA1E-C612-4A86-A179-33ACABCBCC43}
+	EndGlobalSection
+EndGlobal

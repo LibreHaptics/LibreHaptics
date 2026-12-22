@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <UsedAvaloniaProducts></UsedAvaloniaProducts>
+  </PropertyGroup>
+
+  <!-- Cross-platform packaging (spec: Win x64, Linux/SteamOS x64, macOS) -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OS)' != 'Windows_NT'">
+    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64;win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+    <!-- GLB model + license notice copied to output, but EXCLUDED from Avalonia resources
+         so they are deployed as plain files (models/human_body.glb, models/credit.txt). -->
+    <AvaloniaResource Remove="Assets\models\**" />
+    <Content Include="Assets\models\human_body.glb" CopyToOutputDirectory="PreserveNewest">
+      <Link>models\human_body.glb</Link>
+    </Content>
+    <Content Include="Assets\models\credit.txt" CopyToOutputDirectory="PreserveNewest">
+      <Link>models\credit.txt</Link>
+    </Content>
+    <EmbeddedResource Include="Localization\Strings.en.json">
+      <LogicalName>LibreHaptics.Creator.App.Localization.Strings.en.json</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.0.2" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.0.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.2" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.0.2" />
+    <PackageReference Include="AvaloniaUI.DiagnosticsSupport" Version="2.2.1">
+      <IncludeAssets Condition="'$(Configuration)' != 'Debug'">None</IncludeAssets>
+      <PrivateAssets Condition="'$(Configuration)' != 'Debug'">All</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.1" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Core\LibreHaptics.Creator.Core.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Audio\LibreHaptics.Creator.Audio.csproj" />
+  </ItemGroup>
+</Project>

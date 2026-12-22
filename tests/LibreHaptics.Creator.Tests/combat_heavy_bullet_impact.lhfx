@@ -1,0 +1,65 @@
+{
+  "lhfx_version": "1.0-RC1",
+  "metadata": {
+    "id": "combat_heavy_bullet_impact",
+    "name": "Heavy Bullet Chest Impact",
+    "author": "LibreHaptics Official Presets",
+    "version": "1.0.0",
+    "priority": 9,
+    "target_bus": "CRITICAL_IMPACT",
+    "tags": ["combat", "bullet", "penetration", "damage"]
+  },
+  "spatial": {
+    "mode": "tcs_point",
+    "default_position": { "x": -0.3, "y": 0.4, "z": 0.9 },
+    "spread_radius": 0.08,
+    "attenuation_curve": "gaussian"
+  },
+  "telemetry_bindings": {
+    "dynamic_energy": "Clamp(last_damage / 50.0, 0.2, 1.5)",
+    "dynamic_sharpness": "If(damage_type == 3, 0.95, 0.6)",
+    "dynamic_freq": "180.0 - (1.0 - (player_hp / max_hp)) * 80.0"
+  },
+  "layers": [
+    {
+      "id": "kinetic_strike",
+      "modality": "vibro",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 2.0,
+        "decay_ms": 45.0,
+        "sustain_level": 0.0,
+        "release_ms": 0.0,
+        "curve_type": "exponential_decay"
+      },
+      "parameters": {
+        "intensity": "$dynamic_energy",
+        "sharpness": "$dynamic_sharpness",
+        "base_freq_hz": "$dynamic_freq",
+        "freq_glide_hz": -60.0,
+        "wave_shape": "sine",
+        "active_braking": true
+      }
+    },
+    {
+      "id": "nerve_shock",
+      "modality": "ems",
+      "enabled": true,
+      "time_offset_ms": 0,
+      "envelope": {
+        "attack_ms": 0.5,
+        "decay_ms": 30.0,
+        "sustain_level": 0.0,
+        "release_ms": 0.0,
+        "curve_type": "linear"
+      },
+      "parameters": {
+        "intensity": "$dynamic_energy * 0.8",
+        "pulse_width_us": 250,
+        "frequency_hz": 100.0,
+        "muscle_group_hint": "pectoral"
+      }
+    }
+  ]
+}

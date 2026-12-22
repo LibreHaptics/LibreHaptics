@@ -12,7 +12,7 @@ using System.Text.Json.Serialization;
 namespace LibreHaptics.Core.LHFX.Models
 {
     /// <summary>
-    /// Główny model dokumentu zasobu haptycznego w otwartym standardzie LHFX v1.1.
+    /// Root model for a haptic asset document in the open LHFX v1.1 standard.
     /// </summary>
     public sealed class LhfxAsset
     {
@@ -51,7 +51,7 @@ namespace LibreHaptics.Core.LHFX.Models
         public int Priority { get; set; } = 8; // 0..10
 
         [JsonPropertyName("target_bus")]
-        public string TargetBus { get; set; } = "CRITICAL_IMPACT"; // LH_BusID: CRITICAL_IMPACT, WEAPON_RECOIL, ENVIRONMENT, PLAYER_VITALS, UI_FEEDBACK oraz aliast UI_AND_BODY (legacy)
+        public string TargetBus { get; set; } = "CRITICAL_IMPACT"; // LH_BusID: CRITICAL_IMPACT, WEAPON_RECOIL, ENVIRONMENT, PLAYER_VITALS, UI_FEEDBACK and alias UI_AND_BODY (legacy)
 
         [JsonPropertyName("tags")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -99,7 +99,7 @@ namespace LibreHaptics.Core.LHFX.Models
     public sealed class LhfxSpatial
     {
         /// <summary>
-        /// Tryb pozycjonowania: "tcs_point", "tcs_path", "tcs_trajectory", "tcs_global".
+        /// Positioning mode: "tcs_point", "tcs_path", "tcs_trajectory", "tcs_global".
         /// </summary>
         [JsonPropertyName("mode")]
         public string Mode { get; set; } = "tcs_point";
@@ -109,7 +109,7 @@ namespace LibreHaptics.Core.LHFX.Models
         public LhfxPosition? DefaultPosition { get; set; }
 
         [JsonPropertyName("spread_radius")]
-        public float SpreadRadius { get; set; } = 0.08f; // metry [0.01 .. 2.50] (spec LHFX 1.1)
+        public float SpreadRadius { get; set; } = 0.08f; // meters [0.01 .. 2.50] (LHFX 1.1 spec)
 
         [JsonPropertyName("attenuation_curve")]
         public string AttenuationCurve { get; set; } = "gaussian"; // "gaussian", "linear", "inverse_square"
@@ -143,21 +143,21 @@ namespace LibreHaptics.Core.LHFX.Models
         public string Id { get; set; } = "layer_1";
 
         /// <summary>
-        /// Identyfikator ścieżki roboczej (grupuje kolejne części/klipy jednego efektu na jednej linii czasu).
-        /// Pomijane przy eksporcie produkcyjnym .lhfx (używane w edytorze i .lhfxproj).
+        /// Working track identifier (groups sequential clips/parts of one effect on a single timeline track).
+        /// Omitted in production .lhfx exports (used by the editor and .lhfxproj files).
         /// </summary>
         [JsonPropertyName("track_id")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? TrackId { get; set; }
 
         /// <summary>
-        /// Efektywny identyfikator ścieżki (TrackId jeśli ustawiony, w przeciwnym razie Id).
+        /// Effective track identifier (TrackId if set, otherwise Id).
         /// </summary>
         [JsonIgnore]
         public string EffectiveTrackId => string.IsNullOrWhiteSpace(TrackId) ? Id : TrackId;
 
         /// <summary>
-        /// Modalność fizyczna: "vibro", "ems", "thermal", "pressure".
+        /// Physical modality: "vibro", "ems", "thermal", "pressure".
         /// </summary>
         [JsonPropertyName("modality")]
         public string Modality { get; set; } = "vibro";
@@ -179,9 +179,9 @@ namespace LibreHaptics.Core.LHFX.Models
         public List<string>? DeviceFilter { get; set; }
 
         /// <summary>
-        /// Sugestia strefy anatomicznej (LH_ZoneHint): "Auto" (null, z TCS) lub
+        /// Anatomical zone hint (LH_ZoneHint): "Auto" (null, derived from TCS) or
         /// Torso / Head / ArmLeft / ArmRight / HandLeft / HandRight / Feet.
-        /// Puste / "Auto" pomijane w JSON (schemat .lhfx).
+        /// Empty / "Auto" is omitted in JSON (.lhfx schema).
         /// </summary>
         [JsonPropertyName("zone_hint")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -191,15 +191,15 @@ namespace LibreHaptics.Core.LHFX.Models
         public LhfxEnvelope Envelope { get; set; } = new();
 
         /// <summary>
-        /// Parametry warstwy specyficzne dla modalności (wartości numeryczne, logiczne lub formuły $zmienna).
+        /// Modality-specific layer parameters (numeric, boolean, or $variable formula values).
         /// </summary>
         [JsonPropertyName("parameters")]
         public Dictionary<string, object> Parameters { get; set; } = new();
     }
 
     /// <summary>
-    /// Pojedynczy etap / klatka czasowa (step) wewnątrz jednego połączonego efektu z Trybu Prostego.
-    /// Przechowuje czas startu względem początku klipu, czas trwania oraz indywidualną moc każdego silnika.
+    /// Single step/frame inside a combined Simple Mode effect.
+    /// Stores the start offset relative to the clip start, duration, and per-motor intensity.
     /// </summary>
     public sealed class SimpleMotorFrame
     {
@@ -214,7 +214,7 @@ namespace LibreHaptics.Core.LHFX.Models
     }
 
     /// <summary>
-    /// Wspólne narzędzia odczytu, zapisu, łączenia i ewaluacji klatek wieloetapowych (motor_frames) w warstwach LHFX.
+    /// Shared utilities for reading, writing, blending, and evaluating multi-step motor frames (motor_frames) in LHFX layers.
     /// </summary>
     public static class SimpleMotorFrameCodec
     {
@@ -384,8 +384,8 @@ namespace LibreHaptics.Core.LHFX.Models
         }
 
         /// <summary>
-        /// Wylicza dokładną mapę aktywnych silników i ich mocy w danym lokalnym punkcie czasowym warstwy,
-        /// uwzględniając wybrany tryb łagodnego łączenia (step / linear / smoothstep).
+        /// Computes the exact map of active motors and their intensities at the given local layer time,
+        /// taking the selected blending mode (step / linear / smoothstep) into account.
         /// </summary>
         public static bool EvaluateMotorsAtLocalTime(
             LhfxLayer? layer,
@@ -403,7 +403,7 @@ namespace LibreHaptics.Core.LHFX.Models
 
             var (mode, transitionMs) = GetTransitionSettings(layer);
 
-            // Tryb schodkowy: natychmiastowe przejście na granicy etapów
+            // Step mode: instant switch at step boundaries
             if (mode == TransitionStep || transitionMs <= 1.0f)
             {
                 var stepFrame = FindFrameAtLocalTime(frames, localTimeMs, out _);
@@ -418,7 +418,7 @@ namespace LibreHaptics.Core.LHFX.Models
                 return true;
             }
 
-            // Tryb łagodnego łączenia (linear / smoothstep): sprawdzamy strefy przejść między kolejnymi etapami
+            // Smooth blend mode (linear / smoothstep): check transition zones between consecutive steps
             for (int i = 0; i < frames.Count - 1; i++)
             {
                 var fA = frames[i];
@@ -441,7 +441,7 @@ namespace LibreHaptics.Core.LHFX.Models
                 }
             }
 
-            // Poza strefą przejścia międzyetapowego: pojedynczy etap z łagodnym wejściem/wyjściem na brzegach
+            // Outside inter-step transition zones: single step with smooth fade-in/fade-out at edges
             var frame = FindFrameAtLocalTime(frames, localTimeMs, out int frameIdx);
             if (frame == null) return true;
 

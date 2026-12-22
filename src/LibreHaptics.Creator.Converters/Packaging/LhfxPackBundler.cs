@@ -12,31 +12,31 @@ using System.Text.Json;
 namespace LibreHaptics.Creator.Converters.Packaging
 {
     /// <summary>
-    /// Generator spakowanych paczek dystrybucyjnych .lhfxpack.
-    /// Tworzy archiwum ZIP o normatywnej strukturze (spec 07):
+    /// Builder for packaged .lhfxpack distribution archives.
+    /// Creates a ZIP archive matching the normative layout (spec 07):
     /// manifest.json, icon.png (256x256), README.md, effects/, overrides/, plugins/win-x64|linux-x64.
-    /// Paczka zawiera plik .sha256 (towarzyszące) ORAZ pole checksum_sha256 w manifest.json.
+    /// The pack includes both a .sha256 sidecar file AND checksum_sha256 in manifest.json.
     /// </summary>
     public static class LhfxPackBundler
     {
         /// <summary>
-        /// Zestawia paczkę <c>.lhfxpack</c> z katalogu źródłowego. Metoda NIE mutuje katalogu źródłowego.
-        /// Kontrakt sum kontrolnych (wariant A):
+        /// Bundles a <c>.lhfxpack</c> archive from a source directory. Does NOT mutate the source directory.
+        /// Checksum contract (variant A):
         /// <list type="bullet">
-        /// <item><c>manifest.json:checksum_sha256</c> — SHA-256 deterministycznego payloadu
-        /// (posortowane <c>effects/*.lhfx</c>), stabilne między buildami;</item>
-        /// <item>plik towarzyszący <c>.sha256</c> — SHA-256 finalnego archiwum ZIP
-        /// (weryfikacja integralności dystrybucji).</item>
+        /// <item><c>manifest.json:checksum_sha256</c> - SHA-256 of the deterministic payload
+        /// (sorted <c>effects/*.lhfx</c>), stable across builds;</item>
+        /// <item>sidecar <c>.sha256</c> file - SHA-256 of the final ZIP archive
+        /// (distribution integrity verification).</item>
         /// </list>
-        /// Archiwum jest deterministyczne: wpisy sortowane, stałe znaczniki czasu,
-        /// dzięki czemu powtarzalny build daje identyczny hash.
-        /// Struktura paczki (spec 07 §2.1):
+        /// The archive is deterministic: entries are sorted with fixed timestamps,
+        /// so reproducible builds produce identical hashes.
+        /// Pack layout (spec 07 §2.1):
         /// - manifest.json (root)
-        /// - icon.png (256x256) — jeśli obecny w źródlach
-        /// - README.md — jeśli obecny w źródłach
-        /// - effects/*.lhfx — efekty (.lhfx z dowolnych katalogów źródłowych, mapowane do effects/)
-        /// - overrides/ — zachowywane bez zmian (np. &lt;game-id&gt;/name_mappings.json)
-        /// - plugins/win-x64|linux-x64 — zachowywane bez zmian
+        /// - icon.png (256x256) - if present in sources
+        /// - README.md - if present in sources
+        /// - effects/*.lhfx - effects (.lhfx from any source subfolder, mapped to effects/)
+        /// - overrides/ - preserved as-is (e.g. &lt;game-id&gt;/name_mappings.json)
+        /// - plugins/win-x64|linux-x64 - preserved as-is
         /// </summary>
         public static string CreatePack(string sourceDirectory, string outputPackPath, LhfxManifest manifest)
         {
@@ -45,7 +45,7 @@ namespace LibreHaptics.Creator.Converters.Packaging
             ArgumentNullException.ThrowIfNull(manifest);
 
             if (!Directory.Exists(sourceDirectory))
-                throw new DirectoryNotFoundException($"Katalog źródłowy nie istnieje: {sourceDirectory}");
+                throw new DirectoryNotFoundException($"Source directory does not exist: {sourceDirectory}");
 
             string? outDir = Path.GetDirectoryName(outputPackPath);
             if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
@@ -53,11 +53,11 @@ namespace LibreHaptics.Creator.Converters.Packaging
                 Directory.CreateDirectory(outDir);
             }
 
-            // Zliczamy pliki efektów .lhfx w katalogu źródłowym
+            // Count .lhfx effect files in the source directory
             var effectFiles = Directory.GetFiles(sourceDirectory, "*.lhfx", SearchOption.AllDirectories);
             manifest.EffectCount = effectFiles.Length;
 
-            // Suma payloadu: deterministyczny hash posortowanych efektów (stabilny między buildami).
+            // Payload digest: deterministic hash of sorted effects (stable across builds).
             manifest.ChecksumSha256 = ComputeEffectsPayloadSha256(sourceDirectory);
             CreateZipFromDirectory(sourceDirectory, outputPackPath, manifest);
 
@@ -68,9 +68,9 @@ namespace LibreHaptics.Creator.Converters.Packaging
         }
 
         /// <summary>
-        /// Oblicza SHA-256 payloadu efektów: posortowane leksykograficznie pliki
-        /// <c>effects/*.lhfx</c> (po mapowaniu z 1:1 z <see cref="CreateZipFromDirectory"/>)
-        /// łączone jako <c>nazwa + 0x00 + zawartość + 0x00</c>.
+        /// Computes the SHA-256 digest of the effects payload: lexicographically sorted
+        /// <c>effects/*.lhfx</c> files (using the same 1:1 mapping as <see cref="CreateZipFromDirectory"/>)
+        /// concatenated as <c>name + 0x00 + content + 0x00</c>.
         /// </summary>
         public static string ComputeEffectsPayloadSha256(string sourceDirectory)
         {
@@ -108,7 +108,7 @@ namespace LibreHaptics.Creator.Converters.Packaging
 
             var entries = new List<PackEntry>();
 
-            // Normatywne pliki root
+            // Normative root files
             string iconSrc = Path.Combine(sourceDirectory, "icon.png");
             if (File.Exists(iconSrc))
             {
@@ -127,19 +127,19 @@ namespace LibreHaptics.Creator.Converters.Packaging
                 if (string.Equals(full, manifestSrcFull, StringComparison.OrdinalIgnoreCase)) continue;
 
                 string rel = Path.GetRelativePath(sourceDirectory, file);
-                // Pliki .lhfx lądują w effects/ (relatywne), pozostałe zachowują ścieżkę
+                // .lhfx files go into effects/ (flat), everything else keeps its relative path
                 string archiveName;
                 string lowerRel = rel.ToLowerInvariant();
                 if (lowerRel.EndsWith(".lhfx") && !lowerRel.StartsWith("effects/"))
                 {
                     archiveName = Path.Combine("effects", Path.GetFileName(rel));
-                    // Upewnij się, że folder effects istnieje w archiwum (ZIP tworzy wpisy automatycznie)
+                    // Ensure effects/ folder exists in the archive (ZIP creates entries implicitly)
                 }
                 else
                 {
                     archiveName = rel;
                 }
-                // Pomijamy artefakty buildowe
+                // Skip build artifacts
                 if (archiveName.Contains("/bin/") || archiveName.Contains("\\bin\\") ||
                     archiveName.Contains("/obj/") || archiveName.Contains("\\obj\\"))
                     continue;
@@ -175,7 +175,7 @@ namespace LibreHaptics.Creator.Converters.Packaging
             {
                 if (string.Equals(Path.GetFullPath(entry.SourcePath), packSelfFull, StringComparison.OrdinalIgnoreCase)) continue;
 
-                // LastWriteTime MUSI być ustawione przed Open() (tryb Create blokuje mutację po otwarciu).
+                // LastWriteTime MUST be set before Open() (Create mode forbids mutating it after opening).
                 var zipEntry = archive.CreateEntry(entry.ArchiveName, CompressionLevel.Optimal);
                 zipEntry.LastWriteTime = DeterministicEntryTimestamp;
                 using (var dest = zipEntry.Open())
@@ -185,7 +185,7 @@ namespace LibreHaptics.Creator.Converters.Packaging
                 }
             }
 
-            // Zapisz strukturę: effects/, overrides/, plugins/ tworzone implicit przez wpisy plików
+            // Archive layout: effects/, overrides/, plugins/ are created implicitly by file entries
         }
 
         private static string ComputeFileSha256(string filePath)
@@ -230,8 +230,8 @@ namespace LibreHaptics.Creator.Converters.Packaging
                 if (string.IsNullOrWhiteSpace(embedded) || embedded == new string('0', 64))
                     return false;
 
-                // Manifest przechowuje hash payloadu (stabilny), sidecar — hash archiwum.
-                // Oba muszą się zgadzać niezależnie.
+                // Manifest stores the payload hash (stable); sidecar stores the archive hash.
+                // Both must match independently.
                 string recomputedPayloadHash = RecomputePayloadHashFromPack(archive);
                 return string.Equals(embedded, recomputedPayloadHash, StringComparison.OrdinalIgnoreCase);
             }
@@ -276,8 +276,8 @@ namespace LibreHaptics.Creator.Converters.Packaging
         }
 
         /// <summary>
-        /// Waliduje normatywną strukturę paczki .lhfxpack (spec 07 §2.1).
-        /// Zwraca listę brakujących elementów (pusta = poprawna).
+        /// Validates the normative .lhfxpack structure (spec 07 §2.1).
+        /// Returns a list of missing items (empty = valid).
         /// </summary>
         public static List<string> ValidatePackStructure(string packPath)
         {

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>lh-tool</AssemblyName>
+    <RootNamespace>LibreHaptics.Creator.Tool</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Core\LibreHaptics.Creator.Core.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Creator.Mcp\LibreHaptics.Creator.Mcp.csproj" />
+  </ItemGroup>
+
+</Project>

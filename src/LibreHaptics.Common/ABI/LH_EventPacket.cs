@@ -10,47 +10,47 @@ using System.Text;
 namespace LibreHaptics.Common.ABI
 {
     /// <summary>
-    /// Zunifikowana ramka danych LH (64B strict memory layout, L1 cache friendly).
-    /// Kontrakt C-ABI pomiędzy silnikiem gry / narzędziem autorskim a kompozytorem LH.
+    /// Unified LH event frame (64 B strict memory layout, L1 cache friendly).
+    /// C-ABI contract between a game engine / authoring tool and the LH compositor.
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 64, Pack = 8)]
     public struct LH_EventPacket : IEquatable<LH_EventPacket>
     {
         public const int PacketSizeBytes = 64;
 
-        // [0x00] Czas klatki OpenXR / monotoniczny zegar nanosekundowy (0 = natychmiast)
+        // [0x00] OpenXR frame time / monotonic nanosecond clock (0 = immediate)
         [FieldOffset(0)]
         public ulong target_display_time_ns;
 
-        // [0x08] Monotoniczny identyfikator sekwencji
+        // [0x08] Monotonic sequence identifier
         [FieldOffset(8)]
         public uint sequence_id;
 
-        // [0x0C] ID szyny miksera (LH_BusID)
+        // [0x0C] Mixer bus ID (LH_BusID)
         [FieldOffset(12)]
         public LH_BusID bus_id;
 
-        // [0x0D] Typ ładunku (LH_PayloadType)
+        // [0x0D] Payload type (LH_PayloadType)
         [FieldOffset(13)]
         public LH_PayloadType payload_type;
 
-        // [0x0E] Sugestia strefy anatomicznej (LH_ZoneHint)
+        // [0x0E] Anatomical zone hint (LH_ZoneHint)
         [FieldOffset(14)]
         public LH_ZoneHint zone_hint;
 
-        // [0x0F] Wyrównanie pamięci
+        // [0x0F] Memory alignment padding
         [FieldOffset(15)]
         public byte reserved_byte;
 
-        // [0x10] Maska modyfikatorów bitowych (LH_Flags)
+        // [0x10] Bitwise modifier mask (LH_Flags)
         [FieldOffset(16)]
         public LH_Flags flags;
 
-        // [0x12] Wyrównanie pamięci
+        // [0x12] Memory alignment padding
         [FieldOffset(18)]
         public ushort reserved_flags;
 
-        // [0x14] Punkt uderzenia (x, y, z) w układzie TCS
+        // [0x14] Impact point (x, y, z) in TCS coordinates
         [FieldOffset(20)]
         public float entry_pos_x;
 
@@ -60,15 +60,15 @@ namespace LibreHaptics.Common.ABI
         [FieldOffset(28)]
         public float entry_pos_z;
 
-        // [0x20] Promień rozproszenia fali na ciele w metrach [0.01 .. 2.50]
+        // [0x20] Wave spread radius on the body in meters [0.01 .. 2.50]
         [FieldOffset(32)]
         public float spread_radius;
 
         // =========================================================================
-        // UNIA DANYCH HAPTYCZNYCH (Offset 36..63, 28 bajtów)
+        // HAPTIC DATA UNION (Offsets 36..63, 28 bytes)
         // =========================================================================
 
-        // --- C.1. Tor A: Parametryczna synteza fali ---
+        // --- C.1. Track A: Parametric waveform synthesis ---
         [FieldOffset(36)]
         public float energy;
 
@@ -94,11 +94,11 @@ namespace LibreHaptics.Common.ABI
         [FieldOffset(59)]
         public byte reserved_internal_2;
 
-        // [0x3C..0x3F] Opcjonalny hash FNV-1a (32-bit, lowercase ASCII) ID efektu dla nadpisania plikiem .lhfx (0 = brak)
+        // [0x3C..0x3F] Optional FNV-1a (32-bit, lowercase ASCII) effect ID hash for .lhfx override (0 = none)
         [FieldOffset(60)]
         public uint effect_hash;
 
-        // --- C.2. Ballistic Trajectory / Penetracja pociskiem ---
+        // --- C.2. Ballistic Trajectory / Projectile penetration ---
         [FieldOffset(36)]
         public float exit_dir_x;
 
@@ -114,7 +114,7 @@ namespace LibreHaptics.Common.ABI
         [FieldOffset(52)]
         public float exit_energy;
 
-        // --- C.3. Tor B: Bezpośredni strumień PCM (payload_type = PcmStream) ---
+        // --- C.3. Track B: Direct PCM stream (payload_type = PcmStream) ---
         [FieldOffset(36)]
         public uint pcm_offset;
 
@@ -131,7 +131,7 @@ namespace LibreHaptics.Common.ABI
         public byte channels;
 
         // =========================================================================
-        // WŁAŚCIWOŚCI POMOCNICZE
+        // HELPER PROPERTIES
         // =========================================================================
 
         public Vector3 EntryPosition
@@ -157,8 +157,8 @@ namespace LibreHaptics.Common.ABI
         }
 
         /// <summary>
-        /// Czyści 28-bajtową unię (36..63) i zeruje rezerwowe bajty.
-        /// Wywoływane przy zmianie ładunku, aby reszty poprzedniego ładunku nie wyciekały.
+        /// Clears the 28-byte union (offsets 36..63) and zeroes reserved bytes.
+        /// Called when switching payload types so leftover bytes from a previous payload cannot leak.
         /// </summary>
         public void ClearHapticUnion()
         {
@@ -176,7 +176,7 @@ namespace LibreHaptics.Common.ABI
         }
 
         /// <summary>
-        /// Fabryka tworząca standardowy parametryczny pakiet kinetyczny.
+        /// Factory method creating a standard parametric kinetic packet.
         /// </summary>
         public static LH_EventPacket CreateKinetic(
             Vector3 position,
@@ -267,7 +267,7 @@ namespace LibreHaptics.Common.ABI
         }
 
         /// <summary>
-        /// Fabryka tworząca pakiet zatrzymania aktywnych i oczekujących głosów po 32-bitowym hashu <paramref name="effectHash"/> (ABI v1.1+).
+        /// Factory method creating a packet that stops active and queued voices matching the 32-bit <paramref name="effectHash"/> (ABI v1.1+).
         /// </summary>
         public static LH_EventPacket CreateStopByHash(uint effectHash, bool asControlPacket = false)
         {
@@ -288,7 +288,7 @@ namespace LibreHaptics.Common.ABI
         }
 
         /// <summary>
-        /// Buduje 64-bajtową ramkę kontrolną <see cref="LH_ControlOp.SetActiveGame"/> (ABI v1.1+, bajt 0x0D = Control, 0x24 = 1, 0x28..0x3F = UTF-8 ID gry).
+        /// Builds a 64-byte <see cref="LH_ControlOp.SetActiveGame"/> control frame (ABI v1.1+, byte 0x0D = Control, 0x24 = 1, 0x28..0x3F = UTF-8 game ID).
         /// </summary>
         public static byte[] CreateSetActiveGameControlBytes(string gameId)
         {

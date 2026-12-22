@@ -7,7 +7,7 @@ using System.Runtime.InteropServices;
 namespace LibreHaptics.Common.ABI
 {
     /// <summary>
-    /// Kanoniczne stałe transportu IPC (128 KB Shared Memory + UDP 127.0.0.1:19800) zgodne z ABI v1.1.
+    /// Canonical IPC transport constants (128 KB Shared Memory + UDP 127.0.0.1:19800) compliant with ABI v1.1.
     /// </summary>
     public static class LH_IpcConstants
     {
@@ -34,7 +34,7 @@ namespace LibreHaptics.Common.ABI
     }
 
     /// <summary>
-    /// Nagłówek sterujący segmentu 128 KB Shared Memory (offset 0x00000 .. 0x000FF, 256 B).
+    /// Control header for the 128 KB Shared Memory segment (offset 0x00000 .. 0x000FF, 256 B).
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 256, Pack = 8)]
     public struct LH_IPCHeader
@@ -62,7 +62,7 @@ namespace LibreHaptics.Common.ABI
     }
 
     /// <summary>
-    /// Sekcja telemetrii zwrotnej kompozytora w segmencie 128 KB SHM (offset 0x1FF00 .. 0x1FFFF, 256 B).
+    /// Compositor feedback telemetry section in the 128 KB SHM segment (offset 0x1FF00 .. 0x1FFFF, 256 B).
     /// </summary>
     [StructLayout(LayoutKind.Explicit, Size = 256, Pack = 8)]
     public struct LH_DeviceTelemetry

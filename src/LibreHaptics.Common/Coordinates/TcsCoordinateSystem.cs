@@ -9,7 +9,7 @@ using LibreHaptics.Common.ABI;
 namespace LibreHaptics.Common.Coordinates
 {
     /// <summary>
-    /// Silnik transformacji przestrzennych i rzutowania współrzędnych do znormalizowanego układu TCS.
+    /// Spatial transformation engine for projecting coordinates into the normalized TCS coordinate system.
     /// </summary>
     public static class TcsCoordinateSystem
     {
@@ -18,7 +18,7 @@ namespace LibreHaptics.Common.Coordinates
         public const float DefaultTorsoHalfDepthM = 0.15f;
 
         /// <summary>
-        /// Transformuje punkt trafienia w przestrzeni świata gry do układu TCS gracza przy użyciu odwrotności kwaternionu.
+        /// Transforms a world-space hit point into the player's TCS coordinates using the inverse quaternion.
         /// </summary>
         public static void CalculateTCS(
             Vector3 hitWorldPos,
@@ -33,14 +33,14 @@ namespace LibreHaptics.Common.Coordinates
             if (playerTorsoHeightM <= 0f)
                 playerTorsoHeightM = DefaultTorsoHeightM;
 
-            // 1. Relatywny wektor w świecie
+            // 1. Relative vector in world space
             Vector3 worldDelta = hitWorldPos - playerChestPos;
 
-            // 2. Obrót do lokalnej przestrzeni klatki piersiowej gracza
+            // 2. Rotate into the player's local chest space
             Quaternion invRot = Quaternion.Inverse(playerChestRot);
             Vector3 localDelta = Vector3.Transform(worldDelta, invRot);
 
-            // 3. Normalizacja osi względem anatomicznych proporcji torsu
+            // 3. Normalize axes relative to anatomical torso proportions
             float halfTorsoWidth = DefaultTorsoHalfWidthM;
             float halfTorsoHeight = playerTorsoHeightM * 0.5f;
             float halfTorsoDepth = DefaultTorsoHalfDepthM;
@@ -60,7 +60,7 @@ namespace LibreHaptics.Common.Coordinates
         }
 
         /// <summary>
-        /// Konwertuje współrzędne kątowe bHaptics (xzAngle: 0..360 deg, yShift: -0.5..0.5) do układu TCS.
+        /// Converts bHaptics angular coordinates (xzAngle: 0..360 deg, yShift: -0.5..0.5) to TCS.
         /// </summary>
         public static TcsVector3 FromBhapticsAngles(float xzAngleDeg, float yShift)
         {
@@ -73,19 +73,19 @@ namespace LibreHaptics.Common.Coordinates
         }
 
         /// <summary>
-        /// Konwertuje współrzędne 2D ścieżki bHaptics (x: 0..1, y: 0..1, isBack: bool) do układu TCS.
+        /// Converts 2D bHaptics path coordinates (x: 0..1, y: 0..1, isBack: bool) to TCS.
         /// </summary>
         public static TcsVector3 FromBhapticsPath2D(float xNorm, float yNorm, bool isBack)
         {
             float x = (xNorm - 0.5f) * 2.0f;
-            float y = -(yNorm - 0.5f) * 2.0f; // Odwrócenie osi pionowej
+            float y = -(yNorm - 0.5f) * 2.0f; // Flip vertical axis
             float z = isBack ? -1.0f : 1.0f;
 
             return new TcsVector3(Math.Clamp(x, -1.0f, 1.0f), Math.Clamp(y, -1.0f, 1.0f), z);
         }
 
         /// <summary>
-        /// Zwraca referencyjną pozycję TCS dla strefy mięśniowej kamizelki OWO (indeksy 0..9).
+        /// Returns the reference TCS position for an OWO vest muscle zone (indices 0..9).
         /// </summary>
         public static (TcsVector3 Position, LH_ZoneHint Zone) GetOwoMuscleCoordinates(int muscleIndex)
         {

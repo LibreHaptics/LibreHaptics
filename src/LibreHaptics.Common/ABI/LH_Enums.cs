@@ -7,64 +7,64 @@ using System;
 namespace LibreHaptics.Common.ABI
 {
     /// <summary>
-    /// Identyfikator szyny miksera haptycznego (Loom Mixer Bus).
+    /// Haptic mixer bus identifier (Loom Mixer Bus).
     /// </summary>
     public enum LH_BusID : byte
     {
         /// <summary>
-        /// Bezpośrednie obrażenia, ciosy, rany postrzałowe. Absolutny priorytet, ducking pozostałych szyn.
+        /// Direct damage, hits, and gunshot wounds. Highest priority; ducks other buses.
         /// </summary>
         CriticalImpact = 0,
 
         /// <summary>
-        /// Odrzut broni, przeładowanie, naciąg cięciwy. Miksowane addytywnie z limiterem nasycenia.
+        /// Weapon recoil, reloads, and bow draw. Additively mixed with a saturation limiter.
         /// </summary>
         WeaponRecoil = 1,
 
         /// <summary>
-        /// Fale uderzeniowe, wstrząsy podłoża, wiatr, deszcz, woda. Podlega wyciszaniu (ducking).
+        /// Shockwaves, ground tremors, wind, rain, and water. Subject to ducking.
         /// </summary>
         Environment = 2,
 
         /// <summary>
-        /// Puls serca, zadyszka, dławienie, hipotermia. Stała pętla tła o niskim priorytecie.
+        /// Heartbeat, panting, choking, and hypothermia. Low-priority background loop.
         /// </summary>
         PlayerVitals = 3,
 
         /// <summary>
-        /// Potwierdzenia interfejsu, ekwipunek, haptyka dłoni, odsłuch roboczy w Creatorze.
+        /// UI confirmations, inventory, hand haptics, and Creator preview playback.
         /// </summary>
         UiFeedback = 4
     }
 
     /// <summary>
-    /// Typ ładunku danych w pakiecie LH.
+    /// Payload type carried in an LH event packet.
     /// </summary>
     public enum LH_PayloadType : byte
     {
         /// <summary>
-        /// Tor A: Parametryczna synteza fali (ADSR, Glide, Sharpness, WaveShape).
+        /// Track A: Parametric wave synthesis (ADSR, Glide, Sharpness, WaveShape).
         /// </summary>
         Parametric = 0,
 
         /// <summary>
-        /// Tor B: Bezpośredni strumień PCM (Direct VCM).
+        /// Track B: Direct PCM stream (Direct VCM).
         /// </summary>
         PcmStream = 1,
 
         /// <summary>
-        /// Dyskretny wyzwalacz wzorca legacy.
+        /// Discrete legacy pattern trigger.
         /// </summary>
         Legacy = 2,
 
         /// <summary>
-        /// Ramka kontrolna (64 B): zmiana aktywnej gry (SetActiveGame) lub zatrzymanie po hashu (StopByHash).
+        /// Control frame (64 B): switches active game (SetActiveGame) or stops by hash (StopByHash).
         /// </summary>
         Control = 3
     }
 
     /// <summary>
-    /// Kod operacji w ramce kontrolnej (<see cref="LH_PayloadType.Control"/>, bajt 0x24).
+    /// Operation code inside a control frame (<see cref="LH_PayloadType.Control"/>, byte 0x24).
     /// </summary>
     public enum LH_ControlOp : byte
     {
@@ -74,48 +74,48 @@ namespace LibreHaptics.Common.ABI
     }
 
     /// <summary>
-    /// Sugestia strefy anatomicznej ciała gracza w układzie TCS.
+    /// Anatomical body zone hint in TCS coordinates.
     /// </summary>
     public enum LH_ZoneHint : byte
     {
         /// <summary>
-        /// Standardowa strefa klatki i pleców (X, Y, Z in [-1.0 .. 1.0]).
+        /// Standard chest and back torso zone (X, Y, Z in [-1.0 .. 1.0]).
         /// </summary>
         Torso = 0,
 
         /// <summary>
-        /// Opaska na głowę / gogle VR (Y > 1.0, np. Y = 1.4).
+        /// Head strap / VR headset (Y &gt; 1.0, e.g. Y = 1.4).
         /// </summary>
         Head = 1,
 
         /// <summary>
-        /// Ramię / przedramię lewe (X &lt; -1.0).
+        /// Left arm / forearm (X &lt; -1.0).
         /// </summary>
         ArmLeft = 2,
 
         /// <summary>
-        /// Ramię / przedramię prawe (X > 1.0).
+        /// Right arm / forearm (X &gt; 1.0).
         /// </summary>
         ArmRight = 3,
 
         /// <summary>
-        /// Dłoń / kontroler lewy (|X| &gt;= 1.8).
+        /// Left hand / controller (|X| &gt;= 1.8).
         /// </summary>
         HandLeft = 4,
 
         /// <summary>
-        /// Dłoń / kontroler prawy / kolba broni (|X| &gt;= 1.8).
+        /// Right hand / controller / gunstock (|X| &gt;= 1.8).
         /// </summary>
         HandRight = 5,
 
         /// <summary>
-        /// Stopy / podłoga wibracyjna (Y &lt; -1.0).
+        /// Feet / haptic floor (Y &lt; -1.0).
         /// </summary>
         Feet = 6
     }
 
     /// <summary>
-    /// Maska modyfikatorów bitowych pakietu zdarzenia LH.
+    /// Bitmask modifier flags for an LH event packet.
     /// </summary>
     [Flags]
     public enum LH_Flags : ushort
@@ -123,83 +123,83 @@ namespace LibreHaptics.Common.ABI
         None = 0,
 
         /// <summary>
-        /// Wymuszenie hamowania przeciwfazą (180 stopni) na końcu impulsu dla cewek VCM/LRA.
+        /// Forces anti-phase braking (180 degrees) at the end of a pulse for VCM/LRA coils.
         /// </summary>
         ActiveBraking = 1 << 0,
 
         /// <summary>
-        /// Obejście mechanizmu duckingu i kompresji (zdarzenie krytyczne / preview UI).
+        /// Bypasses ducking and compression (critical event / UI preview).
         /// </summary>
         BypassLimiter = 1 << 1,
 
         /// <summary>
-        /// Flaga penetracji pocisku (włącza odczyt wektora wylotowego exit_dir i głębokości).
+        /// Projectile penetration flag (enables reading exit_dir vector and penetration depth).
         /// </summary>
         Penetration = 1 << 2,
 
         /// <summary>
-        /// Wymuszenie przekierowania uderzenia na moduł głowy (Headshot).
+        /// Forces impact redirection to the head module (Headshot).
         /// </summary>
         Headshot = 1 << 3,
 
         /// <summary>
-        /// Jawna zgoda/preferencja na EMS na sprzęcie hybrydowym/EMS (ABI v1.1, 0x0010).
+        /// Explicit opt-in/preference for EMS on hybrid/EMS hardware (ABI v1.1, 0x0010).
         /// </summary>
         PreferEms = 1 << 4,
 
         /// <summary>
-        /// Jawny zakaz EMS — wyłącznie wibracja/kinetyka (ABI v1.1, 0x0020).
+        /// Explicit EMS suppression - vibration/kinetics only (ABI v1.1, 0x0020).
         /// </summary>
         SuppressEms = 1 << 5,
 
         /// <summary>
-        /// Zastępuje aktywny głos o tym samym effect_hash zamiast nakładać kolejną kopię addytywnie (0x0040).
+        /// Replaces an active voice with the same effect_hash instead of layering another copy additively (0x0040).
         /// </summary>
         ReplaceByHash = 1 << 6,
 
         /// <summary>
-        /// Natychmiast zatrzymuje aktywne i oczekujące głosy o podanym effect_hash (0x0080).
+        /// Immediately stops active and pending voices matching the given effect_hash (0x0080).
         /// </summary>
         StopByHash = 1 << 7,
 
         /// <summary>
-        /// Oznacza klatkę efektu ciągłego (aktywuje ochronę 100 ms Watchdog dla pakietów Parametric, 0x0100).
+        /// Marks a sustained effect frame (enables the 100 ms watchdog for Parametric packets, 0x0100).
         /// </summary>
         Sustained = 1 << 8,
 
         /// <summary>
-        /// Jawny zakaz wibracji torsu na sprzęcie hybrydowym Vibro+EMS — wyłącznie EMS (0x0200).
+        /// Explicit torso vibration suppression on hybrid Vibro+EMS hardware - EMS only (0x0200).
         /// </summary>
         SuppressVibro = 1 << 9
     }
 
     /// <summary>
-    /// Kształt fali bazowej dla syntezy haptycznej.
+    /// Base waveform shape for haptic synthesis.
     /// </summary>
     public enum LH_WaveShape : byte
     {
         /// <summary>
-        /// Sinusoidalna czysta fala (0).
+        /// Pure sine wave (0).
         /// </summary>
         Sine = 0,
 
         /// <summary>
-        /// Szorstka fala trójkątna (1).
+        /// Rough triangle wave (1).
         /// </summary>
         Triangle = 1,
 
         /// <summary>
-        /// Twardy impuls prostokątny (2).
+        /// Hard square pulse (2).
         /// </summary>
         Square = 2,
 
         /// <summary>
-        /// Szum szerokopasmowy wybuchu (3).
+        /// Broadband explosion noise (3).
         /// </summary>
         Noise = 3,
 
         /// <summary>
-        /// Pojedynczy impuls igłowy (4).
+        /// Single spike impulse (4).
         /// </summary>
         Impulse = 4
     }

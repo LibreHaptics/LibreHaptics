@@ -1,0 +1,128 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:LibreHaptics.Creator.App.ViewModels"
+             xmlns:loc="using:LibreHaptics.Creator.App.Localization"
+             mc:Ignorable="d" d:DesignWidth="360" d:DesignHeight="680"
+             x:Class="LibreHaptics.Creator.App.Views.TelemetrySimulatorView"
+             x:DataType="vm:TelemetrySimulatorViewModel">
+
+    <ScrollViewer Background="#1A1C21" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="10" Margin="10">
+
+            <!-- 1. Header and Auto-Sweep LFO -->
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" ToolTip.Tip="tip.telemetry_title"
+                           Text="{Binding [telemetry.title], Source={x:Static loc:LocalizationService.Instance}}"
+                           FontWeight="Bold" Foreground="#00E5FF" FontSize="12" VerticalAlignment="Center"/>
+                <ToggleButton Grid.Column="1"
+                              Content="{Binding [telemetry.autosweep], Source={x:Static loc:LocalizationService.Instance}}"
+                              IsChecked="{Binding IsAutoSweepRunning}"
+                              ToolTip.Tip="tip.telemetry_autosweep"
+                              Background="#2B2F38" FontSize="11" Padding="10,4"/>
+            </Grid>
+
+            <!-- 2. Presets in WrapPanel layout (all 5 always visible without clipping) -->
+            <Border Background="#15171D" BorderBrush="#262A35" BorderThickness="1" CornerRadius="5" Padding="8,6">
+                <StackPanel Spacing="5">
+                    <TextBlock Text="{Binding [telemetry.presets_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5" FontWeight="SemiBold"/>
+                    <WrapPanel Orientation="Horizontal">
+                        <Button Content="{Binding [telemetry.preset_full], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetFullHealthCommand}" ToolTip.Tip="tip.telemetry_preset_full" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                        <Button Content="{Binding [telemetry.preset_critical], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetCriticalHealthCommand}" ToolTip.Tip="tip.telemetry_preset_critical" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                        <Button Content="{Binding [telemetry.preset_redline], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetVehicleRedlineCommand}" ToolTip.Tip="tip.telemetry_preset_redline" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                        <Button Content="{Binding [telemetry.preset_shotgun], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetShotgunBlastCommand}" ToolTip.Tip="tip.telemetry_preset_shotgun" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                        <Button Content="{Binding [telemetry.preset_ricochet], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyPresetRicochetCommand}" ToolTip.Tip="tip.telemetry_preset_ricochet" Background="#1F242E" FontSize="11" Padding="8,4" Margin="0,0,5,5"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 3. Response Graph f(x), formula outputs, and AST editor -->
+            <Border Background="#15181F" BorderBrush="#2A2F3D" BorderThickness="1" CornerRadius="5" Padding="10,8">
+                <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding [telemetry.graph_title], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#9AA2B2" FontSize="10.5" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="1" ToolTip.Tip="tip.telemetry_energy" Text="{Binding CalculatedEnergy, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontWeight="Bold" FontSize="12"/>
+                    </Grid>
+
+                    <!-- Response graph f(x) -->
+                    <Border Background="#0E1014" BorderBrush="#232836" BorderThickness="1" CornerRadius="4" Height="54">
+                        <Canvas Width="220" Height="44" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Path Data="{Binding ResponseCurveSvgPath}" Stroke="#00E5FF" StrokeThickness="2.0" ToolTip.Tip="tip.telemetry_graph"/>
+                        </Canvas>
+                    </Border>
+
+                    <!-- Computed dynamic outputs -->
+                    <Grid ColumnDefinitions="*,10,*">
+                        <Border Grid.Column="0" Background="#1B1F29" CornerRadius="4" Padding="8,4">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="$sharpness" Foreground="#8B92A2" FontSize="10"/>
+                                <TextBlock Grid.Column="1" ToolTip.Tip="tip.telemetry_sharpness" Text="{Binding CalculatedSharpness, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontWeight="Bold" FontSize="11"/>
+                            </Grid>
+                        </Border>
+                        <Border Grid.Column="2" Background="#1B1F29" CornerRadius="4" Padding="8,4">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Column="0" Text="$freq" Foreground="#8B92A2" FontSize="10"/>
+                                <TextBlock Grid.Column="1" ToolTip.Tip="tip.telemetry_freq" Text="{Binding CalculatedFreq, StringFormat={}{0:F0} Hz}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontWeight="Bold" FontSize="11"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- Formula editor + AST validation status -->
+                    <StackPanel Spacing="3" Margin="0,2,0,0">
+                        <TextBlock Text="{Binding [telemetry.formula_editor], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                        <TextBox Text="{Binding CustomFormulaInput}" ToolTip.Tip="tip.telemetry_formula" FontFamily="Consolas, monospace" FontSize="11" Background="#101218" Foreground="#00E5FF"/>
+                        <TextBlock Text="{Binding FormulaValidationMessage}" ToolTip.Tip="tip.telemetry_validation" Foreground="{Binding IsFormulaValid, Converter={StaticResource BoolToValidationBrush}}" FontSize="10.5" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. Full-width game variable sliders (no clipping) -->
+            <Border Background="#15171D" BorderBrush="#262A35" BorderThickness="1" CornerRadius="5" Padding="10,8">
+                <StackPanel Spacing="5">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="player_hp" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PlayerHp, StringFormat={}{0:F0} / 100}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0" Maximum="100" Value="{Binding PlayerHp}" ToolTip.Tip="tip.telemetry_player_hp"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="max_hp" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding MaxHp, StringFormat={}{0:F0}}" Foreground="#9AA2B2" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="1" Maximum="1000" Value="{Binding MaxHp}" ToolTip.Tip="tip.telemetry_max_hp"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="last_damage" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding LastDamage, StringFormat={}{0:F0} HP}" Foreground="#FF5252" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0" Maximum="150" Value="{Binding LastDamage}" ToolTip.Tip="tip.telemetry_last_damage"/>
+
+                    <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                        <TextBlock Grid.Column="0" Text="damage_type:" Foreground="#A0A8B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding DamageTypes}" SelectedValue="{Binding DamageType}" ToolTip.Tip="tip.telemetry_damage_type" Height="26" FontSize="11" HorizontalAlignment="Stretch"/>
+                    </Grid>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="speed_m_s" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding SpeedMs, StringFormat={}{0:F1} m/s}" Foreground="#90CAF9" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0" Maximum="100" Value="{Binding SpeedMs}" ToolTip.Tip="tip.telemetry_speed"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="vehicle_rpm" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding VehicleRpm, StringFormat={}{0:F0} RPM}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="0" Maximum="9000" Value="{Binding VehicleRpm}" ToolTip.Tip="tip.telemetry_rpm"/>
+
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0" Text="g_force_z" Foreground="#A0A8B8" FontSize="11"/>
+                        <TextBlock Grid.Column="1" Text="{Binding GForceZ, StringFormat={}{0:+0.0;-0.0;0.0} G}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                    </Grid>
+                    <Slider Minimum="-3.0" Maximum="3.0" Value="{Binding GForceZ}" ToolTip.Tip="tip.telemetry_gforce"/>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

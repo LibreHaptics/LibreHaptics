@@ -8,9 +8,9 @@ using System.Text;
 namespace LibreHaptics.Common.ABI
 {
     /// <summary>
-    /// Kanoniczny 32-bitowy generator hashu FNV-1a (ASCII lowercase) dla pola <see cref="LH_EventPacket.effect_hash"/>
-    /// i identyfikatorów zasobów LHFX (<c>metadata.id</c>). Zgodny 1:1 z <c>lh_fnv1a_hash</c> w C/Java/Lua oraz <c>LhfxAssetRegistry</c> w PlayerLite.
-    /// Wektory kontrolne: <c>"Flashlight" -> 0xE7060113</c>, <c>"Shotgun2x" -> 0x850757E7</c>.
+    /// Canonical 32-bit FNV-1a hash generator (ASCII lowercase) for <see cref="LH_EventPacket.effect_hash"/>
+    /// and LHFX asset IDs (<c>metadata.id</c>). Matches <c>lh_fnv1a_hash</c> in C/Java/Lua and <c>LhfxAssetRegistry</c> in PlayerLite 1:1.
+    /// Test vectors: <c>"Flashlight" -> 0xE7060113</c>, <c>"Shotgun2x" -> 0x850757E7</c>.
     /// </summary>
     public static class LH_EffectHash
     {
@@ -18,8 +18,8 @@ namespace LibreHaptics.Common.ABI
         public const uint FnvPrime = 16777619u;
 
         /// <summary>
-        /// Wylicza 32-bitowy hash FNV-1a po bajtach UTF-8 ciągu z konwersją znaków ASCII A..Z na małe litery.
-        /// Pusty ciąg lub <c>null</c> zwraca <c>0u</c>.
+        /// Computes a 32-bit FNV-1a hash over UTF-8 bytes of the string, converting ASCII A..Z to lowercase.
+        /// Returns <c>0u</c> for <c>null</c> or empty strings.
         /// </summary>
         public static uint ComputeFnv1a32(string? effectId)
         {

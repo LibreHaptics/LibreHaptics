@@ -91,7 +91,7 @@ namespace LibreHaptics.Loom.Envelopes
         }
 
         /// <summary>
-        /// Parsuje nazwę krzywej tekstowej do typu enum.
+        /// Parses a curve name string into its corresponding enum value.
         /// </summary>
         public static EnvelopeCurveType ParseCurveType(string? curve) => (curve?.ToLowerInvariant()) switch
         {

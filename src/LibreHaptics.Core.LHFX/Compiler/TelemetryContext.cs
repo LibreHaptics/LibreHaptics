@@ -9,8 +9,8 @@ using LibreHaptics.Common.ABI;
 namespace LibreHaptics.Core.LHFX.Compiler
 {
     /// <summary>
-    /// Kontekst środowiska wykonawczego zmiennych telemetrii ze Smart Moda gry lub symulatora w LibreHaptics Creator.
-    /// Zapewnia ultra-szybki odczyt bez alokacji pamięci w pętli 1000 Hz.
+    /// Runtime telemetry variable context populated from game Smart Mods, incoming packets, or the Creator simulator.
+    /// Provides fast lookup without heap allocations inside the 1000 Hz loop.
     /// </summary>
     public sealed class TelemetryContext
     {
@@ -18,7 +18,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
 
         public TelemetryContext()
         {
-            // Domyślne wartości zmiennych systemowych
+            // Default system variable values
             _variables["player_hp"] = 100.0f;
             _variables["max_hp"] = 100.0f;
             _variables["last_damage"] = 0.0f;

@@ -1,0 +1,1675 @@
+// Copyright (C) 2026 Paweł / WeaVR (LibreHaptics)
+// SPDX-License-Identifier: AGPL-3.0-only
+// Additional attribution, origin, and trademark terms apply: see NOTICE.
+
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using LibreHaptics.Common.ABI;
+using LibreHaptics.Loom.Splines;
+using LibreHaptics.Core.LHFX.Models;
+using LibreHaptics.Core.LHFX.Serialization;
+using LibreHaptics.Creator.App.Localization;
+using LibreHaptics.Creator.App.Rendering.Overlays;
+using LibreHaptics.Creator.Converters.Legacy;
+using LibreHaptics.Creator.Converters.Optimization;
+using LibreHaptics.Creator.Converters.Packaging;
+using LibreHaptics.Creator.Core.History;
+using LibreHaptics.Creator.Core.IPC;
+using LibreHaptics.Creator.Core.Project;
+using LibreHaptics.Creator.Core.Safety;
+
+namespace LibreHaptics.Creator.App.ViewModels
+{
+    public sealed partial class MainWindowViewModel : ViewModelBase
+    {
+        private readonly HistoryManager _history = new();
+        private readonly IHapticFeedbackDispatcher _ipcClient;
+        private readonly AutoHapticFeedbackDispatcher? _autoDispatcher;
+        private readonly StudioSafetyInterceptor _safetyInterceptor = new();
+
+        public ViewportViewModel ViewportVM { get; }
+        public TimelineViewModel TimelineVM { get; }
+        public InspectorViewModel InspectorVM { get; }
+        public TelemetrySimulatorViewModel TelemetryVM { get; }
+
+        /// <summary>Localization service - binding source for the entire window (x:Static).</summary>
+        public LocalizationService L10n => LocalizationService.Instance;
+
+        [ObservableProperty]
+        private string _windowTitle = "LibreHaptics Creator - [New Project.lhfxproj]";
+
+        [ObservableProperty]
+        private string _statusMessage = "Ready (Creator-First Standalone Mode)";
+
+        [ObservableProperty]
+        private bool _canUndo;
+
+        [ObservableProperty]
+        private bool _canRedo;
+
+        [ObservableProperty]
+        private bool _isIpcConnected;
+
+        [ObservableProperty]
+        private bool _isEmergencyStopped;
+
+        [ObservableProperty]
+        private LivePreviewTransportMode _livePreviewMode = LivePreviewTransportMode.AutoShmThenUdp;
+
+        [ObservableProperty]
+        private string _udpPreviewEndpoint = $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}";
+
+        public IReadOnlyList<LivePreviewTransportMode> AvailableLivePreviewModes { get; } =
+            new[]
+            {
+                LivePreviewTransportMode.AutoShmThenUdp,
+                LivePreviewTransportMode.ShmOnly,
+                LivePreviewTransportMode.UdpOnly
+            };
+
+        public bool IsUdpEndpointEditable => LivePreviewMode != LivePreviewTransportMode.ShmOnly;
+
+        private LhfxProjectDocument _currentProject;
+        private string? _currentFilePath;
+        private string? _lastOpenedLhfxPath;
+
+        public MainWindowViewModel()
+            : this(customDispatcher: null)
+        {
+        }
+
+        public MainWindowViewModel(IHapticFeedbackDispatcher? customDispatcher)
+        {
+            if (customDispatcher != null)
+            {
+                _ipcClient = customDispatcher;
+                _autoDispatcher = customDispatcher as AutoHapticFeedbackDispatcher;
+            }
+            else
+            {
+                _autoDispatcher = new AutoHapticFeedbackDispatcher(
+                    LivePreviewTransportMode.AutoShmThenUdp,
+                    LH_IpcConstants.DefaultUdpHost,
+                    LH_IpcConstants.DefaultUdpPort);
+                _ipcClient = _autoDispatcher;
+            }
+
+            ViewportVM = new ViewportViewModel();
+            TimelineVM = new TimelineViewModel(_history);
+            InspectorVM = new InspectorViewModel(_history);
+            TelemetryVM = new TelemetrySimulatorViewModel();
+
+            _currentProject = LhfxProjectDocument.CreateDefault();
+            TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+            InspectorVM.BindAssetMetadata(_currentProject.Asset);
+
+            _safetyInterceptor.SafetyWarningRaised += (s, msg) =>
+            {
+                StatusMessage = msg;
+            };
+
+            // Safety messages in the active language (localization formatting delegate).
+            _safetyInterceptor.MessageFormatter = (code, args) => code switch
+            {
+                "killswitch" => L10n.Get("msg.safety_killswitch"),
+                "trim" => string.Format(L10n.Get("msg.safety_trim"), args.Length > 0 && args[0] is float c ? c : 0f),
+                "watchdog" => L10n.Get("msg.safety_watchdog"),
+                _ => code
+            };
+
+            TimelineVM.SelectedLayerChanged += (s, layer) =>
+            {
+                if (layer != null) InspectorVM.BindLayer(layer);
+                if (ViewportVM.IsSimpleGridMode && !_isCommittingSimpleMotors)
+                {
+                    if (layer != null)
+                        ViewportVM.LoadSimpleMotorsFromLayer(layer, TimelineVM.SelectedFrameIndex >= 0 ? TimelineVM.SelectedFrameIndex : null);
+                    else
+                        ViewportVM.ClearActiveEffectSteps();
+                }
+                RefreshSimpleTargetTrackState();
+            };
+
+            TimelineVM.FrameSelectionChanged += (s, args) =>
+            {
+                if (ViewportVM.IsSimpleGridMode && !_isCommittingSimpleMotors && args.Layer != null)
+                {
+                    ViewportVM.LoadSimpleMotorsFromLayer(args.Layer, args.FrameIndex);
+                }
+            };
+
+            TimelineVM.Layers.CollectionChanged += (s, e) => RefreshSimpleTargetTrackState();
+
+            ViewportVM.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(ViewportViewModel.SelectedOverlayId) ||
+                    e.PropertyName == nameof(ViewportViewModel.IsSimpleGridMode))
+                {
+                    if (ViewportVM.IsSimpleGridMode)
+                    {
+                        var target = FindExistingTargetLayer(ViewportVM.SelectedOverlayId, preferredModality: null);
+                        if (target != null)
+                            ViewportVM.LoadSimpleMotorsFromLayer(target);
+                        else
+                            ViewportVM.ClearActiveEffectSteps();
+                    }
+                    RefreshSimpleTargetTrackState();
+                }
+            };
+
+            ViewportVM.SimpleStepSelected += (s, frameIdx) =>
+            {
+                var target = TimelineVM.SelectedLayer;
+                if (target == null || !LayerMatchesOverlay(target, ViewportVM.SelectedOverlayId))
+                {
+                    target = FindExistingTargetLayer(ViewportVM.SelectedOverlayId, preferredModality: null);
+                }
+                if (target != null)
+                {
+                    TimelineVM.SelectLayerAndFrame(target, frameIdx);
+                    ViewportVM.LoadSimpleMotorsFromLayer(target, frameIdx);
+                }
+            };
+
+            ViewportVM.SimpleStepDeleteRequested += (s, frameIdx) =>
+            {
+                DeleteSimpleStepFromLayer(frameIdx);
+            };
+
+            ViewportVM.SimpleStepDurationChanged += (s, e) =>
+            {
+                ResizeSimpleStepDuration(e.FrameIndex, e.NewDurationMs);
+            };
+
+            ViewportVM.SimpleTransitionSettingsChanged += (s, e) =>
+            {
+                ApplySimpleTransitionSettings(e.Mode, e.TransitionMs);
+            };
+
+            TimelineVM.PlayheadScrubbed += (s, timeMs) =>
+            {
+                SendPreviewFrame();
+            };
+
+            InspectorVM.LayerIdChanged += (s, layer) =>
+            {
+                if (layer != null) TimelineVM.NotifyLayerRenamed(layer);
+            };
+
+            ViewportVM.ViewportParametersChanged += (s, e) =>
+            {
+                SendPreviewFrame();
+            };
+
+            ViewportVM.DemoCutRequested += (s, e) =>
+            {
+                SetupDemoCutOnTimeline();
+            };
+
+            ViewportVM.SimpleMotorsCommitRequested += (s, args) =>
+            {
+                AddSimpleMotorsLayer(args);
+            };
+
+            TimelineVM.LayerDurationResized += (s, layer) =>
+            {
+                if (layer == TimelineVM.SelectedLayer)
+                {
+                    InspectorVM.BindLayer(layer);
+                }
+                SendPreviewFrame();
+            };
+
+            TimelineVM.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(TimelineViewModel.IsPlaying))
+                {
+                    if (TimelineVM.IsPlaying)
+                    {
+                        _safetyInterceptor.ResetWatchdog();
+                    }
+                    else if (_wasPreviewActive && _ipcClient.IsConnected)
+                    {
+                        var stopPkt = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
+                        _ipcClient.SendPacket(in stopPkt);
+                        _wasPreviewActive = false;
+                        _lastPreviewZone = null;
+                    }
+                }
+            };
+
+            TelemetryVM.TelemetryChanged += (s, ctx) =>
+            {
+                SendPreviewFrame();
+            };
+
+            InspectorVM.LayerModified += (s, e) =>
+            {
+                if (InspectorVM.Modality == "ems")
+                {
+                    var (safeInt, safePw, wasTrimmed) = _safetyInterceptor.ValidateEmsPulse(
+                        InspectorVM.Intensity,
+                        InspectorVM.PulseWidthUs);
+
+                    if (wasTrimmed)
+                    {
+                        InspectorVM.Intensity = safeInt;
+                    }
+                }
+
+                TimelineVM.NotifyLayerVisualChanged();
+                SendPreviewFrame();
+            };
+
+            _history.HistoryChanged += (s, e) =>
+            {
+                CanUndo = _history.CanUndo;
+                CanRedo = _history.CanRedo;
+                // After Undo/Redo or flushing slider history, refresh tracks, Inspector, and Simple Mode steps.
+                TimelineVM.RebuildTracks();
+                if (TimelineVM.SelectedLayer != null)
+                {
+                    InspectorVM.BindLayer(TimelineVM.SelectedLayer);
+                    if (ViewportVM.IsSimpleGridMode && !_isCommittingSimpleMotors)
+                    {
+                        int? preferredFrame = TimelineVM.SelectedFrameIndex >= 0
+                            ? TimelineVM.SelectedFrameIndex
+                            : null;
+                        ViewportVM.LoadSimpleMotorsFromLayer(TimelineVM.SelectedLayer, preferredFrame);
+                    }
+                }
+                else if (ViewportVM.IsSimpleGridMode && !_isCommittingSimpleMotors)
+                {
+                    ViewportVM.ClearActiveEffectSteps();
+                }
+                RefreshSimpleTargetTrackState();
+                SendPreviewFrame();
+            };
+
+            IsIpcConnected = _ipcClient.TryConnect();
+            UpdateTransportStatusMessage();
+
+            L10n.PropertyChanged += (s, e) =>
+            {
+                RefreshLocalizedStatus();
+                RefreshSimpleTargetTrackState();
+            };
+            RefreshSimpleTargetTrackState();
+        }
+
+        partial void OnLivePreviewModeChanged(LivePreviewTransportMode value)
+        {
+            OnPropertyChanged(nameof(IsUdpEndpointEditable));
+            if (_autoDispatcher == null) return;
+
+            IsIpcConnected = _autoDispatcher.SetMode(value);
+            UpdateTransportStatusMessage();
+        }
+
+        partial void OnUdpPreviewEndpointChanged(string value)
+        {
+            if (_autoDispatcher == null) return;
+            ApplyUdpEndpointInternal(value, reportInvalid: false);
+        }
+
+        [RelayCommand]
+        public void SelectPreviewMode(string modeName)
+        {
+            if (Enum.TryParse<LivePreviewTransportMode>(modeName, ignoreCase: true, out var parsed))
+            {
+                LivePreviewMode = parsed;
+            }
+        }
+
+        [RelayCommand]
+        public void ReconnectLivePreview()
+        {
+            if (_autoDispatcher != null)
+            {
+                if (IsUdpEndpointEditable && !ApplyUdpEndpointInternal(UdpPreviewEndpoint, reportInvalid: true))
+                {
+                    return;
+                }
+                IsIpcConnected = _autoDispatcher.TryConnect();
+            }
+            else
+            {
+                IsIpcConnected = _ipcClient.TryConnect();
+            }
+            UpdateTransportStatusMessage();
+        }
+
+        private bool ApplyUdpEndpointInternal(string endpointText, bool reportInvalid)
+        {
+            if (_autoDispatcher == null) return false;
+            if (!TryParseHostPort(endpointText, out string host, out int port))
+            {
+                if (reportInvalid)
+                {
+                    StatusMessage = L10n.Get("msg.ipc_invalid_endpoint");
+                }
+                return false;
+            }
+
+            IsIpcConnected = _autoDispatcher.ConfigureUdpEndpoint(host, port);
+            UpdateTransportStatusMessage();
+            return true;
+        }
+
+        public static bool TryParseHostPort(string? raw, out string host, out int port)
+        {
+            host = LH_IpcConstants.DefaultUdpHost;
+            port = LH_IpcConstants.DefaultUdpPort;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            string trimmed = raw.Trim();
+            int colonIdx = trimmed.LastIndexOf(':');
+            if (colonIdx > 0 && colonIdx < trimmed.Length - 1)
+            {
+                string h = trimmed[..colonIdx].Trim();
+                string pStr = trimmed[(colonIdx + 1)..].Trim();
+                if (!string.IsNullOrWhiteSpace(h) && int.TryParse(pStr, out int parsedPort) && parsedPort is >= 1 and <= 65535)
+                {
+                    host = h;
+                    port = parsedPort;
+                    return true;
+                }
+                return false;
+            }
+
+            host = trimmed;
+            return true;
+        }
+
+        private void UpdateTransportStatusMessage()
+        {
+            if (IsEmergencyStopped)
+            {
+                StatusMessage = L10n.Get("msg.killswitch");
+                return;
+            }
+
+            if (!IsIpcConnected)
+            {
+                StatusMessage = L10n.Get("msg.ipc_standalone");
+                return;
+            }
+
+            if (_autoDispatcher != null)
+            {
+                StatusMessage = _autoDispatcher.IsShmActive
+                    ? string.Format(L10n.Get("msg.ipc_connected_shm"), _autoDispatcher.ChannelName)
+                    : string.Format(L10n.Get("msg.ipc_connected_udp"), _autoDispatcher.UdpHost, _autoDispatcher.UdpPort);
+            }
+            else
+            {
+                StatusMessage = L10n.Get("msg.ipc_connected");
+            }
+        }
+
+        /// <summary>
+        /// Refreshes language-dependent messages (persistently visible statuses).
+        /// Called on language change; operational statuses (errors) remain until the next action.
+        /// </summary>
+        private void RefreshLocalizedStatus()
+        {
+            if (IsEmergencyStopped)
+                StatusMessage = L10n.Get("msg.killswitch");
+            // Other (operational) statuses refresh on the next user action.
+        }
+
+        // File dialogs are handled in Views/MainWindow.axaml.cs and delegate to these methods.
+
+        private bool _isUpdatingPreview;
+        private bool _isCommittingSimpleMotors;
+        private float _lastPreviewTimeMs;
+        private bool _wasPreviewActive;
+        private LH_ZoneHint? _lastPreviewZone;
+
+        private void SetupDemoCutOnTimeline()
+        {
+            const float DemoClipDurationMs = 180.0f;
+            TimelineVM.TotalDurationMs = 1000.0f;
+            TimelineVM.LoopStartMs = 0.0f;
+            TimelineVM.LoopEndMs = 1000.0f;
+            TimelineVM.CurrentTimeMs = 0.0f;
+
+            var cutLayer = TimelineVM.Layers.FirstOrDefault(l => l.Id == "demo_sword_cut");
+            if (cutLayer == null)
+            {
+                cutLayer = new LhfxLayer
+                {
+                    Id = "demo_sword_cut",
+                    Modality = "vibro",
+                    Enabled = true,
+                    TimeOffsetMs = 0.0f,
+                    Envelope = new LhfxEnvelope
+                    {
+                        AttackMs = 1.0f,
+                        DecayMs = DemoClipDurationMs - 1.0f,
+                        SustainLevel = 0.0f,
+                        ReleaseMs = 0.0f,
+                        CurveType = "exponential_decay"
+                    },
+                    Parameters = new Dictionary<string, object>
+                    {
+                        ["intensity"] = 1.0f,
+                        ["sharpness"] = 0.9f,
+                        ["base_freq_hz"] = 220.0f,
+                        ["wave_shape"] = "sine",
+                        ["active_braking"] = true
+                    }
+                };
+                TimelineVM.Layers.Add(cutLayer);
+            }
+            else
+            {
+                // Refresh existing demo layer parameters to a realistic ~180 ms slash.
+                cutLayer.Modality = "vibro";
+                cutLayer.Enabled = true;
+                cutLayer.TimeOffsetMs = 0.0f;
+                cutLayer.Envelope ??= new LhfxEnvelope();
+                cutLayer.Envelope.AttackMs = 1.0f;
+                cutLayer.Envelope.DecayMs = DemoClipDurationMs - 1.0f;
+                cutLayer.Envelope.SustainLevel = 0.0f;
+                cutLayer.Envelope.ReleaseMs = 0.0f;
+                cutLayer.Envelope.CurveType = "exponential_decay";
+            }
+
+            TimelineVM.SelectedLayer = cutLayer;
+            TimelineVM.UpdateActiveLiveEnergy();
+
+            if (ViewportVM.TrajectoryPoints.Count >= 2)
+            {
+                var startPos = CatmullRomSpline.EvaluatePath(ViewportVM.TrajectoryPoints, 0.0f);
+                ViewportVM.SetHitPosition(startPos);
+            }
+
+            _safetyInterceptor.ResetWatchdog();
+            SendPreviewFrame();
+        }
+
+        /// <summary>
+        /// Refreshes the active effect label in Simple Mode and the state of the Append/Create and Update Step buttons.
+        /// </summary>
+        private void RefreshSimpleTargetTrackState()
+        {
+            string overlayId = ViewportVM.SelectedOverlayId;
+            var sel = TimelineVM.SelectedLayer;
+
+            bool selMatchesOverlay = sel != null && LayerMatchesOverlay(sel, overlayId);
+            ViewportVM.CanUpdateSelectedClip = selMatchesOverlay;
+
+            var targetLayer = FindExistingTargetLayer(overlayId, preferredModality: null);
+            ViewportVM.HasTargetEffect = targetLayer != null;
+
+            if (targetLayer != null)
+            {
+                var frames = SimpleMotorFrameCodec.ParseFramesOrFallback(targetLayer);
+                float totalMs = frames.Count > 0
+                    ? SimpleMotorFrameCodec.ComputeTotalDurationMs(frames)
+                    : targetLayer.Envelope.AttackMs + targetLayer.Envelope.DecayMs + targetLayer.Envelope.ReleaseMs;
+                ViewportVM.ActiveTargetTrackLabel = $"{targetLayer.EffectiveTrackId} ({totalMs:F0} ms)";
+            }
+            else
+            {
+                ViewportVM.ActiveTargetTrackLabel = L10n.Get("simple.target_track_new");
+            }
+        }
+
+        private LhfxLayer? FindExistingTargetLayer(string overlayId, string? preferredModality)
+        {
+            // 1. Prefer the currently selected layer if it matches the overlay (and optional modality).
+            var sel = TimelineVM.SelectedLayer;
+            if (sel != null && LayerMatchesOverlay(sel, overlayId) &&
+                (preferredModality == null || string.Equals(sel.Modality, preferredModality, StringComparison.OrdinalIgnoreCase)))
+            {
+                return sel;
+            }
+
+            // 2. If a sibling track on the same overlay is selected (e.g., TrueGear Vibro <-> EMS), look for a matching modality at the same index.
+            for (int i = TimelineVM.Layers.Count - 1; i >= 0; i--)
+            {
+                var l = TimelineVM.Layers[i];
+                if (LayerMatchesOverlay(l, overlayId) &&
+                    (preferredModality == null || string.Equals(l.Modality, preferredModality, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return l;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool LayerMatchesOverlay(LhfxLayer layer, string overlayId)
+        {
+            return layer.DeviceFilter != null &&
+                   layer.DeviceFilter.Any(d => ViewportViewModel.OverlayMatchesDeviceId(overlayId, d));
+        }
+
+        private string GenerateNextTrackId(string overlayId, string modality, bool includeModalitySuffix)
+        {
+            string prefix = includeModalitySuffix ? $"{overlayId}_{modality}" : overlayId;
+            var existingTrackIds = new HashSet<string>(
+                TimelineVM.Layers.Select(l => l.EffectiveTrackId)
+                    .Concat(TimelineVM.Layers.Select(l => l.Id)),
+                StringComparer.OrdinalIgnoreCase);
+
+            int idx = 1;
+            while (existingTrackIds.Contains($"{prefix}_{idx}"))
+            {
+                idx++;
+            }
+            return $"{prefix}_{idx}";
+        }
+
+        private static string ResolveEmsMuscleHint(IReadOnlyList<SimpleMotorNode> motors)
+        {
+            if (motors.All(m => m.Zone == LH_ZoneHint.ArmLeft)) return "arm_l";
+            if (motors.All(m => m.Zone == LH_ZoneHint.ArmRight)) return "arm_r";
+            if (motors.All(m => m.Zone is LH_ZoneHint.ArmLeft or LH_ZoneHint.ArmRight)) return "arms";
+            if (motors.All(m => !m.IsFront)) return "dorsal";
+            return "pectoral";
+        }
+
+        private static Dictionary<string, float> BuildMotorIntensityMap(IReadOnlyList<SimpleMotorNode> motors)
+        {
+            var map = new Dictionary<string, float>(motors.Count);
+            foreach (var m in motors)
+            {
+                map[m.Index.ToString(System.Globalization.CultureInfo.InvariantCulture)] =
+                    MathF.Round(Math.Clamp(m.Intensity, 0.05f, 1.0f), 3);
+            }
+            return map;
+        }
+
+        private static string? ResolveZoneHintForMotors(IReadOnlyList<SimpleMotorNode> motors)
+        {
+            return motors.Select(m => m.Zone).Distinct().Count() == 1
+                ? motors[0].Zone.ToString()
+                : null;
+        }
+
+        /// <summary>
+        /// Builds or merges sequential steps (frames) into ONE unified haptic effect (LhfxLayer) on the timeline.
+        /// For TrueGear (vibro + EMS), keeps both overlay tracks synchronized in parallel.
+        /// </summary>
+        private void AddSimpleMotorsLayer(SimpleMotorsCommitEventArgs args)
+        {
+            if (args.SelectedMotors.Count == 0)
+            {
+                StatusMessage = L10n.Get("msg.simple_none_selected");
+                return;
+            }
+
+            if (args.CommitMode == SimpleCommitMode.UpdateSelectedClip)
+            {
+                UpdateSelectedSimpleClipFromGrid(args);
+                return;
+            }
+
+            // Split into modality groups (e.g., TrueGear: torso vibro + bicep EMS on separate tracks).
+            var groups = new List<(string Modality, List<SimpleMotorNode> Motors)>();
+            var vibroMotors = args.SelectedMotors.Where(m => !m.IsEms).ToList();
+            var emsMotors = args.SelectedMotors.Where(m => m.IsEms).ToList();
+            if (vibroMotors.Count > 0) groups.Add(("vibro", vibroMotors));
+            if (emsMotors.Count > 0) groups.Add(("ems", emsMotors));
+
+            bool overlayHasBothModalities = string.Equals(args.OverlayId, "truegear_vest", StringComparison.OrdinalIgnoreCase);
+            float duration = Math.Clamp(args.DurationMs, 10.0f, 5000.0f);
+            float snap = TimelineVM.GetSnapIntervalMs();
+
+            // Compute the shared end time of the existing effect (to sync mixed groups such as TrueGear Vibro + EMS).
+            float? synchronizedAppendAbsMs = null;
+            if (args.CommitMode == SimpleCommitMode.AppendToActiveTrack)
+            {
+                foreach (var (modality, _) in groups)
+                {
+                    var match = FindExistingTargetLayer(args.OverlayId, modality);
+                    if (match != null)
+                    {
+                        var existingFrames = SimpleMotorFrameCodec.ParseFramesOrFallback(match);
+                        float existingEndAbs = match.TimeOffsetMs + SimpleMotorFrameCodec.ComputeTotalDurationMs(existingFrames);
+                        if (!synchronizedAppendAbsMs.HasValue || existingEndAbs > synchronizedAppendAbsMs.Value)
+                        {
+                            synchronizedAppendAbsMs = existingEndAbs;
+                        }
+                    }
+                }
+            }
+
+            var undoCommands = new List<IUndoableCommand>(groups.Count);
+            LhfxLayer? primaryTouchedLayer = null;
+            int primaryFrameIndex = 0;
+            bool mergedIntoExisting = false;
+            float finalEffectEndAbs = TimelineVM.CurrentTimeMs;
+            System.Numerics.Vector3 lastCentroid = System.Numerics.Vector3.Zero;
+
+            foreach (var (modality, groupMotors) in groups)
+            {
+                System.Numerics.Vector3 weightedSum = System.Numerics.Vector3.Zero;
+                float weightSum = 0.0f;
+                foreach (var m in groupMotors)
+                {
+                    float w = Math.Clamp(m.Intensity, 0.05f, 1.0f);
+                    weightedSum += m.PositionTcs * w;
+                    weightSum += w;
+                }
+                lastCentroid = weightSum > 0.0f ? weightedSum / weightSum : System.Numerics.Vector3.Zero;
+
+                var intensityMap = BuildMotorIntensityMap(groupMotors);
+                LhfxLayer? existingLayer = args.CommitMode == SimpleCommitMode.AppendToActiveTrack
+                    ? FindExistingTargetLayer(args.OverlayId, modality)
+                    : null;
+
+                if (existingLayer != null)
+                {
+                    mergedIntoExisting = true;
+                    var oldParams = CloneParametersDictionary(existingLayer.Parameters);
+                    var oldEnv = CloneEnvelope(existingLayer.Envelope);
+                    string? oldZone = existingLayer.ZoneHint;
+
+                    var frames = SimpleMotorFrameCodec.ParseFramesOrFallback(existingLayer);
+                    float existingEndLocal = SimpleMotorFrameCodec.ComputeTotalDurationMs(frames);
+                    float existingEndAbs = existingLayer.TimeOffsetMs + existingEndLocal;
+
+                    // If the user deliberately moved the playhead past the end of the effect, keep a gap within the same effect;
+                    // otherwise append the new step directly after the previous step.
+                    float newLocalStart = TimelineVM.CurrentTimeMs > existingEndAbs + 1.0f
+                        ? MathF.Round((TimelineVM.CurrentTimeMs - existingLayer.TimeOffsetMs) / snap) * snap
+                        : existingEndLocal;
+
+                    frames.Add(new SimpleMotorFrame
+                    {
+                        StartMs = Math.Max(0.0f, newLocalStart),
+                        DurationMs = duration,
+                        MotorIntensities = new Dictionary<string, float>(intensityMap)
+                    });
+
+                    var newFramesSnapshot = SimpleMotorFrameCodec.CloneFrames(frames);
+                    string? newZone = existingLayer.ZoneHint == ResolveZoneHintForMotors(groupMotors)
+                        ? existingLayer.ZoneHint
+                        : null;
+
+                    int addedStepIdx = newFramesSnapshot.Count - 1;
+                    float effectEndAbs = existingLayer.TimeOffsetMs + SimpleMotorFrameCodec.ComputeTotalDurationMs(newFramesSnapshot);
+                    if (effectEndAbs > finalEffectEndAbs) finalEffectEndAbs = effectEndAbs;
+
+                    var layerRef = existingLayer;
+                    undoCommands.Add(new DelegateCommand(
+                        $"Merged step #{addedStepIdx + 1} into effect {layerRef.Id}",
+                        execute: () =>
+                        {
+                            SimpleMotorFrameCodec.ApplyFramesToLayer(layerRef, newFramesSnapshot);
+                            layerRef.ZoneHint = newZone;
+                        },
+                        undo: () =>
+                        {
+                            layerRef.Parameters = CloneParametersDictionary(oldParams);
+                            layerRef.Envelope = CloneEnvelope(oldEnv);
+                            layerRef.ZoneHint = oldZone;
+                        }));
+
+                    primaryTouchedLayer ??= existingLayer;
+                    primaryFrameIndex = addedStepIdx;
+                }
+                else
+                {
+                    string trackId = GenerateNextTrackId(args.OverlayId, modality, includeModalitySuffix: overlayHasBothModalities);
+                    float startOffsetMs = args.CommitMode == SimpleCommitMode.AppendToActiveTrack && synchronizedAppendAbsMs.HasValue
+                        ? synchronizedAppendAbsMs.Value
+                        : TimelineVM.CurrentTimeMs;
+
+                    var initialFrames = new List<SimpleMotorFrame>
+                    {
+                        new SimpleMotorFrame
+                        {
+                            StartMs = 0.0f,
+                            DurationMs = duration,
+                            MotorIntensities = new Dictionary<string, float>(intensityMap)
+                        }
+                    };
+
+                    var parameters = new Dictionary<string, object>
+                    {
+                        ["intensity"] = MathF.Round(groupMotors.Max(m => Math.Clamp(m.Intensity, 0.05f, 1.0f)), 3),
+                        ["sharpness"] = 0.85f,
+                        ["base_freq_hz"] = modality == "ems" ? 90.0f : 180.0f,
+                        ["wave_shape"] = "sine",
+                        ["active_braking"] = true,
+                    };
+                    if (modality == "ems")
+                    {
+                        parameters["pulse_width_us"] = 220;
+                        parameters["frequency_hz"] = 90.0f;
+                        parameters["muscle_group_hint"] = ResolveEmsMuscleHint(groupMotors);
+                    }
+
+                    var layer = new LhfxLayer
+                    {
+                        Id = trackId,
+                        TrackId = trackId,
+                        Modality = modality,
+                        Enabled = true,
+                        TimeOffsetMs = Math.Max(0.0f, startOffsetMs),
+                        ZoneHint = ResolveZoneHintForMotors(groupMotors),
+                        DeviceFilter = new List<string> { args.OverlayId },
+                        Envelope = new LhfxEnvelope(),
+                        Parameters = parameters
+                    };
+                    SimpleMotorFrameCodec.SetTransitionSettings(layer, ViewportVM.SimpleTransitionMode, ViewportVM.SimpleTransitionMs);
+                    SimpleMotorFrameCodec.ApplyFramesToLayer(layer, initialFrames);
+
+                    float effectEndAbs = layer.TimeOffsetMs + duration;
+                    if (effectEndAbs > finalEffectEndAbs) finalEffectEndAbs = effectEndAbs;
+
+                    undoCommands.Add(new AddLayerCommand(TimelineVM.Layers, layer, l => TimelineVM.SelectedLayer = l));
+                    primaryTouchedLayer ??= layer;
+                    primaryFrameIndex = 0;
+                }
+            }
+
+            if (finalEffectEndAbs > TimelineVM.TotalDurationMs && TimelineVM.TotalDurationMs < 10000.0f)
+            {
+                TimelineVM.TotalDurationMs = Math.Min(10000.0f, MathF.Ceiling(finalEffectEndAbs / 1000.0f) * 1000.0f);
+            }
+
+            _isCommittingSimpleMotors = true;
+            try
+            {
+                ViewportVM.SetHitPosition(lastCentroid);
+                IUndoableCommand rootCmd = undoCommands.Count == 1
+                    ? undoCommands[0]
+                    : new CompositeCommand($"Merged effect ({args.OverlayId})", undoCommands);
+                TimelineVM.ExecuteUndoable(rootCmd);
+
+                if (primaryTouchedLayer != null)
+                {
+                    TimelineVM.SelectLayerAndFrame(primaryTouchedLayer, primaryFrameIndex);
+                    InspectorVM.BindLayer(primaryTouchedLayer);
+                    ViewportVM.LoadSimpleMotorsFromLayer(primaryTouchedLayer, primaryFrameIndex);
+                }
+
+                // Move the playhead to the end of the merged effect, ready for the next step.
+                TimelineVM.CurrentTimeMs = Math.Clamp(finalEffectEndAbs, 0.0f, TimelineVM.TotalDurationMs);
+            }
+            finally
+            {
+                _isCommittingSimpleMotors = false;
+            }
+
+            RefreshSimpleTargetTrackState();
+            if (mergedIntoExisting && primaryTouchedLayer != null)
+            {
+                var allFrames = SimpleMotorFrameCodec.ParseFramesOrFallback(primaryTouchedLayer);
+                StatusMessage = string.Format(
+                    L10n.Get("msg.simple_merged_step"),
+                    primaryTouchedLayer.Id,
+                    allFrames.Count,
+                    SimpleMotorFrameCodec.ComputeTotalDurationMs(allFrames));
+            }
+            else
+            {
+                StatusMessage = string.Format(
+                    L10n.Get("msg.simple_added_layer"),
+                    args.SelectedMotors.Count,
+                    primaryTouchedLayer?.TimeOffsetMs ?? TimelineVM.CurrentTimeMs);
+            }
+            SendPreviewFrame();
+        }
+
+        private void UpdateSelectedSimpleClipFromGrid(SimpleMotorsCommitEventArgs args)
+        {
+            var target = TimelineVM.SelectedLayer;
+            if (target == null)
+            {
+                StatusMessage = L10n.Get("msg.simple_no_clip_selected");
+                return;
+            }
+
+            // Filter motors matching the edited effect's modality (or all when there is no conflict).
+            bool targetIsEms = string.Equals(target.Modality, "ems", StringComparison.OrdinalIgnoreCase);
+            var matchingMotors = args.SelectedMotors.Where(m => m.IsEms == targetIsEms).ToList();
+            if (matchingMotors.Count == 0) matchingMotors = args.SelectedMotors.ToList();
+
+            var frames = SimpleMotorFrameCodec.ParseFramesOrFallback(target);
+            int frameIdx = ViewportVM.ActiveStepIndex;
+            if (frameIdx < 0 || frameIdx >= frames.Count)
+                frameIdx = Math.Clamp(TimelineVM.SelectedFrameIndex, 0, Math.Max(0, frames.Count - 1));
+
+            float duration = Math.Clamp(args.DurationMs, 10.0f, 5000.0f);
+            var newMap = BuildMotorIntensityMap(matchingMotors);
+
+            var oldParams = CloneParametersDictionary(target.Parameters);
+            var oldEnv = CloneEnvelope(target.Envelope);
+            string? oldZone = target.ZoneHint;
+
+            if (frames.Count == 0)
+            {
+                frames.Add(new SimpleMotorFrame
+                {
+                    StartMs = 0.0f,
+                    DurationMs = duration,
+                    MotorIntensities = new Dictionary<string, float>(newMap)
+                });
+                frameIdx = 0;
+            }
+            else
+            {
+                float oldStepDuration = frames[frameIdx].DurationMs;
+                float deltaDur = duration - oldStepDuration;
+                frames[frameIdx].DurationMs = duration;
+                frames[frameIdx].MotorIntensities = new Dictionary<string, float>(newMap);
+
+                // Shift subsequent steps by the duration delta of the edited step.
+                if (MathF.Abs(deltaDur) > 0.01f)
+                {
+                    for (int i = frameIdx + 1; i < frames.Count; i++)
+                    {
+                        frames[i].StartMs = Math.Max(0.0f, frames[i].StartMs + deltaDur);
+                    }
+                }
+            }
+
+            var newFramesSnapshot = SimpleMotorFrameCodec.CloneFrames(frames);
+            string? newZone = ResolveZoneHintForMotors(matchingMotors);
+            if (newFramesSnapshot.Count > 1) newZone = null;
+
+            var cmd = new DelegateCommand(
+                $"Updated step #{frameIdx + 1} in {target.Id}",
+                execute: () =>
+                {
+                    SimpleMotorFrameCodec.ApplyFramesToLayer(target, newFramesSnapshot);
+                    target.ZoneHint = newZone;
+                },
+                undo: () =>
+                {
+                    target.Parameters = CloneParametersDictionary(oldParams);
+                    target.Envelope = CloneEnvelope(oldEnv);
+                    target.ZoneHint = oldZone;
+                });
+
+            _isCommittingSimpleMotors = true;
+            try
+            {
+                TimelineVM.ExecuteUndoable(cmd);
+                TimelineVM.SelectLayerAndFrame(target, frameIdx);
+                InspectorVM.BindLayer(target);
+                ViewportVM.LoadSimpleMotorsFromLayer(target, frameIdx);
+            }
+            finally
+            {
+                _isCommittingSimpleMotors = false;
+            }
+
+            RefreshSimpleTargetTrackState();
+            StatusMessage = string.Format(L10n.Get("msg.simple_updated_step"), frameIdx + 1, target.Id, matchingMotors.Count);
+            SendPreviewFrame();
+        }
+
+        private void DeleteSimpleStepFromLayer(int frameIndex)
+        {
+            var target = TimelineVM.SelectedLayer;
+            if (target == null) return;
+
+            var frames = SimpleMotorFrameCodec.ParseFramesOrFallback(target);
+            if (frames.Count <= 1 || frameIndex < 0 || frameIndex >= frames.Count) return;
+
+            var oldParams = CloneParametersDictionary(target.Parameters);
+            var oldEnv = CloneEnvelope(target.Envelope);
+            string? oldZone = target.ZoneHint;
+
+            float removedDuration = frames[frameIndex].DurationMs;
+            frames.RemoveAt(frameIndex);
+            for (int i = frameIndex; i < frames.Count; i++)
+            {
+                frames[i].StartMs = Math.Max(0.0f, frames[i].StartMs - removedDuration);
+            }
+            var newFramesSnapshot = SimpleMotorFrameCodec.CloneFrames(frames);
+            int nextSelected = Math.Clamp(frameIndex, 0, newFramesSnapshot.Count - 1);
+
+            var cmd = new DelegateCommand(
+                $"Removed step #{frameIndex + 1} from {target.Id}",
+                execute: () => SimpleMotorFrameCodec.ApplyFramesToLayer(target, newFramesSnapshot),
+                undo: () =>
+                {
+                    target.Parameters = CloneParametersDictionary(oldParams);
+                    target.Envelope = CloneEnvelope(oldEnv);
+                    target.ZoneHint = oldZone;
+                });
+
+            _isCommittingSimpleMotors = true;
+            try
+            {
+                TimelineVM.ExecuteUndoable(cmd);
+                TimelineVM.SelectLayerAndFrame(target, nextSelected);
+                InspectorVM.BindLayer(target);
+                ViewportVM.LoadSimpleMotorsFromLayer(target, nextSelected);
+            }
+            finally
+            {
+                _isCommittingSimpleMotors = false;
+            }
+
+            RefreshSimpleTargetTrackState();
+            SendPreviewFrame();
+        }
+
+        private void ResizeSimpleStepDuration(int frameIndex, float newDurationMs)
+        {
+            var target = TimelineVM.SelectedLayer;
+            if (target == null || !LayerMatchesOverlay(target, ViewportVM.SelectedOverlayId))
+            {
+                target = FindExistingTargetLayer(ViewportVM.SelectedOverlayId, preferredModality: null);
+            }
+            if (target == null) return;
+
+            var frames = SimpleMotorFrameCodec.ParseFramesOrFallback(target);
+            if (frameIndex < 0 || frameIndex >= frames.Count) return;
+
+            float clampedDur = Math.Clamp(newDurationMs, 10.0f, 5000.0f);
+            float oldStepDuration = frames[frameIndex].DurationMs;
+            if (MathF.Abs(clampedDur - oldStepDuration) < 0.05f) return;
+
+            var oldParams = CloneParametersDictionary(target.Parameters);
+            var oldEnv = CloneEnvelope(target.Envelope);
+            string? oldZone = target.ZoneHint;
+
+            float deltaDur = clampedDur - oldStepDuration;
+            frames[frameIndex].DurationMs = clampedDur;
+            for (int i = frameIndex + 1; i < frames.Count; i++)
+            {
+                frames[i].StartMs = Math.Max(0.0f, frames[i].StartMs + deltaDur);
+            }
+            var newFramesSnapshot = SimpleMotorFrameCodec.CloneFrames(frames);
+
+            float newEndAbs = target.TimeOffsetMs + SimpleMotorFrameCodec.ComputeTotalDurationMs(newFramesSnapshot);
+            if (newEndAbs > TimelineVM.TotalDurationMs && TimelineVM.TotalDurationMs < 10000.0f)
+            {
+                TimelineVM.TotalDurationMs = Math.Min(10000.0f, MathF.Ceiling(newEndAbs / 1000.0f) * 1000.0f);
+            }
+
+            var cmd = new DelegateCommand(
+                $"Changed step #{frameIndex + 1} duration in {target.Id} ({clampedDur:F0} ms)",
+                execute: () => SimpleMotorFrameCodec.ApplyFramesToLayer(target, newFramesSnapshot),
+                undo: () =>
+                {
+                    target.Parameters = CloneParametersDictionary(oldParams);
+                    target.Envelope = CloneEnvelope(oldEnv);
+                    target.ZoneHint = oldZone;
+                });
+
+            _isCommittingSimpleMotors = true;
+            try
+            {
+                TimelineVM.ExecuteUndoable(cmd);
+                TimelineVM.SelectLayerAndFrame(target, frameIndex);
+                InspectorVM.BindLayer(target);
+                ViewportVM.LoadSimpleMotorsFromLayer(target, frameIndex);
+            }
+            finally
+            {
+                _isCommittingSimpleMotors = false;
+            }
+
+            RefreshSimpleTargetTrackState();
+            StatusMessage = string.Format(L10n.Get("msg.simple_step_resized"), frameIndex + 1, clampedDur, SimpleMotorFrameCodec.ComputeTotalDurationMs(newFramesSnapshot));
+            SendPreviewFrame();
+        }
+
+        private void ApplySimpleTransitionSettings(string mode, float transitionMs)
+        {
+            string overlayId = ViewportVM.SelectedOverlayId;
+            var targets = new List<LhfxLayer>();
+
+            var sel = TimelineVM.SelectedLayer;
+            if (sel != null && LayerMatchesOverlay(sel, overlayId) && SimpleMotorFrameCodec.HasExplicitFrames(sel))
+            {
+                targets.Add(sel);
+            }
+            else
+            {
+                foreach (var l in TimelineVM.Layers)
+                {
+                    if (LayerMatchesOverlay(l, overlayId) && SimpleMotorFrameCodec.HasExplicitFrames(l))
+                    {
+                        targets.Add(l);
+                    }
+                }
+            }
+
+            if (targets.Count == 0) return;
+
+            string cleanMode = SimpleMotorFrameCodec.NormalizeTransitionMode(mode);
+            float cleanMs = Math.Clamp(transitionMs, 0.0f, 500.0f);
+
+            var cmds = new List<IUndoableCommand>(targets.Count);
+            foreach (var layer in targets)
+            {
+                var (prevMode, prevMs) = SimpleMotorFrameCodec.GetTransitionSettings(layer);
+                if (string.Equals(prevMode, cleanMode, StringComparison.OrdinalIgnoreCase) &&
+                    MathF.Abs(prevMs - cleanMs) < 0.1f)
+                {
+                    continue;
+                }
+
+                var layerRef = layer;
+                cmds.Add(new DelegateCommand(
+                    $"Transition mode {layerRef.Id}: {cleanMode}",
+                    execute: () => SimpleMotorFrameCodec.SetTransitionSettings(layerRef, cleanMode, cleanMs),
+                    undo: () => SimpleMotorFrameCodec.SetTransitionSettings(layerRef, prevMode, prevMs)));
+            }
+
+            if (cmds.Count == 0) return;
+
+            _isCommittingSimpleMotors = true;
+            try
+            {
+                IUndoableCommand root = cmds.Count == 1
+                    ? cmds[0]
+                    : new CompositeCommand($"Transition mode ({overlayId}): {cleanMode}", cmds);
+                TimelineVM.ExecuteUndoable(root);
+                TimelineVM.NotifyLayerDurationResized(targets[0]);
+            }
+            finally
+            {
+                _isCommittingSimpleMotors = false;
+            }
+
+            SendPreviewFrame();
+        }
+
+        private static Dictionary<string, object> CloneParametersDictionary(Dictionary<string, object>? source)
+        {
+            var copy = new Dictionary<string, object>();
+            if (source == null) return copy;
+            foreach (var kv in source)
+            {
+                if (kv.Value is IEnumerable<SimpleMotorFrame> frames)
+                    copy[kv.Key] = SimpleMotorFrameCodec.CloneFrames(frames);
+                else if (kv.Value is Dictionary<string, float> floatDict)
+                    copy[kv.Key] = new Dictionary<string, float>(floatDict);
+                else
+                    copy[kv.Key] = kv.Value;
+            }
+            return copy;
+        }
+
+        private static LhfxEnvelope CloneEnvelope(LhfxEnvelope? env)
+        {
+            if (env == null) return new LhfxEnvelope();
+            return new LhfxEnvelope
+            {
+                AttackMs = env.AttackMs,
+                DecayMs = env.DecayMs,
+                SustainLevel = env.SustainLevel,
+                ReleaseMs = env.ReleaseMs,
+                CurveType = env.CurveType
+            };
+        }
+
+        private void SendPreviewFrame()
+        {
+            if (_isUpdatingPreview || _safetyInterceptor.IsEmergencyStopped) return;
+            _isUpdatingPreview = true;
+            try
+            {
+                if (ViewportVM.TrajectoryPoints.Count >= 2 && (TimelineVM.IsPlaying || TimelineVM.CurrentTimeMs > 0))
+                {
+                    float progress = TimelineVM.TotalDurationMs > 0 ? Math.Clamp(TimelineVM.CurrentTimeMs / TimelineVM.TotalDurationMs, 0f, 1f) : 0f;
+                    var animPos = CatmullRomSpline.EvaluatePath(ViewportVM.TrajectoryPoints, progress);
+                    ViewportVM.SetHitPosition(animPos);
+                }
+
+                // Evaluate multi-step frames from active layers at CurrentTimeMs.
+                Dictionary<int, float>? liveOverlayMotors = null;
+                LH_ZoneHint previewZone = LH_ZoneHint.Torso;
+                if (EvaluateActiveMotorFramesAtTime(TimelineVM.CurrentTimeMs, ViewportVM.SelectedOverlayId, out var frameMotors, out var framePos, out float frameSpread, out var frameZone))
+                {
+                    liveOverlayMotors = frameMotors;
+                    previewZone = frameZone;
+                    if (TimelineVM.IsPlaying)
+                    {
+                        ViewportVM.SetHitPosition(framePos);
+                        ViewportVM.SpreadRadius = frameSpread;
+                    }
+                }
+                else
+                {
+                    previewZone = new LibreHaptics.Common.Coordinates.TcsVector3(
+                        ViewportVM.HitX, ViewportVM.HitY, ViewportVM.HitZ).DetermineZoneHint();
+                }
+
+                if (ViewportVM.IsSimpleGridMode)
+                {
+                    ViewportVM.UpdateLivePreviewMotors(TimelineVM.IsPlaying ? liveOverlayMotors : null);
+                }
+
+                var hitPos = ViewportVM.GetHitPosition();
+                float rawEnergy = (TimelineVM.IsPlaying ? TimelineVM.ActiveLiveEnergy : (TimelineVM.ActiveLiveEnergy > 0.001f ? TimelineVM.ActiveLiveEnergy : 1.0f))
+                                   * TelemetryVM.CalculatedEnergy;
+
+                // Watchdog accumulates only actual elapsed playback time; loop wrap resets the cycle.
+                float deltaMs = 0.0f;
+                if (TimelineVM.IsPlaying)
+                {
+                    if (TimelineVM.CurrentTimeMs < _lastPreviewTimeMs)
+                    {
+                        _safetyInterceptor.ResetWatchdog();
+                    }
+                    else
+                    {
+                        deltaMs = Math.Clamp(TimelineVM.CurrentTimeMs - _lastPreviewTimeMs, 0.0f, 50.0f);
+                    }
+                }
+                _lastPreviewTimeMs = TimelineVM.CurrentTimeMs;
+
+                var (safeEnergy, timeoutReached) = _safetyInterceptor.UpdateWatchdog(rawEnergy, deltaMs);
+                if (timeoutReached && TimelineVM.IsPlaying && _ipcClient.IsConnected)
+                {
+                    TimelineVM.Stop();
+                }
+
+                float sharpness = TelemetryVM.CalculatedSharpness;
+                float freq = TelemetryVM.CalculatedFreq;
+
+                if (_ipcClient.IsConnected && safeEnergy > 0.001f)
+                {
+                    if (_wasPreviewActive && _lastPreviewZone.HasValue && _lastPreviewZone.Value != previewZone)
+                    {
+                        var stopPrev = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
+                        _ipcClient.SendPacket(in stopPrev);
+                    }
+
+                    LH_Flags modalityFlags = ResolvePreviewModalityFlags();
+                    var packet = LH_EventPacket.CreateKinetic(
+                        hitPos,
+                        safeEnergy,
+                        sharpness,
+                        freq,
+                        decayMs: 45f,
+                        spreadRadius: ViewportVM.SpreadRadius,
+                        bus: LH_BusID.UiFeedback,
+                        zone: previewZone,
+                        flags: LH_Flags.BypassLimiter | LH_Flags.ActiveBraking | LH_Flags.ReplaceByHash | modalityFlags,
+                        effectHash: SafeHapticIpcClient.CreatorPreviewEffectHash);
+
+                    _ipcClient.SendPacket(in packet);
+                    _wasPreviewActive = true;
+                    _lastPreviewZone = previewZone;
+                }
+                else if (_wasPreviewActive && _ipcClient.IsConnected)
+                {
+                    var stopPkt = LH_EventPacket.CreateStopByHash(SafeHapticIpcClient.CreatorPreviewEffectHash, asControlPacket: false);
+                    _ipcClient.SendPacket(in stopPkt);
+                    _wasPreviewActive = false;
+                    _lastPreviewZone = null;
+                }
+
+                ViewportVM.CurrentEnergy = safeEnergy;
+            }
+            finally
+            {
+                _isUpdatingPreview = false;
+            }
+        }
+
+        private LH_Flags ResolvePreviewModalityFlags()
+        {
+            bool anySolo = TimelineVM.HasAnySoloLayer;
+            bool hasActiveEms = false;
+            bool hasActiveVibro = false;
+            float t = TimelineVM.CurrentTimeMs;
+
+            foreach (var layer in TimelineVM.Layers)
+            {
+                if (!layer.Enabled || layer.IsMuted) continue;
+                if (anySolo && !layer.IsSolo) continue;
+
+                float localTime = t - layer.TimeOffsetMs;
+                float duration = SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var frames)
+                    ? SimpleMotorFrameCodec.ComputeTotalDurationMs(frames)
+                    : Math.Max(1.0f, layer.Envelope.AttackMs + layer.Envelope.DecayMs + layer.Envelope.ReleaseMs);
+
+                if (localTime >= 0.0f && localTime <= duration + 0.01f)
+                {
+                    if (string.Equals(layer.Modality, "ems", StringComparison.OrdinalIgnoreCase))
+                        hasActiveEms = true;
+                    else if (string.Equals(layer.Modality, "vibro", StringComparison.OrdinalIgnoreCase))
+                        hasActiveVibro = true;
+                }
+            }
+
+            if (!hasActiveEms && !hasActiveVibro && TimelineVM.SelectedLayer != null)
+            {
+                if (string.Equals(TimelineVM.SelectedLayer.Modality, "ems", StringComparison.OrdinalIgnoreCase))
+                    hasActiveEms = true;
+                else if (string.Equals(TimelineVM.SelectedLayer.Modality, "vibro", StringComparison.OrdinalIgnoreCase))
+                    hasActiveVibro = true;
+            }
+
+            if (hasActiveEms && !hasActiveVibro) return LH_Flags.PreferEms | LH_Flags.SuppressVibro;
+            if (hasActiveEms) return LH_Flags.PreferEms;
+            if (hasActiveVibro) return LH_Flags.SuppressEms;
+            return LH_Flags.None;
+        }
+
+        private bool EvaluateActiveMotorFramesAtTime(
+            float timeMs,
+            string overlayId,
+            out Dictionary<int, float> activeMotors,
+            out System.Numerics.Vector3 weightedPos,
+            out float spread,
+            out LH_ZoneHint zone)
+        {
+            activeMotors = new Dictionary<int, float>();
+            weightedPos = ViewportVM.GetHitPosition();
+            spread = ViewportVM.SpreadRadius;
+            zone = LH_ZoneHint.Torso;
+
+            bool anySolo = TimelineVM.HasAnySoloLayer;
+            List<LibreHaptics.Loom.HVBAP.ActuatorDefinition>? actuators = null;
+
+            foreach (var layer in TimelineVM.Layers)
+            {
+                if (!layer.Enabled || layer.IsMuted) continue;
+                if (anySolo && !layer.IsSolo) continue;
+                if (!LayerMatchesOverlay(layer, overlayId)) continue;
+
+                float localTime = timeMs - layer.TimeOffsetMs;
+                if (localTime < 0.0f) continue;
+
+                if (!SimpleMotorFrameCodec.EvaluateMotorsAtLocalTime(layer, localTime, out var frameMotors)) continue;
+
+                foreach (var kv in frameMotors)
+                {
+                    float val = Math.Clamp(kv.Value, 0.0f, 1.0f);
+                    if (val > 0.005f)
+                    {
+                        if (!activeMotors.TryGetValue(kv.Key, out float prev) || val > prev)
+                            activeMotors[kv.Key] = val;
+                    }
+                }
+            }
+
+            if (activeMotors.Count == 0) return false;
+
+            actuators ??= HardwareOverlayDefinitions.CreateById(overlayId);
+            var byIdx = actuators.ToDictionary(a => a.Index);
+
+            System.Numerics.Vector3 sum = System.Numerics.Vector3.Zero;
+            float wSum = 0.0f;
+            var matchedActuators = new List<LibreHaptics.Loom.HVBAP.ActuatorDefinition>(activeMotors.Count);
+
+            foreach (var kv in activeMotors)
+            {
+                if (byIdx.TryGetValue(kv.Key, out var act))
+                {
+                    sum += act.PositionTcs * kv.Value;
+                    wSum += kv.Value;
+                    matchedActuators.Add(act);
+                }
+            }
+
+            if (wSum > 0.0f)
+            {
+                weightedPos = sum / wSum;
+                float maxDist = 0.12f;
+                foreach (var act in matchedActuators)
+                {
+                    float d = System.Numerics.Vector3.Distance(weightedPos, act.PositionTcs);
+                    if (d > maxDist) maxDist = d;
+                }
+                spread = Math.Clamp(maxDist, 0.08f, 0.50f);
+                zone = matchedActuators.Select(a => a.Zone).Distinct().Count() == 1
+                    ? matchedActuators[0].Zone
+                    : new LibreHaptics.Common.Coordinates.TcsVector3(weightedPos.X, weightedPos.Y, weightedPos.Z).DetermineZoneHint();
+                return true;
+            }
+
+            return false;
+        }
+
+        [RelayCommand]
+        public void EmergencyKillSwitch()
+        {
+            _safetyInterceptor.TriggerKillSwitch();
+            _wasPreviewActive = false;
+            _lastPreviewZone = null;
+            _ipcClient.EmergencyStop();
+            TimelineVM.Stop();
+            IsEmergencyStopped = true;
+            StatusMessage = L10n.Get("msg.killswitch");
+        }
+
+        [RelayCommand]
+        public void ResetEmergencyStop()
+        {
+            _safetyInterceptor.ResetEmergencyStop();
+            IsEmergencyStopped = false;
+            StatusMessage = L10n.Get("msg.killswitch_reset");
+        }
+
+        [RelayCommand]
+        public void Undo()
+        {
+            _history.Undo();
+        }
+
+        [RelayCommand]
+        public void Redo()
+        {
+            _history.Redo();
+        }
+
+        [RelayCommand]
+        public void NewProject()
+        {
+            _currentProject = LhfxProjectDocument.CreateDefault();
+            _currentFilePath = null;
+            _lastOpenedLhfxPath = null;
+            TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+            InspectorVM.BindAssetMetadata(_currentProject.Asset);
+            WindowTitle = L10n.Get("app.title_new");
+            StatusMessage = L10n.Get("msg.project_new");
+        }
+
+        [RelayCommand]
+        public void SaveProject(string? filePath = null)
+        {
+            try
+            {
+                string targetPath = filePath ?? _currentFilePath ?? Path.Combine(Directory.GetCurrentDirectory(), "ProjektHaptyczny.lhfxproj");
+                _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                _currentProject.SaveToFile(targetPath);
+                _currentFilePath = targetPath;
+
+                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(targetPath)}]";
+                StatusMessage = string.Format(L10n.Get("msg.project_saved"), Path.GetFileName(targetPath));
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.project_save_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void OpenProject(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    StatusMessage = string.Format(L10n.Get("msg.project_not_found"), filePath);
+                    return;
+                }
+
+                _currentProject = LhfxProjectDocument.LoadFromFile(filePath);
+                _currentFilePath = filePath;
+                _lastOpenedLhfxPath = null;
+                TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+                InspectorVM.BindAssetMetadata(_currentProject.Asset);
+
+                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(filePath)}]";
+                StatusMessage = string.Format(L10n.Get("msg.project_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.project_open_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void OpenLhfx(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    StatusMessage = string.Format(L10n.Get("msg.project_not_found"), filePath);
+                    return;
+                }
+
+                var asset = LhfxSerializer.DeserializeFromFile(filePath);
+                _currentProject = LhfxProjectDocument.FromLhfxAsset(asset, filePath);
+                _currentFilePath = null;
+                _lastOpenedLhfxPath = filePath;
+
+                TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+                InspectorVM.BindAssetMetadata(_currentProject.Asset);
+
+                ViewportVM.TrajectoryPoints.Clear();
+                if (asset.Spatial?.Keyframes is { Count: >= 2 } kfs)
+                {
+                    foreach (var kf in kfs)
+                    {
+                        ViewportVM.TrajectoryPoints.Add(new System.Numerics.Vector3(kf.Position.X, kf.Position.Y, kf.Position.Z));
+                    }
+                    ViewportVM.ShowSplineTrajectory = true;
+                    ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z));
+                }
+                else if (asset.Spatial?.DefaultPosition is { } pos)
+                {
+                    ViewportVM.SetHitPosition(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z));
+                }
+
+                ViewportVM.SpreadRadius = Math.Clamp(asset.Spatial?.SpreadRadius ?? 0.08f, 0.01f, 2.50f);
+
+                if (asset.TelemetryBindings != null &&
+                    asset.TelemetryBindings.TryGetValue("dynamic_energy", out string? expr) &&
+                    !string.IsNullOrWhiteSpace(expr))
+                {
+                    try
+                    {
+                        _ = new LibreHaptics.Core.LHFX.Compiler.FastFormulaCompiler().Compile(expr);
+                        TelemetryVM.CustomFormulaInput = expr;
+                    }
+                    catch
+                    {
+                        // Preserve complex telemetry_bindings in the project model without triggering a single-expression UI error.
+                    }
+                }
+
+                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(filePath)}]";
+                StatusMessage = string.Format(L10n.Get("msg.lhfx_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.lhfx_open_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void ExportLhfx(string? outputPath = null)
+        {
+            try
+            {
+                _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
+                _currentProject.SyncSpatialFromTrajectory(
+                    ViewportVM.TrajectoryPoints,
+                    ViewportVM.GetHitPosition(),
+                    ViewportVM.SpreadRadius,
+                    pathDurationMs: 180.0f,
+                    inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
+                string json = _currentProject.ExportToLhfx(indented: true, allowMuteOverride: allowMuteOverride);
+
+                string targetFile = outputPath
+                    ?? (_currentFilePath != null ? Path.ChangeExtension(_currentFilePath, ".lhfx") : _lastOpenedLhfxPath ?? "HapticEffect.lhfx");
+                File.WriteAllText(targetFile, json);
+
+                StatusMessage = string.Format(L10n.Get("msg.export_ok"), Path.GetFileName(targetFile));
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.export_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void PackageLhfxPack(string outputPackPath)
+        {
+            try
+            {
+                string tempDir = Path.Combine(Path.GetTempPath(), "lh_pack_" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(tempDir);
+
+                try
+                {
+                    _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                    bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
+                    _currentProject.SyncSpatialFromTrajectory(
+                        ViewportVM.TrajectoryPoints,
+                        ViewportVM.GetHitPosition(),
+                        ViewportVM.SpreadRadius,
+                        pathDurationMs: 180.0f,
+                        inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
+                    string effectJson = _currentProject.ExportToLhfx(indented: true, allowMuteOverride: allowMuteOverride);
+                    string effectFileName = $"{_currentProject.Asset.Metadata.Id}.lhfx";
+                    File.WriteAllText(Path.Combine(tempDir, effectFileName), effectJson);
+
+                    var manifest = new LhfxManifest
+                    {
+                        PackId = "com.librehaptics." + _currentProject.Asset.Metadata.Id,
+                        Name = _currentProject.Asset.Metadata.Name,
+                        Version = "1.0.0",
+                        Author = "LibreHaptics Creator",
+                        Description = "Distribution pack generated by LibreHaptics Creator",
+                        TargetGameId = "generic",
+                        SupportedHardware = ["bhaptics_x40", "bhaptics_x16", "owo_skin"]
+                    };
+
+                    string sha256 = LhfxPackBundler.CreatePack(tempDir, outputPackPath, manifest);
+                    StatusMessage = string.Format(L10n.Get("msg.pack_ok"), Path.GetFileName(outputPackPath), sha256[..12]);
+                }
+                finally
+                {
+                    if (Directory.Exists(tempDir))
+                    {
+                        Directory.Delete(tempDir, true);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.pack_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void ImportTact(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    StatusMessage = string.Format(L10n.Get("msg.tact_not_found"), filePath);
+                    return;
+                }
+
+                string jsonContent = File.ReadAllText(filePath);
+                string effectId = Path.GetFileNameWithoutExtension(filePath);
+                var asset = TactToLhfxConverter.Convert(jsonContent, effectId);
+
+                _currentProject.Asset = asset;
+                TimelineVM.LoadLayers(asset.Layers);
+                InspectorVM.BindAssetMetadata(asset);
+                StatusMessage = string.Format(L10n.Get("msg.tact_imported"), Path.GetFileName(filePath), asset.Layers.Count);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.tact_import_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void ImportOwo(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    StatusMessage = string.Format(L10n.Get("msg.owo_not_found"), filePath);
+                    return;
+                }
+
+                string owoContent = File.ReadAllText(filePath);
+                string effectId = Path.GetFileNameWithoutExtension(filePath);
+                var asset = OwoToLhfxConverter.Convert(owoContent, effectId);
+
+                _currentProject.Asset = asset;
+                TimelineVM.LoadLayers(asset.Layers);
+                InspectorVM.BindAssetMetadata(asset);
+                StatusMessage = string.Format(L10n.Get("msg.owo_imported"), Path.GetFileName(filePath), asset.Layers.Count);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.owo_import_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void ImportTrueGear(string filePath)
+        {
+            try
+            {
+                if (!File.Exists(filePath))
+                {
+                    StatusMessage = string.Format(L10n.Get("msg.truegear_not_found"), filePath);
+                    return;
+                }
+
+                string jsonContent = File.ReadAllText(filePath);
+                string effectId = Path.GetFileNameWithoutExtension(filePath);
+                var asset = TrueGearEffAssetConverter.Convert(jsonContent, effectId);
+
+                _currentProject.Asset = asset;
+                TimelineVM.LoadLayers(asset.Layers);
+                InspectorVM.BindAssetMetadata(asset);
+                StatusMessage = string.Format(L10n.Get("msg.truegear_imported"), Path.GetFileName(filePath), asset.Layers.Count);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.truegear_import_error"), ex.Message);
+            }
+        }
+
+        [RelayCommand]
+        public void SelectOverlay(string overlayId)
+        {
+            ViewportVM.SelectedOverlayId = overlayId;
+            StatusMessage = string.Format(L10n.Get("msg.overlay_switched"), overlayId);
+        }
+
+        [RelayCommand]
+        public void OpenProjectFromDialog()
+        {
+            StatusMessage = L10n.Get("msg.open_dialog_hint");
+        }
+
+        [RelayCommand]
+        public void ImportAudioFile(string filePath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                {
+                    StatusMessage = L10n.Get("msg.audio_missing");
+                    return;
+                }
+
+                TimelineVM.LoadAudioFile(filePath);
+                StatusMessage = string.Format(L10n.Get("msg.audio_loaded"), Path.GetFileName(filePath), TimelineVM.AudioDurationMs);
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = string.Format(L10n.Get("msg.audio_error"), ex.Message);
+            }
+        }
+    }
+}

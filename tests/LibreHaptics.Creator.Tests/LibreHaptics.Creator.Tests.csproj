@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>LibreHaptics.Tests</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UsedAvaloniaProducts></UsedAvaloniaProducts>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.5.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="combat_heavy_bullet_impact.lhfx" />
+    <None Include="combat_heavy_bullet_impact.lhfx" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- GLB model + license notice for tests (copied from App Assets; Link preserves models/ path). -->
+    <Content Include="..\..\src\LibreHaptics.Creator.App\Assets\models\human_body.glb" CopyToOutputDirectory="PreserveNewest">
+      <Link>models\human_body.glb</Link>
+    </Content>
+    <Content Include="..\..\src\LibreHaptics.Creator.App\Assets\models\credit.txt" CopyToOutputDirectory="PreserveNewest">
+      <Link>models\credit.txt</Link>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Localization resources copied from the App project (EmbeddedResource in App). -->
+    <EmbeddedResource Include="..\..\src\LibreHaptics.Creator.App\Localization\Strings.en.json">
+      <LogicalName>LibreHaptics.Creator.App.Localization.Strings.en.json</LogicalName>
+      <Link>Localization/Strings.en.json</Link>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Core.LHFX\LibreHaptics.Core.LHFX.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Loom\LibreHaptics.Loom.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Core\LibreHaptics.Creator.Core.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Converters\LibreHaptics.Creator.Converters.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Audio\LibreHaptics.Creator.Audio.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.App\LibreHaptics.Creator.App.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Mcp\LibreHaptics.Creator.Mcp.csproj" />
+  </ItemGroup>
+
+</Project>

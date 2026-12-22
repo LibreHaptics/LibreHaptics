@@ -33,3 +33,8 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local agent / code-intelligence artifacts
+.claude/
+.codegraph/
+.gitnexus/

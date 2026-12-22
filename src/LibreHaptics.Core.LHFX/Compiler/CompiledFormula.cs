@@ -7,8 +7,8 @@ using System;
 namespace LibreHaptics.Core.LHFX.Compiler
 {
     /// <summary>
-    /// Skompilowany delegat formuły matematycznej generujący kod IL / maszynowy JIT.
-    /// Wywołanie w pamięci RAM zajmuje poniżej 15 ns bez alokacji na stercie (Zero-GC).
+    /// Compiled math formula delegate producing JIT IL / machine code.
+    /// Executes in RAM in under 15 ns with no heap allocations (Zero-GC).
     /// </summary>
     public sealed class CompiledFormula
     {
@@ -22,7 +22,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
         }
 
         /// <summary>
-        /// Wylicza wartość formuły w oparciu o bieżący stan telemetryczny.
+        /// Evaluates the formula against the current telemetry context.
         /// </summary>
         public float Evaluate(TelemetryContext context)
         {
@@ -35,7 +35,7 @@ namespace LibreHaptics.Core.LHFX.Compiler
             }
             catch
             {
-                return 0.0f; // Bezpieczny fallback przy błędzie wykonania
+                return 0.0f; // Safe fallback on runtime error
             }
         }
     }
