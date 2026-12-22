@@ -46,7 +46,7 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve and validate Desktop & Quest versions
+      - name: Resolve and validate Player & Creator versions
         id: meta
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -54,8 +54,11 @@ jobs:
         run: |
           QUEST_CSPROJ="src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
           DESKTOP_CSPROJ="src/LibreHaptics.Player.Desktop/LibreHaptics.Player.Desktop.csproj"
+          CREATOR_APP_CSPROJ="src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
+          CREATOR_TOOL_CSPROJ="src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
+          CREATOR_MCP_CSPROJ="src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
 
-          VERSIONS="$(python3 - "${QUEST_CSPROJ}" "${DESKTOP_CSPROJ}" <<'PY'
+          VERSIONS="$(python3 - "${QUEST_CSPROJ}" "${DESKTOP_CSPROJ}" "${CREATOR_APP_CSPROJ}" "${CREATOR_TOOL_CSPROJ}" "${CREATOR_MCP_CSPROJ}" <<'PY'
           import sys, xml.etree.ElementTree as ET
 
           def read_tag(path, tag):
@@ -65,12 +68,22 @@ jobs:
 
           q_ver = read_tag(sys.argv[1], "ApplicationDisplayVersion")
           d_ver = read_tag(sys.argv[2], "Version")
-          if not q_ver:
-              sys.exit(f"::error::Missing <ApplicationDisplayVersion> in {sys.argv[1]}")
-          if not d_ver:
-              sys.exit(f"::error::Missing <Version> in {sys.argv[2]}")
-          if q_ver != d_ver:
-              sys.exit(f"::error::Version mismatch: Quest ApplicationDisplayVersion ('{q_ver}') != Desktop Version ('{d_ver}')")
+          ca_ver = read_tag(sys.argv[3], "Version")
+          ct_ver = read_tag(sys.argv[4], "Version")
+          cm_ver = read_tag(sys.argv[5], "Version")
+          checks = [
+              ("Quest ApplicationDisplayVersion", q_ver),
+              ("Desktop Version", d_ver),
+              ("Creator.App Version", ca_ver),
+              ("Creator.Tool Version", ct_ver),
+              ("Creator.Mcp Version", cm_ver),
+          ]
+          for label, val in checks:
+              if not val:
+                  sys.exit(f"::error::Missing {label}")
+          if len({val for _, val in checks}) != 1:
+              details = ", ".join(f"{label}='{val}'" for label, val in checks)
+              sys.exit(f"::error::Version mismatch: {details}")
           print(q_ver)
           PY
           )"
@@ -112,6 +125,8 @@ jobs:
             build-quest-apk.sh \
             build-linux.sh \
             build-windows.sh \
+            build-creator-linux.sh \
+            build-creator-windows.sh \
             build-all.sh \
             packaging/linux/AppRun \
             packaging/linux/install-desktop-entry.sh
@@ -126,6 +141,9 @@ jobs:
           dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj \
             -c Release \
             -p:ProduceReferenceAssembly=false \
+            --verbosity normal
+          dotnet test LibreHapticsCreator.sln \
+            -c Release \
             --verbosity normal
 
   test-windows:
@@ -145,6 +163,9 @@ jobs:
           dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj `
             -c Release `
             -p:ProduceReferenceAssembly=false `
+            --verbosity normal
+          dotnet test LibreHapticsCreator.sln `
+            -c Release `
             --verbosity normal
 
   build-apk:
@@ -371,6 +392,88 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  build-creator-linux:
+    needs: test-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Creator Linux tar.gz and run CLI smoke test
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+        run: |
+          OUT_DIR="${RUNNER_TEMP}/release_creator_linux"
+          bash ./build-creator-linux.sh \
+            --configuration Release \
+            --runtime linux-x64 \
+            --output-dir "${OUT_DIR}" \
+            --smoke-test
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum -c "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz.sha256"
+          )
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload Creator Linux release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-creator-linux-x64
+          path: ${{ runner.temp }}/release_creator_linux/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-creator-windows:
+    needs: [ test-and-validate, test-windows ]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Creator Windows portable zip
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.test-and-validate.outputs.version }}
+        run: |
+          $OutDir = Join-Path $env:RUNNER_TEMP "release_creator_windows"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build-creator-windows.ps1 `
+            -Configuration Release `
+            -Runtime win-x64 `
+            -OutputDir $OutDir
+
+          $ZipName = "LibreHapticsCreator-$env:VERSION-win-x64.zip"
+          $ZipPath = Join-Path $OutDir $ZipName
+          $ShaPath = "$ZipPath.sha256"
+          if (-not (Test-Path $ZipPath) -or -not (Test-Path $ShaPath)) {
+            throw "Expected Creator Windows release files missing in $OutDir"
+          }
+
+          $Expected = ((Get-Content -Path $ShaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($Expected -ne $Actual) {
+            throw "Creator Windows SHA-256 verification failed: expected $Expected, got $Actual"
+          }
+          Write-Host "Verified $ZipName ($Actual)"
+
+      - name: Upload Creator Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-creator-win-x64
+          path: ${{ runner.temp }}/release_creator_windows/*
+          retention-days: 7
+          if-no-files-found: error
+
   changelog:
     needs: test-and-validate
     if: ${{ needs.test-and-validate.outputs.should_publish == 'true' || github.event_name == 'workflow_dispatch' }}
@@ -380,8 +483,8 @@ jobs:
     secrets: inherit
 
   publish-release:
-    needs: [ test-and-validate, test-windows, build-apk, build-linux, build-windows, changelog ]
-    if: ${{ always() && needs.test-and-validate.result == 'success' && needs.test-windows.result == 'success' && needs.build-apk.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.test-and-validate.outputs.should_publish == 'true' }}
+    needs: [ test-and-validate, test-windows, build-apk, build-linux, build-windows, build-creator-linux, build-creator-windows, changelog ]
+    if: ${{ always() && needs.test-and-validate.result == 'success' && needs.test-windows.result == 'success' && needs.build-apk.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-creator-linux.result == 'success' && needs.build-creator-windows.result == 'success' && needs.test-and-validate.outputs.should_publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform release artifacts
@@ -410,6 +513,8 @@ jobs:
             "LibreHaptics-${VERSION}-x86_64.AppImage"
             "LibreHaptics-${VERSION}-linux-x64.tar.gz"
             "LibreHaptics-${VERSION}-win-x64.zip"
+            "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz"
+            "LibreHapticsCreator-${VERSION}-win-x64.zip"
           )
 
           for f in "${EXPECTED_FILES[@]}"; do

@@ -5,10 +5,22 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using LibreHaptics.Common.ABI;
 
 namespace LibreHaptics.Creator.App.Settings
 {
+    /// <summary>
+    /// Persisted live preview connection settings stored in <c>settings.json</c>.
+    /// </summary>
+    public sealed record PreviewSettings(
+        string TransportMode = "AutoShmThenUdp",
+        string UdpEndpoint = "127.0.0.1:19800",
+        string ActiveGameId = "creator_preview",
+        IReadOnlyList<string>? RecentUdpEndpoints = null);
+
     /// <summary>
     /// Persistent application settings store (settings.json).
     /// Cross-platform path via SpecialFolder.ApplicationData (Windows %AppData%, Linux/macOS ~/.config).
@@ -19,6 +31,11 @@ namespace LibreHaptics.Creator.App.Settings
         private const string AppDir = "LibreHapticsCreator";
         private const string FileName = "settings.json";
         private const string LanguageKey = "language";
+        private const string TransportModeKey = "preview_transport_mode";
+        private const string UdpEndpointKey = "preview_udp_endpoint";
+        private const string ActiveGameIdKey = "preview_active_game_id";
+        private const string RecentUdpEndpointsKey = "preview_recent_udp_endpoints";
+        private const int MaxRecentEndpoints = 8;
 
         public static string SettingsFilePath
         {
@@ -54,36 +71,130 @@ namespace LibreHaptics.Creator.App.Settings
 
         public static void SaveLanguage(string language)
         {
+            UpdateSettingsObject(root =>
+            {
+                root[LanguageKey] = "en";
+            }, customFilePath: null);
+        }
+
+        public static PreviewSettings LoadPreviewSettings(string? customFilePath = null)
+        {
+            string defaultEndpoint = $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}";
             try
             {
-                string path = SettingsFilePath;
+                string path = string.IsNullOrWhiteSpace(customFilePath) ? SettingsFilePath : customFilePath;
+                if (!File.Exists(path))
+                {
+                    return new PreviewSettings(UdpEndpoint: defaultEndpoint, RecentUdpEndpoints: new[] { defaultEndpoint });
+                }
+
+                var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+                if (root == null)
+                {
+                    return new PreviewSettings(UdpEndpoint: defaultEndpoint, RecentUdpEndpoints: new[] { defaultEndpoint });
+                }
+
+                string mode = root[TransportModeKey]?.GetValue<string>() ?? "AutoShmThenUdp";
+                string endpoint = root[UdpEndpointKey]?.GetValue<string>() ?? defaultEndpoint;
+                string gameId = root[ActiveGameIdKey]?.GetValue<string>() ?? "creator_preview";
+
+                var recents = new List<string>();
+                if (root[RecentUdpEndpointsKey] is JsonArray arr)
+                {
+                    foreach (var item in arr)
+                    {
+                        string? s = item?.GetValue<string>()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(s) && !recents.Contains(s, StringComparer.OrdinalIgnoreCase))
+                        {
+                            recents.Add(s);
+                        }
+                    }
+                }
+                if (recents.Count == 0)
+                {
+                    recents.Add(defaultEndpoint);
+                }
+
+                return new PreviewSettings(
+                    string.IsNullOrWhiteSpace(mode) ? "AutoShmThenUdp" : mode.Trim(),
+                    string.IsNullOrWhiteSpace(endpoint) ? defaultEndpoint : endpoint.Trim(),
+                    string.IsNullOrWhiteSpace(gameId) ? "creator_preview" : gameId.Trim(),
+                    recents);
+            }
+            catch
+            {
+                return new PreviewSettings(UdpEndpoint: defaultEndpoint, RecentUdpEndpoints: new[] { defaultEndpoint });
+            }
+        }
+
+        public static void SavePreviewSettings(PreviewSettings settings, string? customFilePath = null)
+        {
+            if (settings == null) return;
+            UpdateSettingsObject(root =>
+            {
+                root[LanguageKey] = "en";
+                root[TransportModeKey] = string.IsNullOrWhiteSpace(settings.TransportMode) ? "AutoShmThenUdp" : settings.TransportMode.Trim();
+                root[UdpEndpointKey] = string.IsNullOrWhiteSpace(settings.UdpEndpoint)
+                    ? $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}"
+                    : settings.UdpEndpoint.Trim();
+                root[ActiveGameIdKey] = string.IsNullOrWhiteSpace(settings.ActiveGameId) ? "creator_preview" : settings.ActiveGameId.Trim();
+
+                var merged = new List<string>();
+                string currentEndpoint = root[UdpEndpointKey]!.GetValue<string>();
+                merged.Add(currentEndpoint);
+
+                if (settings.RecentUdpEndpoints != null)
+                {
+                    foreach (var ep in settings.RecentUdpEndpoints)
+                    {
+                        string trimmed = ep?.Trim() ?? string.Empty;
+                        if (!string.IsNullOrEmpty(trimmed) && !merged.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                        {
+                            merged.Add(trimmed);
+                            if (merged.Count >= MaxRecentEndpoints) break;
+                        }
+                    }
+                }
+
+                var jsonArr = new JsonArray();
+                foreach (var ep in merged)
+                {
+                    jsonArr.Add(ep);
+                }
+                root[RecentUdpEndpointsKey] = jsonArr;
+            }, customFilePath);
+        }
+
+        private static void UpdateSettingsObject(Action<JsonObject> mutate, string? customFilePath)
+        {
+            try
+            {
+                string path = string.IsNullOrWhiteSpace(customFilePath) ? SettingsFilePath : customFilePath;
                 string? dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 {
                     Directory.CreateDirectory(dir);
                 }
 
-                Dictionary<string, string> data = new(StringComparer.OrdinalIgnoreCase);
-
-                // Preserve unrelated keys if the settings file already exists.
+                JsonObject root = new();
                 if (File.Exists(path))
                 {
                     try
                     {
-                        using var doc = JsonDocument.Parse(File.ReadAllText(path));
-                        foreach (var prop in doc.RootElement.EnumerateObject())
+                        if (JsonNode.Parse(File.ReadAllText(path)) is JsonObject existing)
                         {
-                            data[prop.Name] = prop.Value.GetString() ?? string.Empty;
+                            root = existing;
                         }
                     }
                     catch
                     {
                         // Corrupt file: overwrite from scratch.
+                        root = new JsonObject();
                     }
                 }
 
-                data[LanguageKey] = "en";
-                string json = JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true });
+                mutate(root);
+                string json = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(path, json);
             }
             catch

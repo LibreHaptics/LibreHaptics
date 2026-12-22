@@ -20,6 +20,7 @@ using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.Core.LHFX.Serialization;
 using LibreHaptics.Creator.App.Localization;
 using LibreHaptics.Creator.App.Rendering.Overlays;
+using LibreHaptics.Creator.App.Settings;
 using LibreHaptics.Creator.Converters.Legacy;
 using LibreHaptics.Creator.Converters.Optimization;
 using LibreHaptics.Creator.Converters.Packaging;
@@ -40,6 +41,9 @@ namespace LibreHaptics.Creator.App.ViewModels
         private readonly FastFormulaCompiler _previewFormulaCompiler = new();
         private readonly Dictionary<string, Func<TelemetryContext, float>?> _previewFormulaCache = new(StringComparer.Ordinal);
         private readonly DispatcherTimer _telemetryPollTimer;
+        private readonly bool _persistSettings;
+        private readonly List<string> _recentUdpEndpoints = new();
+        private bool _isLoadingSettings;
         private bool _disposed;
 
         public ViewportViewModel ViewportVM { get; }
@@ -92,6 +96,12 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private string _udpPreviewEndpoint = $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}";
 
+        [ObservableProperty]
+        private string _activeGameId = "creator_preview";
+
+        [ObservableProperty]
+        private long _shmDroppedPackets;
+
         public IReadOnlyList<LivePreviewTransportMode> AvailableLivePreviewModes { get; } =
             new[]
             {
@@ -107,12 +117,40 @@ namespace LibreHaptics.Creator.App.ViewModels
         private string? _lastOpenedLhfxPath;
 
         public MainWindowViewModel()
-            : this(customDispatcher: null)
+            : this(customDispatcher: null, loadPersistedSettings: true)
         {
         }
 
-        public MainWindowViewModel(IHapticFeedbackDispatcher? customDispatcher)
+        public MainWindowViewModel(IHapticFeedbackDispatcher? customDispatcher, bool loadPersistedSettings = false)
         {
+            _persistSettings = loadPersistedSettings;
+            string initialHost = LH_IpcConstants.DefaultUdpHost;
+            int initialPort = LH_IpcConstants.DefaultUdpPort;
+            LivePreviewTransportMode initialMode = LivePreviewTransportMode.AutoShmThenUdp;
+
+            if (loadPersistedSettings)
+            {
+                var saved = AppSettingsStore.LoadPreviewSettings();
+                if (Enum.TryParse<LivePreviewTransportMode>(saved.TransportMode, ignoreCase: true, out var parsedMode))
+                {
+                    initialMode = parsedMode;
+                }
+                if (TryParseHostPort(saved.UdpEndpoint, out string parsedHost, out int parsedPort))
+                {
+                    initialHost = parsedHost;
+                    initialPort = parsedPort;
+                }
+                _isLoadingSettings = true;
+                LivePreviewMode = initialMode;
+                UdpPreviewEndpoint = $"{initialHost}:{initialPort}";
+                ActiveGameId = string.IsNullOrWhiteSpace(saved.ActiveGameId) ? "creator_preview" : saved.ActiveGameId;
+                if (saved.RecentUdpEndpoints != null)
+                {
+                    _recentUdpEndpoints.AddRange(saved.RecentUdpEndpoints);
+                }
+                _isLoadingSettings = false;
+            }
+
             if (customDispatcher != null)
             {
                 _ipcClient = customDispatcher;
@@ -122,9 +160,9 @@ namespace LibreHaptics.Creator.App.ViewModels
             else
             {
                 _autoDispatcher = new AutoHapticFeedbackDispatcher(
-                    LivePreviewTransportMode.AutoShmThenUdp,
-                    LH_IpcConstants.DefaultUdpHost,
-                    LH_IpcConstants.DefaultUdpPort);
+                    initialMode,
+                    initialHost,
+                    initialPort);
                 _ipcClient = _autoDispatcher;
             }
 
@@ -241,6 +279,17 @@ namespace LibreHaptics.Creator.App.ViewModels
                 ApplyViewportBallisticsToSelectedLayer();
             };
 
+            InspectorVM.BallisticTestShotRequested += (s, e) =>
+            {
+                TriggerBallisticTestShot();
+            };
+
+            TelemetryVM.TelemetryBindingsChanged += (s, e) =>
+            {
+                TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
+                SendPreviewFrame();
+            };
+
             ViewportVM.ViewportParametersChanged += (s, e) =>
             {
                 SendPreviewFrame();
@@ -344,6 +393,8 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnLivePreviewModeChanged(LivePreviewTransportMode value)
         {
             OnPropertyChanged(nameof(IsUdpEndpointEditable));
+            if (_isLoadingSettings) return;
+            PersistPreviewSettings();
             if (_autoDispatcher == null) return;
 
             IsIpcConnected = _autoDispatcher.SetMode(value);
@@ -352,8 +403,149 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         partial void OnUdpPreviewEndpointChanged(string value)
         {
-            if (_autoDispatcher == null) return;
-            ApplyUdpEndpointInternal(value, reportInvalid: false);
+            if (_isLoadingSettings) return;
+            if (_autoDispatcher == null)
+            {
+                if (TryParseHostPort(value, out _, out _)) PersistPreviewSettings();
+                return;
+            }
+            if (ApplyUdpEndpointInternal(value, reportInvalid: false))
+            {
+                PersistPreviewSettings();
+            }
+        }
+
+        partial void OnActiveGameIdChanged(string value)
+        {
+            if (_isLoadingSettings) return;
+            PersistPreviewSettings();
+        }
+
+        private void PersistPreviewSettings()
+        {
+            if (!_persistSettings) return;
+            string endpoint = TryParseHostPort(UdpPreviewEndpoint, out string h, out int p)
+                ? $"{h}:{p}"
+                : $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}";
+            if (!_recentUdpEndpoints.Contains(endpoint, StringComparer.OrdinalIgnoreCase))
+            {
+                _recentUdpEndpoints.Insert(0, endpoint);
+                if (_recentUdpEndpoints.Count > 8)
+                    _recentUdpEndpoints.RemoveRange(8, _recentUdpEndpoints.Count - 8);
+            }
+            AppSettingsStore.SavePreviewSettings(new PreviewSettings(
+                LivePreviewMode.ToString(),
+                endpoint,
+                string.IsNullOrWhiteSpace(ActiveGameId) ? "creator_preview" : ActiveGameId.Trim(),
+                _recentUdpEndpoints));
+        }
+
+        [RelayCommand]
+        public void ApplyLocalhostUdpPreset()
+        {
+            UdpPreviewEndpoint = $"{LH_IpcConstants.DefaultUdpHost}:{LH_IpcConstants.DefaultUdpPort}";
+            if (LivePreviewMode == LivePreviewTransportMode.ShmOnly)
+            {
+                LivePreviewMode = LivePreviewTransportMode.AutoShmThenUdp;
+            }
+            ReconnectLivePreview();
+        }
+
+        [RelayCommand]
+        public void SendSetActiveGame(string? gameIdOverride = null)
+        {
+            string targetId = string.IsNullOrWhiteSpace(gameIdOverride) ? ActiveGameId : gameIdOverride.Trim();
+            if (string.IsNullOrWhiteSpace(targetId)) targetId = "creator_preview";
+            ActiveGameId = targetId;
+
+            if (!_ipcClient.IsConnected)
+            {
+                IsIpcConnected = _ipcClient.TryConnect();
+            }
+            if (!_ipcClient.IsConnected)
+            {
+                StatusMessage = L10n.Get("msg.ipc_standalone");
+                return;
+            }
+
+            var pkt = SafeHapticIpcClient.CreateSetActiveGamePacket(targetId);
+            bool sent = _ipcClient.SendPacket(in pkt);
+            StatusMessage = sent
+                ? string.Format(L10n.Get("msg.preview_game_sent"), targetId)
+                : L10n.Get("msg.ipc_standalone");
+        }
+
+        [RelayCommand]
+        public void StopCurrentEffectHash()
+        {
+            string effectId = InspectorVM.EffectId;
+            if (string.IsNullOrWhiteSpace(effectId)) return;
+            uint hash = LH_EffectHash.ComputeFnv1a32(effectId);
+
+            if (!_ipcClient.IsConnected)
+            {
+                IsIpcConnected = _ipcClient.TryConnect();
+            }
+            if (!_ipcClient.IsConnected)
+            {
+                StatusMessage = L10n.Get("msg.ipc_standalone");
+                return;
+            }
+
+            var stopPkt = LH_EventPacket.CreateStopByHash(hash, asControlPacket: false);
+            bool sent = _ipcClient.SendPacket(in stopPkt);
+            StatusMessage = sent
+                ? string.Format(L10n.Get("msg.preview_stop_hash_sent"), effectId, hash)
+                : L10n.Get("msg.ipc_standalone");
+        }
+
+        [RelayCommand]
+        public void TriggerBallisticTestShot()
+        {
+            if (IsEmergencyStopped)
+            {
+                StatusMessage = L10n.Get("msg.killswitch");
+                return;
+            }
+
+            var entry = ViewportVM.GetHitPosition();
+            var exitDir = InspectorVM.HasBallisticPenetration
+                ? new System.Numerics.Vector3(InspectorVM.ExitDirX, InspectorVM.ExitDirY, InspectorVM.ExitDirZ)
+                : (ViewportVM.HasBallisticSolution
+                    ? ViewportVM.LastBallisticDirection
+                    : new System.Numerics.Vector3(0f, 0f, -1f));
+            float depth = InspectorVM.PenetrationDepth > 0.001f
+                ? Math.Clamp(InspectorVM.PenetrationDepth, 0.01f, 1.0f)
+                : (ViewportVM.HasBallisticSolution && ViewportVM.LastBallisticNormalizedDepth > 0.001f
+                    ? ViewportVM.LastBallisticNormalizedDepth
+                    : 0.75f);
+            float exitEnergy = Math.Clamp(InspectorVM.Intensity > 0.01f ? InspectorVM.Intensity : 0.9f, 0.1f, 1.5f);
+            float spread = Math.Clamp(ViewportVM.SpreadRadius, 0.01f, 2.50f);
+            var zone = new LibreHaptics.Common.Coordinates.TcsVector3(entry.X, entry.Y, entry.Z).DetermineZoneHint();
+
+            if (!_ipcClient.IsConnected)
+            {
+                IsIpcConnected = _ipcClient.TryConnect();
+            }
+            if (!_ipcClient.IsConnected)
+            {
+                StatusMessage = L10n.Get("msg.ipc_standalone");
+                return;
+            }
+
+            var pkt = LH_EventPacket.CreatePenetration(
+                entry,
+                exitDir,
+                depth,
+                exitEnergy,
+                spread,
+                bus: LH_BusID.CriticalImpact,
+                zone: zone,
+                flags: LH_Flags.BypassLimiter | LH_Flags.ActiveBraking | LH_Flags.SuppressEms);
+            bool sent = _ipcClient.SendPacket(in pkt);
+            StatusMessage = sent
+                ? string.Format(L10n.Get("msg.ballistic_shot_sent"), depth, exitEnergy)
+                : L10n.Get("msg.ipc_standalone");
         }
 
         [RelayCommand]
@@ -484,6 +676,8 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 ok = _shmDirectClient.TryGetTelemetry(out tel);
             }
+
+            ShmDroppedPackets = _autoDispatcher?.ShmDroppedPackets ?? _shmDirectClient?.DroppedPackets ?? 0;
 
             if (ok && ShmTelemetryFormatter.IsPopulated(in tel))
             {
@@ -1843,8 +2037,12 @@ namespace LibreHaptics.Creator.App.ViewModels
             _currentProject = LhfxProjectDocument.CreateDefault();
             _currentFilePath = null;
             _lastOpenedLhfxPath = null;
+            TimelineVM.RemoveAudioTrack();
             TimelineVM.LoadLayers(_currentProject.Asset.Layers);
             InspectorVM.BindAssetMetadata(_currentProject.Asset);
+            ViewportVM.TrajectoryPoints.Clear();
+            ViewportVM.ApplyCameraSettings(_currentProject.Camera);
+            TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
             WindowTitle = L10n.Get("app.title_new");
             StatusMessage = L10n.Get("msg.project_new");
         }
@@ -1854,8 +2052,25 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             try
             {
-                string targetPath = filePath ?? _currentFilePath ?? Path.Combine(Directory.GetCurrentDirectory(), "ProjektHaptyczny.lhfxproj");
+                string targetPath = filePath ?? _currentFilePath ?? Path.Combine(Directory.GetCurrentDirectory(), "HapticProject.lhfxproj");
                 _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
+                _currentProject.SyncSpatialFromTrajectory(
+                    ViewportVM.TrajectoryPoints,
+                    ViewportVM.GetHitPosition(),
+                    ViewportVM.SpreadRadius,
+                    pathDurationMs: 180.0f,
+                    inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
+                _currentProject.Camera = ViewportVM.ExportCameraSettings();
+                _currentProject.TempoBpm = TimelineVM.TempoBpm;
+                _currentProject.SnapIntervalMs = TimelineVM.GetSnapIntervalMs();
+                _currentProject.LoopEnabled = TimelineVM.IsLooping;
+                _currentProject.LoopStartMs = TimelineVM.LoopStartMs;
+                _currentProject.LoopEndMs = TimelineVM.LoopEndMs;
+                _currentProject.AudioReference = new AudioReferenceTrack
+                {
+                    FilePath = TimelineVM.HasAudioTrack ? TimelineVM.AudioFilePath : null
+                };
                 _currentProject.SaveToFile(targetPath);
                 _currentFilePath = targetPath;
 
@@ -1884,6 +2099,26 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _lastOpenedLhfxPath = null;
                 TimelineVM.LoadLayers(_currentProject.Asset.Layers);
                 InspectorVM.BindAssetMetadata(_currentProject.Asset);
+                RestoreSpatialFromAsset(_currentProject.Asset);
+                ViewportVM.ApplyCameraSettings(_currentProject.Camera);
+
+                TimelineVM.TempoBpm = Math.Clamp(_currentProject.TempoBpm, 20.0f, 300.0f);
+                TimelineVM.SetSnapIntervalMs(_currentProject.SnapIntervalMs);
+                TimelineVM.IsLooping = _currentProject.LoopEnabled;
+                TimelineVM.LoopStartMs = Math.Max(0.0f, _currentProject.LoopStartMs);
+                TimelineVM.LoopEndMs = Math.Max(TimelineVM.LoopStartMs + 10.0f, _currentProject.LoopEndMs);
+
+                if (!string.IsNullOrWhiteSpace(_currentProject.AudioReference?.FilePath) &&
+                    File.Exists(_currentProject.AudioReference.FilePath))
+                {
+                    TimelineVM.LoadAudioFile(_currentProject.AudioReference.FilePath);
+                }
+                else
+                {
+                    TimelineVM.RemoveAudioTrack();
+                }
+
+                TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
 
                 WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(filePath)}]";
                 StatusMessage = string.Format(L10n.Get("msg.project_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
@@ -1892,6 +2127,26 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 StatusMessage = string.Format(L10n.Get("msg.project_open_error"), ex.Message);
             }
+        }
+
+        private void RestoreSpatialFromAsset(LhfxAsset asset)
+        {
+            ViewportVM.TrajectoryPoints.Clear();
+            if (asset.Spatial?.Keyframes is { Count: >= 2 } kfs)
+            {
+                foreach (var kf in kfs)
+                {
+                    ViewportVM.TrajectoryPoints.Add(new System.Numerics.Vector3(kf.Position.X, kf.Position.Y, kf.Position.Z));
+                }
+                ViewportVM.ShowSplineTrajectory = true;
+                ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z));
+            }
+            else if (asset.Spatial?.DefaultPosition is { } pos)
+            {
+                ViewportVM.SetHitPosition(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z));
+            }
+
+            ViewportVM.SpreadRadius = Math.Clamp(asset.Spatial?.SpreadRadius ?? 0.08f, 0.01f, 2.50f);
         }
 
         [RelayCommand]
@@ -1912,23 +2167,8 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                 TimelineVM.LoadLayers(_currentProject.Asset.Layers);
                 InspectorVM.BindAssetMetadata(_currentProject.Asset);
-
-                ViewportVM.TrajectoryPoints.Clear();
-                if (asset.Spatial?.Keyframes is { Count: >= 2 } kfs)
-                {
-                    foreach (var kf in kfs)
-                    {
-                        ViewportVM.TrajectoryPoints.Add(new System.Numerics.Vector3(kf.Position.X, kf.Position.Y, kf.Position.Z));
-                    }
-                    ViewportVM.ShowSplineTrajectory = true;
-                    ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z));
-                }
-                else if (asset.Spatial?.DefaultPosition is { } pos)
-                {
-                    ViewportVM.SetHitPosition(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z));
-                }
-
-                ViewportVM.SpreadRadius = Math.Clamp(asset.Spatial?.SpreadRadius ?? 0.08f, 0.01f, 2.50f);
+                RestoreSpatialFromAsset(asset);
+                TelemetryVM.LoadBindingsFromAsset(asset);
 
                 if (asset.TelemetryBindings != null &&
                     asset.TelemetryBindings.TryGetValue("dynamic_energy", out string? expr) &&
@@ -1960,6 +2200,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             try
             {
                 _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                 bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
                 _currentProject.SyncSpatialFromTrajectory(
                     ViewportVM.TrajectoryPoints,
@@ -1992,6 +2233,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 try
                 {
                     _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
+                    TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                     bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
                     _currentProject.SyncSpatialFromTrajectory(
                         ViewportVM.TrajectoryPoints,
@@ -2011,7 +2253,8 @@ namespace LibreHaptics.Creator.App.ViewModels
                         Author = "LibreHaptics Creator",
                         Description = "Distribution pack generated by LibreHaptics Creator",
                         TargetGameId = "generic",
-                        SupportedHardware = ["bhaptics_x40", "bhaptics_x16", "owo_skin"]
+                        MinLhVersion = "1.1",
+                        SupportedHardware = ["truegear_vest", "bhaptics_x40", "bhaptics_x16", "bhaptics_tactosy_arms", "owo_skin"]
                     };
 
                     string sha256 = LhfxPackBundler.CreatePack(tempDir, outputPackPath, manifest);
@@ -2049,6 +2292,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _currentProject.Asset = asset;
                 TimelineVM.LoadLayers(asset.Layers);
                 InspectorVM.BindAssetMetadata(asset);
+                TelemetryVM.LoadBindingsFromAsset(asset);
                 StatusMessage = string.Format(L10n.Get("msg.tact_imported"), Path.GetFileName(filePath), asset.Layers.Count);
             }
             catch (Exception ex)
@@ -2075,6 +2319,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _currentProject.Asset = asset;
                 TimelineVM.LoadLayers(asset.Layers);
                 InspectorVM.BindAssetMetadata(asset);
+                TelemetryVM.LoadBindingsFromAsset(asset);
                 StatusMessage = string.Format(L10n.Get("msg.owo_imported"), Path.GetFileName(filePath), asset.Layers.Count);
             }
             catch (Exception ex)
@@ -2101,6 +2346,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _currentProject.Asset = asset;
                 TimelineVM.LoadLayers(asset.Layers);
                 InspectorVM.BindAssetMetadata(asset);
+                TelemetryVM.LoadBindingsFromAsset(asset);
                 StatusMessage = string.Format(L10n.Get("msg.truegear_imported"), Path.GetFileName(filePath), asset.Layers.Count);
             }
             catch (Exception ex)

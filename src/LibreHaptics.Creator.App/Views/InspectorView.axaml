@@ -210,10 +210,11 @@
                     <!-- C.2 Ballistic Penetration -->
                     <Border Background="#15171D" BorderBrush="#262A35" BorderThickness="1" CornerRadius="4" Padding="7,6" Margin="0,6,0,0">
                         <StackPanel Spacing="4">
-                            <Grid ColumnDefinitions="*,Auto,4,Auto">
+                            <Grid ColumnDefinitions="*,Auto,4,Auto,4,Auto">
                                 <TextBlock Grid.Column="0" Text="{Binding [inspector.section_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#FFD600" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <Button Grid.Column="1" Content="{Binding [inspector.btn_apply_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyBallisticsFromViewportCommand}" ToolTip.Tip="tip.inspector_ballistics_apply" Background="#263140" BorderBrush="#49607A" Foreground="#E4EEF8" Padding="6,2" FontSize="10"/>
-                                <Button Grid.Column="3" Content="{Binding [inspector.btn_clear_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ClearBallisticsCommand}" IsVisible="{Binding HasBallisticPenetration}" ToolTip.Tip="tip.inspector_ballistics_clear" Background="#2B1C20" BorderBrush="#75333E" Foreground="#FF8A8A" Padding="6,2" FontSize="10"/>
+                                <Button Grid.Column="3" Content="{Binding [inspector.btn_test_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding FireBallisticTestShotCommand}" ToolTip.Tip="tip.inspector_ballistics_test" Background="#102530" BorderBrush="#264C62" Foreground="#00E5FF" Padding="6,2" FontSize="10"/>
+                                <Button Grid.Column="5" Content="{Binding [inspector.btn_clear_ballistics], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ClearBallisticsCommand}" IsVisible="{Binding HasBallisticPenetration}" ToolTip.Tip="tip.inspector_ballistics_clear" Background="#2B1C20" BorderBrush="#75333E" Foreground="#FF8A8A" Padding="6,2" FontSize="10"/>
                             </Grid>
                             <Grid ColumnDefinitions="*,Auto">
                                 <TextBlock Grid.Column="0" Text="{Binding [inspector.penetration_depth], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="10.5"/>

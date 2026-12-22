@@ -163,6 +163,60 @@
                 </StackPanel>
             </Expander>
 
+            <!-- 6. Full LHFX v1.1 telemetry_bindings Editor -->
+            <Expander IsExpanded="False">
+                <Expander.Header>
+                    <TextBlock Text="{Binding [telemetry.section_bindings], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#00E5FF" FontWeight="SemiBold" FontSize="11"/>
+                </Expander.Header>
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                    <TextBox Text="{Binding NewBindingKey}"
+                             PlaceholderText="layers.primary_kinetic.intensity"
+                             ToolTip.Tip="tip.telemetry_bindings_key"
+                             FontFamily="Consolas, monospace" FontSize="10.5"
+                             Background="#101218" Foreground="#E4EEF8"/>
+                    <Grid ColumnDefinitions="*,6,Auto">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding NewBindingExpression}"
+                                 PlaceholderText="Clamp($energy * 0.9, 0.0, 1.5)"
+                                 ToolTip.Tip="tip.telemetry_bindings_expr"
+                                 FontFamily="Consolas, monospace" FontSize="10.5"
+                                 Background="#101218" Foreground="#00E5FF"/>
+                        <Button Grid.Column="2"
+                                Content="{Binding [telemetry.bindings_add], Source={x:Static loc:LocalizationService.Instance}}"
+                                Command="{Binding AddOrUpdateBindingCommand}"
+                                ToolTip.Tip="tip.telemetry_bindings_add"
+                                Background="#102530" BorderBrush="#264C62" Foreground="#E4EEF8"
+                                FontSize="10.5" Padding="8,4"/>
+                    </Grid>
+                    <TextBlock Text="{Binding NewBindingValidationMessage}"
+                               IsVisible="{Binding NewBindingValidationMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                               Foreground="{Binding IsNewBindingValid, Converter={StaticResource BoolToValidationBrush}}"
+                               FontSize="10" TextWrapping="Wrap"/>
+
+                    <ItemsControl ItemsSource="{Binding TelemetryBindings}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:TelemetryBindingEntry">
+                                <Border Background="#15171D" BorderBrush="#262A35" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,4">
+                                    <StackPanel Spacing="3">
+                                        <Grid ColumnDefinitions="*,Auto,6,Auto">
+                                            <TextBlock Grid.Column="0" Text="{Binding Key}" Foreground="#C5CCD9" FontFamily="Consolas, monospace" FontSize="10" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding EvaluatedValue, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="3" Content="×" Command="{Binding RemoveCommand}" ToolTip.Tip="tip.telemetry_bindings_remove"
+                                                    Background="#2B1C20" BorderBrush="#75333E" Foreground="#FF8A8A" Padding="5,1" FontSize="10"/>
+                                        </Grid>
+                                        <TextBox Text="{Binding Expression}" FontFamily="Consolas, monospace" FontSize="10" Background="#0E1014" Foreground="#00E5FF" Padding="4,2" MinHeight="22"/>
+                                        <TextBlock Text="{Binding ValidationMessage}"
+                                                   IsVisible="{Binding !IsValid}"
+                                                   Foreground="#FF5252" FontSize="9.5" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Expander>
+
         </StackPanel>
     </ScrollViewer>
 </UserControl>

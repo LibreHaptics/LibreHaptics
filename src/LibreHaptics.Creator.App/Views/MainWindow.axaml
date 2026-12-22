@@ -66,6 +66,11 @@
                         <MenuItem Header="{Binding [preview.mode_auto], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="AutoShmThenUdp" ToolTip.Tip="tip.preview_transport_mode" />
                         <MenuItem Header="{Binding [preview.mode_shm], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="ShmOnly" ToolTip.Tip="tip.preview_transport_mode" />
                         <MenuItem Header="{Binding [preview.mode_udp], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="UdpOnly" ToolTip.Tip="tip.preview_transport_mode" />
+                        <Separator/>
+                        <MenuItem Header="{Binding [menu.preview_ballistic_shot], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TriggerBallisticTestShotCommand}" ToolTip.Tip="tip.menu.preview_ballistic_shot" />
+                        <MenuItem Header="{Binding [menu.preview_set_game], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SendSetActiveGameCommand}" ToolTip.Tip="tip.menu.preview_set_game" />
+                        <MenuItem Header="{Binding [menu.preview_stop_hash], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding StopCurrentEffectHashCommand}" ToolTip.Tip="tip.menu.preview_stop_hash" />
+                        <MenuItem Header="{Binding [menu.preview_udp_localhost], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ApplyLocalhostUdpPresetCommand}" ToolTip.Tip="tip.menu.preview_udp_localhost" />
                     </MenuItem>
                     <MenuItem Header="{Binding [menu.help], Source={x:Static loc:LocalizationService.Instance}}">
                         <MenuItem x:Name="MenuHelp" Header="{Binding [menu.help_open], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.help_open" />

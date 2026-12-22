@@ -13,20 +13,90 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using LibreHaptics.Common.ABI;
 using LibreHaptics.Core.LHFX.Compiler;
+using LibreHaptics.Core.LHFX.Models;
 using LibreHaptics.Creator.App.Localization;
 
 namespace LibreHaptics.Creator.App.ViewModels
 {
+    /// <summary>
+    /// Editable key-formula pair persisted in <see cref="LhfxAsset.TelemetryBindings"/>.
+    /// </summary>
+    public sealed partial class TelemetryBindingEntry : ViewModelBase
+    {
+        private readonly Action<TelemetryBindingEntry>? _onChanged;
+        private readonly Action<TelemetryBindingEntry>? _onRemove;
+        private bool _suppressCallbacks;
+
+        public TelemetryBindingEntry(
+            string key,
+            string expression,
+            Action<TelemetryBindingEntry>? onChanged = null,
+            Action<TelemetryBindingEntry>? onRemove = null)
+        {
+            _suppressCallbacks = true;
+            _key = key;
+            _expression = expression;
+            _onChanged = onChanged;
+            _onRemove = onRemove;
+            _suppressCallbacks = false;
+        }
+
+        [ObservableProperty]
+        private string _key = string.Empty;
+
+        [ObservableProperty]
+        private string _expression = string.Empty;
+
+        [ObservableProperty]
+        private bool _isValid = true;
+
+        [ObservableProperty]
+        private string _validationMessage = string.Empty;
+
+        [ObservableProperty]
+        private float _evaluatedValue;
+
+        partial void OnKeyChanged(string value)
+        {
+            if (!_suppressCallbacks) _onChanged?.Invoke(this);
+        }
+
+        partial void OnExpressionChanged(string value)
+        {
+            if (!_suppressCallbacks) _onChanged?.Invoke(this);
+        }
+
+        [RelayCommand]
+        public void Remove() => _onRemove?.Invoke(this);
+    }
+
     public sealed partial class TelemetrySimulatorViewModel : ViewModelBase
     {
         private readonly TelemetryContext _context = new();
         private readonly FastFormulaCompiler _compiler = new();
         private readonly Dictionary<string, CompiledFormula> _compiledFormulas = new();
+        private readonly Dictionary<string, CompiledFormula> _compiledBindings = new(StringComparer.OrdinalIgnoreCase);
         private readonly DispatcherTimer _sweepTimer;
+        private bool _isLoadingBindings;
 
         private float _sweepPhase = 0.0f;
 
         public event EventHandler<TelemetryContext>? TelemetryChanged;
+        public event EventHandler? TelemetryBindingsChanged;
+
+        public ObservableCollection<TelemetryBindingEntry> TelemetryBindings { get; } = new();
+
+        [ObservableProperty]
+        private string _newBindingKey = "layers.primary_kinetic.intensity";
+
+        [ObservableProperty]
+        private string _newBindingExpression = "Clamp($energy * 0.9, 0.0, 1.5)";
+
+        [ObservableProperty]
+        private string _newBindingValidationMessage = string.Empty;
+
+        [ObservableProperty]
+        private bool _isNewBindingValid = true;
 
         [ObservableProperty]
         private float _playerHp = 20.0f;
@@ -186,8 +256,254 @@ namespace LibreHaptics.Creator.App.ViewModels
             if (_compiledFormulas.TryGetValue("freq", out var fFreq))
                 CalculatedFreq = fFreq.Evaluate(_context);
 
+            EvaluateTelemetryBindings();
+
             UpdateResponseCurve();
             TelemetryChanged?.Invoke(this, _context);
+        }
+
+        private void EvaluateTelemetryBindings()
+        {
+            if (TelemetryBindings.Count == 0) return;
+
+            foreach (var entry in TelemetryBindings)
+            {
+                string key = entry.Key?.Trim().TrimStart('$') ?? string.Empty;
+                if (string.IsNullOrEmpty(key) || string.IsNullOrWhiteSpace(entry.Expression))
+                {
+                    entry.EvaluatedValue = 0f;
+                    continue;
+                }
+
+                if (_compiledBindings.TryGetValue(key, out var compiled))
+                {
+                    float val = compiled.Evaluate(_context);
+                    if (float.IsFinite(val))
+                    {
+                        entry.EvaluatedValue = val;
+                        _context.SetVariable(key, val);
+                    }
+                    else
+                    {
+                        entry.EvaluatedValue = 0f;
+                    }
+                }
+            }
+        }
+
+        private void RecompileBindingEntry(TelemetryBindingEntry entry, bool notify)
+        {
+            string key = entry.Key?.Trim().TrimStart('$') ?? string.Empty;
+            string expr = entry.Expression?.Trim() ?? string.Empty;
+
+            if (string.IsNullOrEmpty(key))
+            {
+                entry.IsValid = false;
+                entry.ValidationMessage = L10n.Get("telemetry.binding_key_required");
+                return;
+            }
+            if (string.IsNullOrEmpty(expr))
+            {
+                entry.IsValid = false;
+                entry.ValidationMessage = L10n.Get("telemetry.binding_expr_required");
+                _compiledBindings.Remove(key);
+                return;
+            }
+
+            try
+            {
+                var compiled = _compiler.Compile(expr);
+                entry.IsValid = true;
+                entry.ValidationMessage = L10n.Get("telemetry.formula_ok");
+                RebuildCompiledBindingsMap();
+                if (notify && !_isLoadingBindings)
+                {
+                    if (string.Equals(key, "dynamic_energy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CustomFormulaInput = expr;
+                    }
+                    EvaluateAll();
+                    TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
+                }
+                else
+                {
+                    _ = compiled;
+                }
+            }
+            catch (Exception ex)
+            {
+                entry.IsValid = false;
+                entry.ValidationMessage = ex.Message;
+                _compiledBindings.Remove(key);
+            }
+        }
+
+        private void RebuildCompiledBindingsMap()
+        {
+            _compiledBindings.Clear();
+            foreach (var entry in TelemetryBindings)
+            {
+                string key = entry.Key?.Trim().TrimStart('$') ?? string.Empty;
+                string expr = entry.Expression?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(expr)) continue;
+                try
+                {
+                    _compiledBindings[key] = _compiler.Compile(expr);
+                    entry.IsValid = true;
+                    entry.ValidationMessage = L10n.Get("telemetry.formula_ok");
+                }
+                catch (Exception ex)
+                {
+                    entry.IsValid = false;
+                    entry.ValidationMessage = ex.Message;
+                }
+            }
+        }
+
+        [RelayCommand]
+        public void AddOrUpdateBinding()
+        {
+            string key = NewBindingKey?.Trim() ?? string.Empty;
+            string expr = NewBindingExpression?.Trim() ?? string.Empty;
+
+            if (string.IsNullOrEmpty(key))
+            {
+                IsNewBindingValid = false;
+                NewBindingValidationMessage = L10n.Get("telemetry.binding_key_required");
+                return;
+            }
+            if (string.IsNullOrEmpty(expr))
+            {
+                IsNewBindingValid = false;
+                NewBindingValidationMessage = L10n.Get("telemetry.binding_expr_required");
+                return;
+            }
+
+            try
+            {
+                _ = _compiler.Compile(expr);
+            }
+            catch (Exception ex)
+            {
+                IsNewBindingValid = false;
+                NewBindingValidationMessage = ex.Message;
+                return;
+            }
+
+            IsNewBindingValid = true;
+            NewBindingValidationMessage = L10n.Get("telemetry.formula_ok");
+
+            TelemetryBindingEntry? existing = null;
+            foreach (var item in TelemetryBindings)
+            {
+                if (string.Equals(item.Key?.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing = item;
+                    break;
+                }
+            }
+
+            _isLoadingBindings = true;
+            try
+            {
+                if (existing != null)
+                {
+                    existing.Key = key;
+                    existing.Expression = expr;
+                }
+                else
+                {
+                    TelemetryBindings.Add(new TelemetryBindingEntry(
+                        key,
+                        expr,
+                        onChanged: e => RecompileBindingEntry(e, notify: true),
+                        onRemove: RemoveBinding));
+                }
+
+                RebuildCompiledBindingsMap();
+            }
+            finally
+            {
+                _isLoadingBindings = false;
+            }
+
+            if (string.Equals(key.TrimStart('$'), "dynamic_energy", StringComparison.OrdinalIgnoreCase))
+            {
+                CustomFormulaInput = expr;
+            }
+
+            EvaluateAll();
+            TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        [RelayCommand]
+        public void RemoveBinding(TelemetryBindingEntry? entry)
+        {
+            if (entry == null) return;
+            if (TelemetryBindings.Remove(entry))
+            {
+                RebuildCompiledBindingsMap();
+                EvaluateAll();
+                if (!_isLoadingBindings)
+                {
+                    TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        public void LoadBindingsFromAsset(LhfxAsset? asset)
+        {
+            _isLoadingBindings = true;
+            try
+            {
+                TelemetryBindings.Clear();
+                _compiledBindings.Clear();
+                IsNewBindingValid = true;
+                NewBindingValidationMessage = string.Empty;
+
+                if (asset?.TelemetryBindings != null)
+                {
+                    foreach (var kv in asset.TelemetryBindings)
+                    {
+                        if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                        var entry = new TelemetryBindingEntry(
+                            kv.Key.Trim(),
+                            kv.Value ?? string.Empty,
+                            onChanged: e => RecompileBindingEntry(e, notify: true),
+                            onRemove: RemoveBinding);
+                        TelemetryBindings.Add(entry);
+                    }
+                }
+
+                RebuildCompiledBindingsMap();
+            }
+            finally
+            {
+                _isLoadingBindings = false;
+            }
+
+            EvaluateAll();
+        }
+
+        public void SyncBindingsToAsset(LhfxAsset? asset)
+        {
+            if (asset == null) return;
+            if (TelemetryBindings.Count == 0)
+            {
+                asset.TelemetryBindings = null;
+                return;
+            }
+
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in TelemetryBindings)
+            {
+                string key = entry.Key?.Trim() ?? string.Empty;
+                string expr = entry.Expression?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(key) || string.IsNullOrEmpty(expr) || !entry.IsValid) continue;
+                map[key] = expr;
+            }
+
+            asset.TelemetryBindings = map.Count > 0 ? map : null;
         }
 
         private void ValidateAndCompileFormula(string formulaText)

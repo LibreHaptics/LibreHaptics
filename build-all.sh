@@ -4,7 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 DESKTOP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Player.Desktop/LibreHaptics.Player.Desktop.csproj"
 QUEST_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
+CREATOR_APP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
+CREATOR_TOOL_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
+CREATOR_MCP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
 TESTS_CSPROJ="$SCRIPT_DIR/tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj"
+CREATOR_SLN="$SCRIPT_DIR/LibreHapticsCreator.sln"
 
 CONFIGURATION="Release"
 OUT_DIR="$SCRIPT_DIR/dist"
@@ -12,6 +16,7 @@ SKIP_TESTS=false
 SKIP_LINUX=false
 SKIP_WINDOWS=false
 SKIP_QUEST=false
+SKIP_CREATOR=false
 SKIP_APPIMAGE=false
 DOWNLOAD_APPIMAGETOOL=false
 REQUIRE_APPIMAGE=false
@@ -31,6 +36,7 @@ Options:
       --skip-linux              Skip Linux .tar.gz / .AppImage build
       --skip-windows            Skip Windows portable .zip cross-build
       --skip-quest              Skip Meta Quest ARM64 APK build
+      --skip-creator            Skip LibreHaptics Creator build and tests
       --skip-appimage           Pass --skip-appimage to build-linux.sh
       --download-appimagetool   Pass --download-appimagetool to build-linux.sh
       --require-appimage        Pass --require-appimage to build-linux.sh
@@ -65,6 +71,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_QUEST=true
       shift
       ;;
+    --skip-creator)
+      SKIP_CREATOR=true
+      shift
+      ;;
     --skip-appimage)
       SKIP_APPIMAGE=true
       shift
@@ -93,7 +103,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-VERSIONS_OUT="$(python3 - "$DESKTOP_CSPROJ" "$QUEST_CSPROJ" <<'PY'
+VERSIONS_OUT="$(python3 - "$DESKTOP_CSPROJ" "$QUEST_CSPROJ" "$CREATOR_APP_CSPROJ" "$CREATOR_TOOL_CSPROJ" "$CREATOR_MCP_CSPROJ" <<'PY'
 import sys, xml.etree.ElementTree as ET
 def read_tag(path, tag):
     root = ET.parse(path).getroot()
@@ -101,10 +111,13 @@ def read_tag(path, tag):
     return el.text.strip() if el is not None and el.text else ""
 d_ver = read_tag(sys.argv[1], "Version")
 q_ver = read_tag(sys.argv[2], "ApplicationDisplayVersion")
-if not d_ver or not q_ver:
-    sys.exit(f"Missing version tag (Desktop='{d_ver}', Quest='{q_ver}')")
-if d_ver != q_ver:
-    sys.exit(f"Version mismatch: Desktop <Version>='{d_ver}' != Quest <ApplicationDisplayVersion>='{q_ver}'")
+ca_ver = read_tag(sys.argv[3], "Version")
+ct_ver = read_tag(sys.argv[4], "Version")
+cm_ver = read_tag(sys.argv[5], "Version")
+if not all((d_ver, q_ver, ca_ver, ct_ver, cm_ver)):
+    sys.exit(f"Missing version tag (Desktop='{d_ver}', Quest='{q_ver}', CreatorApp='{ca_ver}', Tool='{ct_ver}', Mcp='{cm_ver}')")
+if not (d_ver == q_ver == ca_ver == ct_ver == cm_ver):
+    sys.exit(f"Version mismatch (Desktop='{d_ver}', Quest='{q_ver}', CreatorApp='{ca_ver}', Tool='{ct_ver}', Mcp='{cm_ver}')")
 print(d_ver)
 PY
 )"
@@ -120,8 +133,12 @@ echo "Output dir    : $OUT_DIR"
 echo ""
 
 if [[ "$SKIP_TESTS" == "false" ]]; then
-  echo ">>> Running unit tests..."
+  echo ">>> Running Player unit tests..."
   dotnet test "$TESTS_CSPROJ" -c "$CONFIGURATION" -p:ProduceReferenceAssembly=false --nologo
+  if [[ "$SKIP_CREATOR" == "false" ]]; then
+    echo ">>> Running Creator unit tests..."
+    dotnet test "$CREATOR_SLN" -c "$CONFIGURATION" --nologo
+  fi
   echo ""
 fi
 
@@ -140,6 +157,21 @@ if [[ "$SKIP_WINDOWS" == "false" ]]; then
   echo ">>> Building Windows portable zip..."
   bash "$SCRIPT_DIR/build-windows.sh" -c "$CONFIGURATION" -r win-x64 -o "$OUT_DIR"
   echo ""
+fi
+
+if [[ "$SKIP_CREATOR" == "false" ]]; then
+  if [[ "$SKIP_LINUX" == "false" ]]; then
+    echo ">>> Building LibreHaptics Creator Linux package..."
+    CREATOR_LINUX_ARGS=(-c "$CONFIGURATION" -r linux-x64 -o "$OUT_DIR")
+    [[ "$SMOKE_TEST" == "true" ]] && CREATOR_LINUX_ARGS+=(--smoke-test)
+    bash "$SCRIPT_DIR/build-creator-linux.sh" "${CREATOR_LINUX_ARGS[@]}"
+    echo ""
+  fi
+  if [[ "$SKIP_WINDOWS" == "false" ]]; then
+    echo ">>> Building LibreHaptics Creator Windows portable zip..."
+    bash "$SCRIPT_DIR/build-creator-windows.sh" -c "$CONFIGURATION" -r win-x64 -o "$OUT_DIR"
+    echo ""
+  fi
 fi
 
 if [[ "$SKIP_QUEST" == "false" ]]; then
@@ -166,7 +198,9 @@ fi
     "LibreHapticsPlayerLite-${VERSION}-arm64.apk" \
     "LibreHaptics-${VERSION}-x86_64.AppImage" \
     "LibreHaptics-${VERSION}-linux-x64.tar.gz" \
-    "LibreHaptics-${VERSION}-win-x64.zip"; do
+    "LibreHaptics-${VERSION}-win-x64.zip" \
+    "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz" \
+    "LibreHapticsCreator-${VERSION}-win-x64.zip"; do
     [[ -f "$f" ]] && ARTIFACTS+=("$f")
   done
   if [[ ${#ARTIFACTS[@]} -gt 0 ]]; then

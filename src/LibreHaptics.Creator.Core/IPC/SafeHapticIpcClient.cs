@@ -56,6 +56,7 @@ namespace LibreHaptics.Creator.Core.IPC
         private readonly System.Collections.Generic.HashSet<uint> _activeEffectHashes = new();
         private uint _ringCapacity = LH_IpcConstants.DefaultRingCapacity;
         private uint _sequence;
+        private long _droppedPackets;
         private bool _disposed;
 
         public SafeHapticIpcClient(string? customShmFilePath = null)
@@ -64,6 +65,16 @@ namespace LibreHaptics.Creator.Core.IPC
         }
 
         public bool IsConnected { get; private set; }
+        public long DroppedPackets => Interlocked.Read(ref _droppedPackets);
+
+        /// <summary>
+        /// Builds a 64-byte <see cref="LH_ControlOp.SetActiveGame"/> control packet ready for SHM/UDP dispatch.
+        /// </summary>
+        public static LH_EventPacket CreateSetActiveGamePacket(string gameId)
+        {
+            byte[] bytes = LH_EventPacket.CreateSetActiveGameControlBytes(gameId);
+            return MemoryMarshal.Read<LH_EventPacket>(bytes);
+        }
 
         public string ChannelName
         {
@@ -212,6 +223,7 @@ namespace LibreHaptics.Creator.Core.IPC
                     bool ok = WritePacketSpscUnsafe(in packetCopy, out bool headerInvalidated);
                     if (headerInvalidated)
                     {
+                        Interlocked.Increment(ref _droppedPackets);
                         IsConnected = false;
                         CleanupResources();
                         return false;
@@ -233,6 +245,7 @@ namespace LibreHaptics.Creator.Core.IPC
                 }
                 catch
                 {
+                    Interlocked.Increment(ref _droppedPackets);
                     IsConnected = false;
                     CleanupResources();
                     return false;
@@ -276,6 +289,7 @@ namespace LibreHaptics.Creator.Core.IPC
                 {
                     ref uint droppedRef = ref Unsafe.AsRef<uint>(ptr + 20);
                     Volatile.Write(ref droppedRef, unchecked(Volatile.Read(ref droppedRef) + 1u));
+                    Interlocked.Increment(ref _droppedPackets);
                     return false;
                 }
 

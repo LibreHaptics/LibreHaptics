@@ -198,6 +198,9 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private string _audioTrackName = string.Empty;
 
+        [ObservableProperty]
+        private string? _audioFilePath;
+
         /// <summary>
         /// Audio track display name; empty = msg.audio_none key in the active language.
         /// </summary>
@@ -722,6 +725,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             LoadedAudio = WavAudioDecoder.Decode(bytes);
             AudioMipmaps = new WaveformMipmaps(LoadedAudio.Samples);
 
+            AudioFilePath = filePath;
             AudioTrackName = Path.GetFileName(filePath);
             AudioDurationMs = LoadedAudio.DurationMs;
             HasAudioTrack = true;
@@ -782,6 +786,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             AudioMipmaps = null;
             HasAudioTrack = false;
             AudioTrackName = "";
+            AudioFilePath = null;
             WaveformPath = string.Empty;
         }
 
@@ -809,6 +814,19 @@ namespace LibreHaptics.Creator.App.ViewModels
                 "1/4 Beat" => (60000.0f / Math.Max(10.0f, TempoBpm)) / 4.0f,
                 "1/8 Beat" => (60000.0f / Math.Max(10.0f, TempoBpm)) / 8.0f,
                 _ => 10.0f
+            };
+        }
+
+        public void SetSnapIntervalMs(float intervalMs)
+        {
+            GridSnap = intervalMs switch
+            {
+                <= 1.5f => "1 ms",
+                <= 7.5f => "5 ms",
+                <= 17.5f => "10 ms",
+                <= 37.5f => "25 ms",
+                <= 75.0f => "50 ms",
+                _ => "100 ms"
             };
         }
 

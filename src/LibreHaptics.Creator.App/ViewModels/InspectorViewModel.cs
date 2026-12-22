@@ -48,6 +48,11 @@ namespace LibreHaptics.Creator.App.ViewModels
         /// </summary>
         public event EventHandler? ApplyViewportBallisticsRequested;
 
+        /// <summary>
+        /// Raised when the user requests a one-shot C.2 ballistic penetration test packet over live IPC.
+        /// </summary>
+        public event EventHandler? BallisticTestShotRequested;
+
         private readonly HistoryManager? _history;
         private readonly FastFormulaCompiler _formulaCompiler = new();
 
@@ -689,6 +694,12 @@ namespace LibreHaptics.Creator.App.ViewModels
         public void ApplyBallisticsFromViewport()
         {
             ApplyViewportBallisticsRequested?.Invoke(this, EventArgs.Empty);
+        }
+
+        [RelayCommand]
+        public void FireBallisticTestShot()
+        {
+            BallisticTestShotRequested?.Invoke(this, EventArgs.Empty);
         }
 
         [RelayCommand]

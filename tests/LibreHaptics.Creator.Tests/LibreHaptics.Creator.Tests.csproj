@@ -56,6 +56,7 @@
     <ProjectReference Include="..\..\src\LibreHaptics.Creator.Audio\LibreHaptics.Creator.Audio.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Creator.App\LibreHaptics.Creator.App.csproj" />
     <ProjectReference Include="..\..\src\LibreHaptics.Creator.Mcp\LibreHaptics.Creator.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\LibreHaptics.Creator.Tool\LibreHaptics.Creator.Tool.csproj" />
   </ItemGroup>
 
 </Project>

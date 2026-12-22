@@ -20,53 +20,34 @@ namespace LibreHaptics.Creator.Tool.Commands;
 /// </summary>
 internal static class ConvertCommand
 {
-    public static Task<int> Execute(string[] args)
+    public static Task<int> Execute(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        var opts = ParseOptions(args);
-        if (opts.TryGetValue("--help", out _) || opts.TryGetValue("-h", out _))
+        var opts = CliOptions.Parse(args);
+        if (opts.HasFlag("--help") || opts.HasFlag("-h"))
         {
-            Console.WriteLine("lh-tool convert --input <file|dir> --output <file.lhfxpack> [--game-id <id>] [--name <name>] [--github <url>]");
+            stdout.WriteLine("lh-tool convert --input <file|dir> --output <file.lhfxpack> [--game-id <id>] [--name <name>] [--github <url>]");
             return Task.FromResult(0);
         }
 
-        opts.TryGetValue("--input", out string? input);
-        opts.TryGetValue("--output", out string? output);
-        opts.TryGetValue("--game-id", out string? gameId);
-        opts.TryGetValue("--name", out string? name);
-        opts.TryGetValue("--github", out string? github);
+        opts.TryGet("--input", out string? input);
+        opts.TryGet("--output", out string? output);
+        opts.TryGet("--game-id", out string? gameId);
+        opts.TryGet("--name", out string? name);
+        opts.TryGet("--github", out string? github);
 
-        return Task.FromResult(Run(input ?? string.Empty, output ?? string.Empty, gameId ?? "generic", name ?? "Migrated Pack", github));
+        return Task.FromResult(Run(input ?? string.Empty, output ?? string.Empty, gameId ?? "generic", name ?? "Migrated Pack", github, stdout, stderr));
     }
 
-    private static Dictionary<string, string> ParseOptions(string[] args)
-    {
-        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < args.Length; i++)
-        {
-            string a = args[i];
-            if (a.StartsWith("--") && i + 1 < args.Length && !args[i + 1].StartsWith("--"))
-            {
-                dict[a] = args[i + 1];
-                i++;
-            }
-            else
-            {
-                dict[a] = "true";
-            }
-        }
-        return dict;
-    }
-
-    private static int Run(string input, string output, string gameId, string name, string? github)
+    private static int Run(string input, string output, string gameId, string name, string? github, TextWriter stdout, TextWriter stderr)
     {
         if (string.IsNullOrWhiteSpace(input) || !File.Exists(input) && !Directory.Exists(input))
         {
-            Console.Error.WriteLine($"Input file or directory not found: {input}");
+            stderr.WriteLine($"Input file or directory not found: {input}");
             return 1;
         }
         if (string.IsNullOrWhiteSpace(output))
         {
-            Console.Error.WriteLine("Missing output .lhfxpack path (--output).");
+            stderr.WriteLine("Missing output .lhfxpack path (--output).");
             return 1;
         }
 
@@ -105,18 +86,18 @@ internal static class ConvertCommand
                     string outFile = Path.Combine(effectsDir, asset.Metadata.Id + ".lhfx");
                     File.WriteAllText(outFile, json);
                     converted++;
-                    Console.WriteLine($"[ok] {Path.GetFileName(file)} -> {asset.Metadata.Id}.lhfx");
+                    stdout.WriteLine($"[ok] {Path.GetFileName(file)} -> {asset.Metadata.Id}.lhfx");
                 }
                 catch (Exception ex)
                 {
                     failed++;
-                    Console.Error.WriteLine($"[FAIL] {file}: {ex.Message}");
+                    stderr.WriteLine($"[FAIL] {file}: {ex.Message}");
                 }
             }
 
             if (converted == 0)
             {
-                Console.Error.WriteLine("No .tact/.owo/.eff_asset files found to convert.");
+                stderr.WriteLine("No .tact/.owo/.eff_asset files found to convert.");
                 return 1;
             }
 
@@ -131,19 +112,19 @@ internal static class ConvertCommand
                 Name = name,
                 Version = "1.0.0",
                 Author = "LH Auto-Migration",
-                Description = $"Automatic migration of .tact/.owo/.eff_asset via lh-tool",
+                Description = "Automatic migration of .tact/.owo/.eff_asset via lh-tool",
                 TargetGameId = gameId ?? "generic",
-                MinLhVersion = "1.0.0",
+                MinLhVersion = "1.1",
                 GithubRepository = github ?? string.Empty,
-                SupportedHardware = ["bhaptics_x40", "bhaptics_x16", "owo_skin", "truegear", "vcm"]
+                SupportedHardware = ["truegear_vest", "bhaptics_x40", "bhaptics_x16", "bhaptics_tactosy_arms", "owo_skin", "vcm"]
             };
 
             string sha = LhfxPackBundler.CreatePack(tempDir, output, manifest);
-            Console.WriteLine($"Done: {converted} effects, {failed} errors. SHA-256={sha}");
+            stdout.WriteLine($"Done: {converted} effects, {failed} errors. SHA-256={sha}");
             var missing = LhfxPackBundler.ValidatePackStructure(output);
             if (missing.Count > 0)
             {
-                Console.Error.WriteLine($"Incomplete pack structure: missing {string.Join(", ", missing)}");
+                stderr.WriteLine($"Incomplete pack structure: missing {string.Join(", ", missing)}");
                 return 1;
             }
             return 0;

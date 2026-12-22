@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using LibreHaptics.Creator.App.ViewModels;
+using LibreHaptics.Creator.Core.Project;
 
 namespace LibreHaptics.Creator.App.Views
 {
@@ -100,12 +101,37 @@ namespace LibreHaptics.Creator.App.Views
                 _shaderErrorHandler = (s, msg) => System.Diagnostics.Debug.WriteLine(msg);
                 Viewport3DControl.ShaderErrorRaised += _shaderErrorHandler;
 
+                vm.CaptureLiveCameraState = () => new ViewportCameraSettings
+                {
+                    YawRad = Viewport3DControl.CameraYaw,
+                    PitchRad = Viewport3DControl.CameraPitch,
+                    Distance = Viewport3DControl.CameraDistance,
+                    TargetX = Viewport3DControl.CameraTarget.X,
+                    TargetY = Viewport3DControl.CameraTarget.Y,
+                    TargetZ = Viewport3DControl.CameraTarget.Z,
+                    IsOrthographic = Viewport3DControl.IsOrthographic
+                };
+                vm.ApplyLiveCameraState = settings =>
+                {
+                    Viewport3DControl.CameraYaw = settings.YawRad;
+                    Viewport3DControl.CameraPitch = settings.PitchRad;
+                    Viewport3DControl.CameraDistance = settings.Distance;
+                    Viewport3DControl.CameraTarget = new Vector3(settings.TargetX, settings.TargetY, settings.TargetZ);
+                    Viewport3DControl.IsOrthographic = settings.IsOrthographic;
+                    Viewport3DControl.RequestNextFrameRendering();
+                };
+
                 SyncParameters();
             }
         }
 
         private void Unsubscribe()
         {
+            if (_boundVm != null)
+            {
+                _boundVm.CaptureLiveCameraState = null;
+                _boundVm.ApplyLiveCameraState = null;
+            }
             if (_boundVm != null && _syncHandler != null)
                 _boundVm.ViewportParametersChanged -= _syncHandler;
             if (_boundVm != null && _cameraHandler != null)

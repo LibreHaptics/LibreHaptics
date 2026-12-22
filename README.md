@@ -1,8 +1,11 @@
-# LibreHaptics Player
+# LibreHaptics
 
 > **Beta Release:** Pre-1.0 release for Meta Quest, Linux, and Windows. Expect iterative fixes and polish before `v1.0.0`.
 
-Open-source haptic app and mod manager for **Meta Quest Standalone VR**, **Linux**, and **Windows** that works across different haptic vests and accessories.
+Open-source haptic app, mod manager, and effect editor suite for **Meta Quest Standalone VR**, **Linux**, and **Windows** that works across different haptic vests and accessories.
+
+- **LibreHaptics Player:** Background haptic app and mod manager for Quest, Linux, and Windows.
+- **LibreHaptics Creator:** Desktop 3D haptic effect editor, `lh-tool` CLI, and `lh-mcp` server for creating, simulating, converting, and bundling `.lhfx` / `.lhfxpack` effect packs.
 
 [![Latest Release](https://img.shields.io/github/v/release/LibreHaptics/LibreHaptics?style=for-the-badge&label=Release)](https://github.com/LibreHaptics/LibreHaptics/releases/latest) [![BuyMeACoffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/weavr) [![Discord](https://img.shields.io/badge/Discord-%237289DA.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kvVzu2A9MP) [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=for-the-badge)](LICENSE)
 
@@ -48,6 +51,11 @@ Open-source haptic app and mod manager for **Meta Quest Standalone VR**, **Linux
 1. Download `LibreHaptics-*-win-x64.zip` from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
 2. Extract the archive and run `LibreHaptics.exe`.
 
+### LibreHaptics Creator (Linux & Windows)
+1. Download `LibreHapticsCreator-*-linux-x64.tar.gz` (Linux) or `LibreHapticsCreator-*-win-x64.zip` (Windows) from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
+2. Extract the archive and run `LibreHaptics.Creator.App` (`LibreHaptics.Creator.App.exe` on Windows).
+3. The same folder includes the `lh-tool` CLI (`convert`, `validate`, `optimize`, `simulate`, `pack`, `audio`, `hash`, `mcp`) and the standalone `lh-mcp` server. See [`README_MCP.md`](README_MCP.md) for agent setup.
+
 ## Building from Source
 
 ### Prerequisites
@@ -56,18 +64,28 @@ Open-source haptic app and mod manager for **Meta Quest Standalone VR**, **Linux
 
 ### Run Unit Tests
 ```bash
+# Player tests
 dotnet test tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj -p:ProduceReferenceAssembly=false
+
+# Creator, CLI, and MCP tests
+dotnet test LibreHapticsCreator.sln
 ```
 
 ### Build Desktop Packages (Linux & Windows)
 ```bash
-# Linux (.tar.gz and .AppImage) with optional headless smoke test
+# Player Linux (.tar.gz and .AppImage) with optional headless smoke test
 ./build-linux.sh --smoke-test
 
-# Windows portable .zip (PowerShell on Windows, or ./build-windows.sh cross-build on Linux)
+# Player Windows portable .zip (PowerShell on Windows, or ./build-windows.sh cross-build on Linux)
 ./build-windows.ps1 -Configuration Release
 
-# Build all targets locally
+# Creator Linux (.tar.gz with bundled lh-tool and lh-mcp)
+./build-creator-linux.sh --smoke-test
+
+# Creator Windows portable .zip (PowerShell on Windows, or ./build-creator-windows.sh cross-build on Linux)
+./build-creator-windows.ps1 -Configuration Release
+
+# Build all targets locally (add --skip-creator to build Player only)
 ./build-all.sh
 ```
 
@@ -92,7 +110,12 @@ src/
 ├── LibreHaptics.Common/               # 64-byte ABI (LH_EventPacket), SHM structs, TCS coordinates
 ├── LibreHaptics.Core.LHFX/            # .lhfx / .lhfxpack models & binary/JSON serialization
 ├── LibreHaptics.Loom/                 # H-VBAP spatial solver & actuator topology definitions
-├── LibreHaptics.Creator.Converters/   # Legacy .tact / .owo / TrueGear -> .lhfx converters
+├── LibreHaptics.Creator.Converters/   # Legacy .tact / .owo / TrueGear -> .lhfx converters & pack bundler
+├── LibreHaptics.Creator.Core/         # Creator timeline, undo/redo, routing preview, safety filter, IPC
+├── LibreHaptics.Creator.Audio/        # WAV decoder, spectral transient detector, audio-to-haptics mapper
+├── LibreHaptics.Creator.App/          # Avalonia 12 + Silk.NET 3D effect editor
+├── LibreHaptics.Creator.Mcp/          # MCP stdio server (lh-mcp) and simulation engine
+├── LibreHaptics.Creator.Tool/         # Batch CLI (lh-tool: convert, validate, optimize, simulate, pack, audio, hash, mcp)
 ├── LibreHaptics.HAL/                  # Hardware bridges, Peak-Hold latch, BLE writer schedule
 ├── LibreHaptics.HAL.Android/          # Native Android BLE drivers (TrueGear & bHaptics)
 ├── LibreHaptics.HAL.Linux/            # BlueZ D-Bus BLE, PulseAudio loopback, hotkeys, autostart
@@ -104,12 +127,13 @@ src/
 ├── LibreHaptics.Player.Desktop/       # Linux & Windows Desktop app (--minimized, --headless, --estop)
 └── LibreHaptics.Player.Quest/         # Meta Quest Avalonia app + :loom_service ForegroundService
 tests/
-└── LibreHaptics.Player.Tests/         # xUnit test suite
+├── LibreHaptics.Player.Tests/         # Player xUnit test suite
+└── LibreHaptics.Creator.Tests/        # Creator, CLI, and MCP xUnit test suite
 ```
 
 ## License
 
-The **LibreHaptics** application (including Player Lite for Quest, Player Desktop, the Loom engine, HAL hardware bridges, converters, and GUI) is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**, subject to the additional attribution, origin-marking, and trademark terms under Section 7 specified in [`NOTICE`](NOTICE).
+The **LibreHaptics** suite (including Player Lite for Quest, Player Desktop, LibreHaptics Creator, `lh-tool`, `lh-mcp`, the Loom engine, HAL hardware bridges, and converters) is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**, subject to the additional attribution, origin-marking, and trademark terms under Section 7 specified in [`NOTICE`](NOTICE).
 
 - See [`LICENSE`](LICENSE) for the full GNU AGPLv3 text.
 - See [`NOTICE`](NOTICE) for required author attribution, modified-version marking, and trademark terms.

@@ -44,6 +44,18 @@ namespace LibreHaptics.Creator.Core.Project
 
         [JsonPropertyName("is_orthographic")]
         public bool IsOrthographic { get; set; } = false;
+
+        [JsonPropertyName("secondary_overlay_id")]
+        public string SecondaryOverlayId { get; set; } = "none";
+
+        [JsonPropertyName("zone_fallback_mode")]
+        public string ZoneFallbackMode { get; set; } = "SmartOffload";
+
+        [JsonPropertyName("hybrid_modality_mode")]
+        public string HybridModalityMode { get; set; } = "SmartCrossover";
+
+        [JsonPropertyName("vibro_ducking_under_ems")]
+        public float VibroDuckingUnderEms { get; set; } = 0.40f;
     }
 
     /// <summary>

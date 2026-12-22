@@ -18,6 +18,7 @@ using LibreHaptics.Creator.App.Localization;
 using LibreHaptics.Creator.App.Rendering;
 using LibreHaptics.Creator.App.Rendering.Overlays;
 using LibreHaptics.Creator.Core.Geometry;
+using LibreHaptics.Creator.Core.Project;
 using LibreHaptics.Creator.Core.Routing;
 
 namespace LibreHaptics.Creator.App.ViewModels
@@ -513,6 +514,108 @@ namespace LibreHaptics.Creator.App.ViewModels
             HybridModality: HybridModalityMode,
             VibroDuckingUnderEms: Math.Clamp(VibroDuckingUnderEms, 0f, 1f),
             AntiTetanusVibroFallback: true);
+
+        // Orbit camera state snapshot (synced live with HapticTcsViewportControl when attached)
+        public float CameraYaw { get; set; } = 0.2f;
+        public float CameraPitch { get; set; } = 0.12f;
+        public float CameraDistance { get; set; } = 2.8f;
+        public Vector3 CameraTarget { get; set; } = Vector3.Zero;
+
+        public Func<ViewportCameraSettings>? CaptureLiveCameraState { get; set; }
+        public Action<ViewportCameraSettings>? ApplyLiveCameraState { get; set; }
+
+        public ViewportCameraSettings ExportCameraSettings()
+        {
+            var settings = CaptureLiveCameraState?.Invoke() ?? new ViewportCameraSettings
+            {
+                YawRad = CameraYaw,
+                PitchRad = CameraPitch,
+                Distance = CameraDistance,
+                TargetX = CameraTarget.X,
+                TargetY = CameraTarget.Y,
+                TargetZ = CameraTarget.Z,
+                IsOrthographic = IsOrthographic
+            };
+
+            CameraYaw = settings.YawRad;
+            CameraPitch = settings.PitchRad;
+            CameraDistance = settings.Distance;
+            CameraTarget = new Vector3(settings.TargetX, settings.TargetY, settings.TargetZ);
+
+            settings.ActiveOverlayId = SelectedOverlayId;
+            settings.SecondaryOverlayId = HasSecondaryOverlay ? SelectedSecondaryOverlayId : "none";
+            settings.IsOrthographic = IsOrthographic;
+            settings.ZoneFallbackMode = ZoneFallbackMode.ToString();
+            settings.HybridModalityMode = HybridModalityMode.ToString();
+            settings.VibroDuckingUnderEms = Math.Clamp(VibroDuckingUnderEms, 0f, 1f);
+            return settings;
+        }
+
+        public void ApplyCameraSettings(ViewportCameraSettings? settings)
+        {
+            if (settings == null) return;
+
+            CameraYaw = float.IsFinite(settings.YawRad) ? settings.YawRad : 0.2f;
+            CameraPitch = float.IsFinite(settings.PitchRad) ? settings.PitchRad : 0.12f;
+            CameraDistance = float.IsFinite(settings.Distance) && settings.Distance > 0.1f ? settings.Distance : 2.8f;
+            CameraTarget = new Vector3(
+                float.IsFinite(settings.TargetX) ? settings.TargetX : 0f,
+                float.IsFinite(settings.TargetY) ? settings.TargetY : 0f,
+                float.IsFinite(settings.TargetZ) ? settings.TargetZ : 0f);
+            IsOrthographic = settings.IsOrthographic;
+
+            if (!string.IsNullOrWhiteSpace(settings.ActiveOverlayId) &&
+                HardwareOverlayDefinitions.AllOverlayIds.Contains(settings.ActiveOverlayId, StringComparer.OrdinalIgnoreCase))
+            {
+                SelectedOverlayId = HardwareOverlayDefinitions.AllOverlayIds.First(id =>
+                    string.Equals(id, settings.ActiveOverlayId, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (string.IsNullOrWhiteSpace(settings.SecondaryOverlayId) ||
+                string.Equals(settings.SecondaryOverlayId, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                SelectedSecondaryOverlayId = "none";
+            }
+            else if (HardwareOverlayDefinitions.AllOverlayIds.Contains(settings.SecondaryOverlayId, StringComparer.OrdinalIgnoreCase))
+            {
+                string match = HardwareOverlayDefinitions.AllOverlayIds.First(id =>
+                    string.Equals(id, settings.SecondaryOverlayId, StringComparison.OrdinalIgnoreCase));
+                SelectedSecondaryOverlayId = string.Equals(match, SelectedOverlayId, StringComparison.OrdinalIgnoreCase)
+                    ? "none"
+                    : match;
+            }
+
+            if (Enum.TryParse<ZoneFallbackMode>(settings.ZoneFallbackMode, ignoreCase: true, out var zoneMode))
+            {
+                ZoneFallbackMode = zoneMode;
+            }
+            if (Enum.TryParse<HybridModalityMode>(settings.HybridModalityMode, ignoreCase: true, out var hybridMode))
+            {
+                HybridModalityMode = hybridMode;
+            }
+            if (float.IsFinite(settings.VibroDuckingUnderEms))
+            {
+                VibroDuckingUnderEms = Math.Clamp(settings.VibroDuckingUnderEms, 0f, 1f);
+            }
+
+            ApplyLiveCameraState?.Invoke(new ViewportCameraSettings
+            {
+                YawRad = CameraYaw,
+                PitchRad = CameraPitch,
+                Distance = CameraDistance,
+                TargetX = CameraTarget.X,
+                TargetY = CameraTarget.Y,
+                TargetZ = CameraTarget.Z,
+                IsOrthographic = IsOrthographic,
+                ActiveOverlayId = SelectedOverlayId,
+                SecondaryOverlayId = HasSecondaryOverlay ? SelectedSecondaryOverlayId : "none",
+                ZoneFallbackMode = ZoneFallbackMode.ToString(),
+                HybridModalityMode = HybridModalityMode.ToString(),
+                VibroDuckingUnderEms = VibroDuckingUnderEms
+            });
+            RefreshRoutingSummary();
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        }
 
         private bool _isBatchUpdating;
 

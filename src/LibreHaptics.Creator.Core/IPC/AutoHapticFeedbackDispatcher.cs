@@ -37,6 +37,7 @@ namespace LibreHaptics.Creator.Core.IPC
 
         public string UdpHost => _udpClient.Host;
         public int UdpPort => _udpClient.Port;
+        public long ShmDroppedPackets => _shmClient.DroppedPackets;
 
         public bool IsConnected => Mode switch
         {
