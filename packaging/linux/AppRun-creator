@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${0}")")"
+export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/bin:${LD_LIBRARY_PATH:-}"
+
+case "${1:-}" in
+  --lh-tool)
+    shift
+    exec "${HERE}/usr/bin/lh-tool" "$@"
+    ;;
+  --lh-mcp)
+    shift
+    exec "${HERE}/usr/bin/lh-mcp" "$@"
+    ;;
+  *)
+    exec "${HERE}/usr/bin/LibreHaptics.Creator.App" "$@"
+    ;;
+esac

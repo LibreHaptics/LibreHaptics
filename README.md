@@ -52,9 +52,9 @@ Open-source haptic app, mod manager, and effect editor suite for **Meta Quest St
 2. Extract the archive and run `LibreHaptics.exe`.
 
 ### LibreHaptics Creator (Linux & Windows)
-1. Download `LibreHapticsCreator-*-linux-x64.tar.gz` (Linux) or `LibreHapticsCreator-*-win-x64.zip` (Windows) from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
-2. Extract the archive and run `LibreHaptics.Creator.App` (`LibreHaptics.Creator.App.exe` on Windows).
-3. The same folder includes the `lh-tool` CLI (`convert`, `validate`, `optimize`, `simulate`, `pack`, `audio`, `hash`, `mcp`) and the standalone `lh-mcp` server. See [`README_MCP.md`](README_MCP.md) for agent setup.
+1. Download `LibreHapticsCreator-*-x86_64.AppImage` or `LibreHapticsCreator-*-linux-x64.tar.gz` (Linux) or `LibreHapticsCreator-*-win-x64.zip` (Windows) from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
+2. On Linux, make the AppImage executable and run it (or pass `--lh-tool` / `--lh-mcp` to invoke the bundled CLI or MCP server); on Windows, extract the archive and run `LibreHaptics.Creator.App.exe`.
+3. The same bundle includes the `lh-tool` CLI (`convert`, `validate`, `optimize`, `simulate`, `pack`, `audio`, `hash`, `mcp`) and the standalone `lh-mcp` server. See [`README_MCP.md`](README_MCP.md) for agent setup.
 
 ## Building from Source
 

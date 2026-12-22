@@ -5,15 +5,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 APP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
 TOOL_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
 MCP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
+PACKAGING_DIR="$SCRIPT_DIR/packaging/linux"
+ICON_SOURCE="$SCRIPT_DIR/src/LibreHaptics.Player.Desktop/Assets/librehaptics-icon.png"
 
 CONFIGURATION="Release"
 RUNTIME="linux-x64"
 OUT_DIR="$SCRIPT_DIR/dist"
+SKIP_APPIMAGE=false
+REQUIRE_APPIMAGE=false
+DOWNLOAD_APPIMAGETOOL=false
 SMOKE_TEST=false
 
 usage() {
   cat <<'EOF'
-Build and package LibreHaptics Creator for Linux (.tar.gz).
+Build and package LibreHaptics Creator for Linux (.tar.gz and .AppImage).
 Bundles LibreHaptics.Creator.App, lh-tool, lh-mcp, 3D model assets, and license/MCP docs.
 
 Usage:
@@ -23,8 +28,15 @@ Options:
   -c, --configuration <Config>  Build configuration: Release or Debug (default: Release)
   -r, --runtime <RID>           Target runtime: linux-x64 or linux-arm64 (default: linux-x64)
   -o, --output-dir <Dir>        Output directory (default: ./dist)
+      --skip-appimage           Only build the portable .tar.gz archive
+      --require-appimage        Fail if appimagetool is unavailable
+      --download-appimagetool   Download official AppImage/appimagetool into cache if missing
       --smoke-test              Verify bundled lh-tool (help, hash, validate, simulate)
   -h, --help                    Show this help message
+
+Environment:
+  APPIMAGETOOL                  Optional path to an existing appimagetool binary
+  APPIMAGETOOL_SHA256           Optional SHA-256 checksum enforced when downloading appimagetool
 EOF
 }
 
@@ -41,6 +53,18 @@ while [[ $# -gt 0 ]]; do
     -o|--output-dir)
       OUT_DIR="${2:?Missing argument for $1}"
       shift 2
+      ;;
+    --skip-appimage)
+      SKIP_APPIMAGE=true
+      shift
+      ;;
+    --require-appimage)
+      REQUIRE_APPIMAGE=true
+      shift
+      ;;
+    --download-appimagetool)
+      DOWNLOAD_APPIMAGETOOL=true
+      shift
       ;;
     --smoke-test)
       SMOKE_TEST=true
@@ -59,12 +83,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$RUNTIME" in
-  linux-x64|linux-arm64) ;;
+  linux-x64)
+    APPIMAGE_ARCH="x86_64"
+    ;;
+  linux-arm64)
+    APPIMAGE_ARCH="aarch64"
+    ;;
   *)
     echo "Unsupported Linux runtime identifier '$RUNTIME'. Supported: linux-x64, linux-arm64." >&2
     exit 1
     ;;
 esac
+
+if [[ ! -f "$ICON_SOURCE" ]]; then
+  echo "Creator icon source not found: $ICON_SOURCE" >&2
+  exit 1
+fi
 
 VERSION="$(python3 - "$APP_CSPROJ" "$TOOL_CSPROJ" "$MCP_CSPROJ" <<'PY'
 import sys, xml.etree.ElementTree as ET
@@ -93,13 +127,17 @@ PUB_MCP="$WORK_DIR/pub_mcp"
 PACKAGE_NAME="LibreHapticsCreator-${VERSION}-${RUNTIME}"
 STAGE_ROOT="$WORK_DIR/stage"
 BUNDLE_DIR="$STAGE_ROOT/$PACKAGE_NAME"
+APPDIR="$WORK_DIR/LibreHapticsCreator.AppDir"
+
 TAR_NAME="${PACKAGE_NAME}.tar.gz"
 OUT_TAR="$OUT_DIR/$TAR_NAME"
+APPIMAGE_NAME="LibreHapticsCreator-${VERSION}-${APPIMAGE_ARCH}.AppImage"
+OUT_APPIMAGE="$OUT_DIR/$APPIMAGE_NAME"
 
 echo "=== LibreHaptics Creator Linux Builder ==="
 echo "Version       : $VERSION"
 echo "Configuration : $CONFIGURATION"
-echo "Runtime       : $RUNTIME"
+echo "Runtime       : $RUNTIME (AppImage arch: $APPIMAGE_ARCH)"
 echo "Output dir    : $OUT_DIR"
 echo ""
 
@@ -167,7 +205,119 @@ JSON
   echo "[OK] Creator smoke test passed (help, hash, validate, simulate)."
 fi
 
+# 1) Build portable .tar.gz archive
 rm -f "$OUT_TAR" "$OUT_TAR.sha256"
 tar -C "$STAGE_ROOT" -czf "$OUT_TAR" "$PACKAGE_NAME"
 (cd "$OUT_DIR" && sha256sum "$TAR_NAME" > "$TAR_NAME.sha256")
-echo "Created Creator Linux archive: $OUT_TAR"
+echo "Created Creator tar.gz  : $OUT_TAR"
+
+# 2) Build AppImage if enabled and appimagetool is available
+if [[ "$SKIP_APPIMAGE" == "true" ]]; then
+  echo "[INFO] Skipping Creator AppImage build (--skip-appimage)."
+  exit 0
+fi
+
+resolve_appimagetool() {
+  if [[ -n "${APPIMAGETOOL:-}" ]]; then
+    if [[ -x "$APPIMAGETOOL" ]]; then
+      printf '%s\n' "$APPIMAGETOOL"
+      return 0
+    fi
+    echo "APPIMAGETOOL is set to '$APPIMAGETOOL', which is not executable." >&2
+    return 1
+  fi
+
+  if command -v appimagetool >/dev/null 2>&1; then
+    command -v appimagetool
+    return 0
+  fi
+
+  local host_arch cache_dir cached_bin
+  host_arch="$(uname -m)"
+  cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/librehaptics-build"
+  cached_bin="$cache_dir/appimagetool-${host_arch}.AppImage"
+  if [[ -x "$cached_bin" ]]; then
+    printf '%s\n' "$cached_bin"
+    return 0
+  fi
+
+  if [[ "$DOWNLOAD_APPIMAGETOOL" == "true" ]]; then
+    local url tmp_dl
+    url="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${host_arch}.AppImage"
+    mkdir -p "$cache_dir"
+    tmp_dl="$cached_bin.tmp.$$"
+    echo "Downloading appimagetool from $url ..." >&2
+    if command -v curl >/dev/null 2>&1; then
+      if ! curl -fsSL "$url" -o "$tmp_dl"; then
+        rm -f "$tmp_dl"
+        echo "Failed to download appimagetool via curl." >&2
+        return 1
+      fi
+    elif command -v wget >/dev/null 2>&1; then
+      if ! wget -qO "$tmp_dl" "$url"; then
+        rm -f "$tmp_dl"
+        echo "Failed to download appimagetool via wget." >&2
+        return 1
+      fi
+    else
+      echo "Neither curl nor wget is available to download appimagetool." >&2
+      return 1
+    fi
+
+    if [[ -n "${APPIMAGETOOL_SHA256:-}" ]]; then
+      local actual_sha expected_sha
+      actual_sha="$(sha256sum "$tmp_dl" | awk '{print tolower($1)}')"
+      expected_sha="$(printf '%s' "$APPIMAGETOOL_SHA256" | tr '[:upper:]' '[:lower:]')"
+      if [[ "$actual_sha" != "$expected_sha" ]]; then
+        rm -f "$tmp_dl"
+        echo "appimagetool SHA-256 mismatch: expected $expected_sha, got $actual_sha" >&2
+        return 1
+      fi
+    fi
+
+    chmod +x "$tmp_dl"
+    mv -f "$tmp_dl" "$cached_bin"
+    printf '%s\n' "$cached_bin"
+    return 0
+  fi
+
+  return 1
+}
+
+APPIMAGETOOL_BIN=""
+if ! APPIMAGETOOL_BIN="$(resolve_appimagetool)"; then
+  if [[ "$REQUIRE_APPIMAGE" == "true" ]]; then
+    echo "ERROR: appimagetool not found and --require-appimage was specified." >&2
+    exit 1
+  fi
+  echo "[WARN] appimagetool not found; skipped Creator .AppImage (pass --download-appimagetool, set APPIMAGETOOL=/path/to/appimagetool, or install appimagetool)."
+  exit 0
+fi
+
+mkdir -p \
+  "$APPDIR/usr/bin" \
+  "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+  "$APPDIR/usr/share/doc/librehaptics-creator"
+
+cp -a "$BUNDLE_DIR/." "$APPDIR/usr/bin/"
+chmod +x "$APPDIR/usr/bin/LibreHaptics.Creator.App" "$APPDIR/usr/bin/lh-tool" "$APPDIR/usr/bin/lh-mcp"
+
+cp -f "$PACKAGING_DIR/AppRun-creator" "$APPDIR/AppRun"
+chmod +x "$APPDIR/AppRun"
+
+cp -f "$PACKAGING_DIR/org.librehaptics.creator.desktop" "$APPDIR/org.librehaptics.creator.desktop"
+cp -f "$PACKAGING_DIR/org.librehaptics.creator.desktop" "$APPDIR/usr/share/applications/org.librehaptics.creator.desktop"
+cp -f "$ICON_SOURCE" "$APPDIR/org.librehaptics.creator.png"
+ln -sf "org.librehaptics.creator.png" "$APPDIR/.DirIcon"
+cp -f "$ICON_SOURCE" "$APPDIR/usr/share/icons/hicolor/256x256/apps/org.librehaptics.creator.png"
+
+cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$APPDIR/usr/share/doc/librehaptics-creator/"
+[[ -f "$SCRIPT_DIR/README_MCP.md" ]] && cp -f "$SCRIPT_DIR/README_MCP.md" "$APPDIR/usr/share/doc/librehaptics-creator/"
+[[ -f "$SCRIPT_DIR/mcp-server.example.json" ]] && cp -f "$SCRIPT_DIR/mcp-server.example.json" "$APPDIR/usr/share/doc/librehaptics-creator/"
+
+rm -f "$OUT_APPIMAGE" "$OUT_APPIMAGE.sha256"
+ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$OUT_APPIMAGE"
+chmod +x "$OUT_APPIMAGE"
+(cd "$OUT_DIR" && sha256sum "$APPIMAGE_NAME" > "$APPIMAGE_NAME.sha256")
+echo "Created Creator AppImage: $OUT_APPIMAGE"

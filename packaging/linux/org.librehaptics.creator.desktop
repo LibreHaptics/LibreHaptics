@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LibreHaptics Creator
+GenericName=3D Haptic Effect Editor
+Comment=3D haptic effect editor, CLI tool, and MCP server for LibreHaptics
+Exec=LibreHaptics.Creator.App %U
+Icon=org.librehaptics.creator
+Terminal=false
+Categories=AudioVideo;Development;Utility;
+Keywords=haptics;vr;lhfx;creator;editor;bhaptics;truegear;
+StartupNotify=true
+StartupWMClass=LibreHaptics.Creator.App

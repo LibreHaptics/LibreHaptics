@@ -163,6 +163,9 @@ if [[ "$SKIP_CREATOR" == "false" ]]; then
   if [[ "$SKIP_LINUX" == "false" ]]; then
     echo ">>> Building LibreHaptics Creator Linux package..."
     CREATOR_LINUX_ARGS=(-c "$CONFIGURATION" -r linux-x64 -o "$OUT_DIR")
+    [[ "$SKIP_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--skip-appimage)
+    [[ "$DOWNLOAD_APPIMAGETOOL" == "true" ]] && CREATOR_LINUX_ARGS+=(--download-appimagetool)
+    [[ "$REQUIRE_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--require-appimage)
     [[ "$SMOKE_TEST" == "true" ]] && CREATOR_LINUX_ARGS+=(--smoke-test)
     bash "$SCRIPT_DIR/build-creator-linux.sh" "${CREATOR_LINUX_ARGS[@]}"
     echo ""
@@ -199,6 +202,7 @@ fi
     "LibreHaptics-${VERSION}-x86_64.AppImage" \
     "LibreHaptics-${VERSION}-linux-x64.tar.gz" \
     "LibreHaptics-${VERSION}-win-x64.zip" \
+    "LibreHapticsCreator-${VERSION}-x86_64.AppImage" \
     "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz" \
     "LibreHapticsCreator-${VERSION}-win-x64.zip"; do
     [[ -f "$f" ]] && ARTIFACTS+=("$f")

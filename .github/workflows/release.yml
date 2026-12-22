@@ -129,6 +129,7 @@ jobs:
             build-creator-windows.sh \
             build-all.sh \
             packaging/linux/AppRun \
+            packaging/linux/AppRun-creator \
             packaging/linux/install-desktop-entry.sh
 
       - name: Setup .NET 8 SDK
@@ -404,7 +405,7 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build Creator Linux tar.gz and run CLI smoke test
+      - name: Build Creator Linux tar.gz & AppImage and run CLI smoke test
         env:
           VERSION: ${{ needs.test-and-validate.outputs.version }}
         run: |
@@ -413,12 +414,17 @@ jobs:
             --configuration Release \
             --runtime linux-x64 \
             --output-dir "${OUT_DIR}" \
+            --download-appimagetool \
+            --require-appimage \
             --smoke-test
 
           (
             cd "${OUT_DIR}"
             sha256sum -c "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz.sha256"
+            sha256sum -c "LibreHapticsCreator-${VERSION}-x86_64.AppImage.sha256"
           )
+
+          APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --lh-tool --help
           ls -lh "${OUT_DIR}"
 
       - name: Upload Creator Linux release artifacts
@@ -513,6 +519,7 @@ jobs:
             "LibreHaptics-${VERSION}-x86_64.AppImage"
             "LibreHaptics-${VERSION}-linux-x64.tar.gz"
             "LibreHaptics-${VERSION}-win-x64.zip"
+            "LibreHapticsCreator-${VERSION}-x86_64.AppImage"
             "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz"
             "LibreHapticsCreator-${VERSION}-win-x64.zip"
           )
