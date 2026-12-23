@@ -189,6 +189,7 @@ public sealed class BhapticsBleBridge : IHardwareBridge
 
         _scanner.DeviceDiscovered += OnScannerDeviceDiscovered;
         _scanner.ScanningStateChanged += OnScannerStateChanged;
+        _scanner.ScannerError += OnScannerError;
     }
 
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
@@ -223,6 +224,10 @@ public sealed class BhapticsBleBridge : IHardwareBridge
         try
         {
             await _scanner.StartScanAsync(BleDeviceNameFilters.IsBhapticsName, clampedTimeout, ct).ConfigureAwait(false);
+            foreach (DiscoveredBleDevice known in _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsBhapticsName))
+            {
+                OnScannerDeviceDiscovered(known);
+            }
             return true;
         }
         catch (Exception ex)
@@ -239,13 +244,14 @@ public sealed class BhapticsBleBridge : IHardwareBridge
         if (_disposed || IsConnected || _isConnecting)
             return IsConnected;
 
-        IReadOnlyList<DiscoveredBleDevice> known = _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsBhapticsName);
-        if (known.Count == 0)
-            return false;
+        IReadOnlyList<DiscoveredBleDevice> connected = _scanner.GetConnectedSystemDevices(BleDeviceNameFilters.IsBhapticsName);
+        DiscoveredBleDevice? match = PickSystemCandidate(connected);
 
-        DiscoveredBleDevice? match = !string.IsNullOrWhiteSpace(TargetDeviceAddress)
-            ? known.FirstOrDefault(d => string.Equals(d.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
-            : known[0];
+        if (match == null)
+        {
+            IReadOnlyList<DiscoveredBleDevice> known = _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsBhapticsName);
+            match = PickSystemCandidate(known);
+        }
 
         if (match == null)
             return false;
@@ -253,6 +259,16 @@ public sealed class BhapticsBleBridge : IHardwareBridge
         TargetDeviceAddress ??= NormalizeAddressOrNull(match.Address);
         _ = ConnectAsync(match.Address);
         return true;
+    }
+
+    private DiscoveredBleDevice? PickSystemCandidate(IReadOnlyList<DiscoveredBleDevice> candidates)
+    {
+        if (candidates.Count == 0)
+            return null;
+
+        return !string.IsNullOrWhiteSpace(TargetDeviceAddress)
+            ? candidates.FirstOrDefault(d => string.Equals(d.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
+            : candidates[0];
     }
 
     public Task<bool> ConnectAsync(string address, CancellationToken ct = default)
@@ -298,36 +314,48 @@ public sealed class BhapticsBleBridge : IHardwareBridge
         {
             await _scanner.StopScanAsync().ConfigureAwait(false);
             bool ok = await _transport.ConnectAsync(normalized, linkedCts.Token).ConfigureAwait(false);
-            if (!ok)
-            {
-                _isConnecting = false;
+            if (!ok || linkedCts.Token.IsCancellationRequested || _disposed || (isReconnectAttempt && _manualShutdown))
                 return false;
-            }
 
             if (!_transport.HasCharacteristic(Profile.ServiceUuid, Profile.TxCharacteristicUuid))
             {
                 ReportError($"Connected to {normalized}, but bHaptics NUS TX characteristic was not found.");
                 await _transport.DisconnectAsync().ConfigureAwait(false);
-                _isConnecting = false;
                 return false;
             }
 
             await SetupBatteryAsync(linkedCts.Token).ConfigureAwait(false);
 
-            _isConnecting = false;
-            _isConnected = true;
-            ConnectionStateChanged?.Invoke(true);
-            SignalWriter();
+            bool announceConnected = false;
+            lock (_lifecycleLock)
+            {
+                if (!ReferenceEquals(_connectCts, linkedCts) ||
+                    !_transport.IsConnected ||
+                    linkedCts.Token.IsCancellationRequested ||
+                    _disposed ||
+                    (isReconnectAttempt && _manualShutdown))
+                {
+                    return false;
+                }
+
+                _isConnecting = false;
+                _isConnected = true;
+                announceConnected = true;
+            }
+
+            if (announceConnected)
+            {
+                ConnectionStateChanged?.Invoke(true);
+                SignalWriter();
+            }
             return true;
         }
         catch (OperationCanceledException)
         {
-            _isConnecting = false;
             return false;
         }
         catch (Exception ex)
         {
-            _isConnecting = false;
             ReportError($"BLE connection to {normalized} failed: {ex.Message}");
             return false;
         }
@@ -336,7 +364,10 @@ public sealed class BhapticsBleBridge : IHardwareBridge
             lock (_lifecycleLock)
             {
                 if (ReferenceEquals(_connectCts, linkedCts))
+                {
+                    _isConnecting = false;
                     _connectCts = null;
+                }
             }
             linkedCts.Dispose();
         }
@@ -1217,6 +1248,8 @@ public sealed class BhapticsBleBridge : IHardwareBridge
 
     private void OnScannerStateChanged(bool scanning) => ScanningStateChanged?.Invoke(scanning);
 
+    private void OnScannerError(string error) => ReportError(error);
+
     private void OnTransportError(string error) => ReportError(error);
 
     private void ReportError(string message)
@@ -1278,6 +1311,7 @@ public sealed class BhapticsBleBridge : IHardwareBridge
         _transport.TransportError -= OnTransportError;
         _scanner.DeviceDiscovered -= OnScannerDeviceDiscovered;
         _scanner.ScanningStateChanged -= OnScannerStateChanged;
+        _scanner.ScannerError -= OnScannerError;
 
         if (_ownsTransport)
             _transport.Dispose();

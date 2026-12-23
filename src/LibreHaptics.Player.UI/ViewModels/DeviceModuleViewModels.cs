@@ -349,7 +349,7 @@ public sealed partial class BhapticsDeviceViewModel : DeviceModuleViewModel
 
         SelectedDevice = BleDeviceListSync.SyncAndPreserveSelection(
             DiscoveredDevices,
-            dto.DiscoveredBleDevices.Where(d => !d.IsTactosy),
+            dto.DiscoveredBleDevices.Where(d => BleDeviceNameFilters.IsBhapticsName(d.Name) && !d.IsTactosy),
             SelectedDevice);
     }
 
@@ -486,7 +486,7 @@ public sealed partial class BhapticsTactosyDeviceViewModel : DeviceModuleViewMod
 
         SelectedDevice = BleDeviceListSync.SyncAndPreserveSelection(
             DiscoveredDevices,
-            dto.DiscoveredBleDevices.Where(d => d.IsTactosy),
+            dto.DiscoveredBleDevices.Where(d => BleDeviceNameFilters.IsBhapticsName(d.Name) && d.IsTactosy),
             SelectedDevice);
     }
 

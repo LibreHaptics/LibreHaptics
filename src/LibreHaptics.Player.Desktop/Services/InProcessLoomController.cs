@@ -50,6 +50,7 @@ public sealed class InProcessLoomController : ILoomRuntimeController
 
 #if WINDOWS_DESKTOP
     private WinMmTimerScope? _winMmScope;
+    private readonly WinRtBleDeviceRegistry _winRtBleRegistry = new();
 #else
     private BluezAdapterSession? _bluezSession;
 #endif
@@ -423,11 +424,14 @@ public sealed class InProcessLoomController : ILoomRuntimeController
 
     private void HandleScanBhapticsBle()
     {
+        StopAllBhapticsScans();
+
         BhapticsBleBridge? scannerBridge;
         BhapticsBleBridge? newlyCreated = null;
 
         lock (_bleLock)
         {
+            _discoveredBle.RemoveAll(d => BleDeviceNameFilters.IsBhapticsName(d.Name));
             scannerBridge = _bleBridge ?? _tactosyLeftBridge ?? _tactosyRightBridge;
             if (scannerBridge == null)
             {
@@ -707,7 +711,11 @@ public sealed class InProcessLoomController : ILoomRuntimeController
             existing.IntensityPct = intensityPct;
             if (!existing.IsConnected && !string.IsNullOrWhiteSpace(normalizedAddr))
             {
-                postRegisterInit.Add(() => existing.TryConnectFromSystemBluetooth());
+                postRegisterInit.Add(() =>
+                {
+                    if (!existing.TryConnectFromSystemBluetooth())
+                        existing.Initialize();
+                });
             }
             return;
         }
@@ -738,8 +746,8 @@ public sealed class InProcessLoomController : ILoomRuntimeController
     private BhapticsBleBridge CreateBhapticsBridgeLocked(string address, BhapticsDeviceModel model, byte intensityPct)
     {
 #if WINDOWS_DESKTOP
-        var scanner = new WinRtBleScanner();
-        var transport = new WinRtGattTransport();
+        var scanner = new WinRtBleScanner(_winRtBleRegistry);
+        var transport = new WinRtGattTransport(_winRtBleRegistry);
 #else
         var session = _bluezSession ??= new BluezAdapterSession();
         var scanner = new BluezBleScanner(session, ownsSession: false);
@@ -765,8 +773,8 @@ public sealed class InProcessLoomController : ILoomRuntimeController
     private TrueGearBleBridge CreateTrueGearBridgeLocked(PlayerConfig cfg)
     {
 #if WINDOWS_DESKTOP
-        var scanner = new WinRtBleScanner();
-        var transport = new WinRtGattTransport();
+        var scanner = new WinRtBleScanner(_winRtBleRegistry);
+        var transport = new WinRtGattTransport(_winRtBleRegistry);
 #else
         var session = _bluezSession ??= new BluezAdapterSession();
         var scanner = new BluezBleScanner(session, ownsSession: false);

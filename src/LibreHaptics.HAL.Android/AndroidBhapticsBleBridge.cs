@@ -64,7 +64,6 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
     private int _intensityPct = 80;
     private float _vibroGamma = BhapticsBlePacketEncoder.DefaultVibroGamma;
-    private int _reconnectAttempt;
     private long _connectStartTicks;
 
     private bool _hasPendingPacket;
@@ -144,6 +143,7 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public event Action<bool>? ConnectionStateChanged;
     public event Action<byte>? BatteryLevelChanged;
     public event Action<bool>? ScanStateChanged;
+    public event Action<string>? BridgeError;
 
     public static bool IsTactosyDeviceName(string? name) =>
         DiscoveredBleDevice.IsTactosyDeviceName(name);
@@ -186,11 +186,10 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public BridgeZoneCoverage? GetLiveZoneCoverage()
         => IntensityPct == 0 ? BridgeZoneCoverage.Empty : null;
 
-    /// <summary>
-    /// Próbuje połączyć się z urządzeniem bHaptics o zapisanym adresie MAC, jeśli jest ono już
-    /// połączone w profilu GATT lub sparowane w systemowym menu Bluetooth Androida.
-    /// </summary>
     public bool TryConnectFromSystemBluetooth()
+        => TryConnectFromSystemBluetooth(isReconnectAttempt: false);
+
+    private bool TryConnectFromSystemBluetooth(bool isReconnectAttempt)
     {
         if (_disposed) return false;
         if (IsConnected) return true;
@@ -204,7 +203,7 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             EnsureAdapter();
             if (_adapter == null || !_adapter.IsEnabled) return false;
 
-            // 1. Sprawdź urządzenia aktualnie połączone na poziomie profilu GATT w systemie Android
+            // 1. Check devices currently connected at the GATT profile level on Android.
             var gattDevices = _bluetoothManager?.GetConnectedDevices(ProfileType.Gatt);
             if (gattDevices != null)
             {
@@ -216,12 +215,12 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                     if (!string.IsNullOrWhiteSpace(addr) &&
                         string.Equals(addr, targetAddr, StringComparison.OrdinalIgnoreCase))
                     {
-                        return ConnectToDevice(dev, resetReconnectCounter: false);
+                        return ConnectToDevice(dev, isReconnectAttempt);
                     }
                 }
             }
 
-            // 2. Sprawdź urządzenia sparowane w systemowym menu Bluetooth Androida (BondedDevices)
+            // 2. Check devices paired in Android system Bluetooth settings (BondedDevices).
             var bonded = _adapter.BondedDevices;
             if (bonded != null)
             {
@@ -233,14 +232,14 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                     if (!string.IsNullOrWhiteSpace(addr) &&
                         string.Equals(addr, targetAddr, StringComparison.OrdinalIgnoreCase))
                     {
-                        return ConnectToDevice(dev, resetReconnectCounter: false);
+                        return ConnectToDevice(dev, isReconnectAttempt);
                     }
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Izolacja SecurityException (brak BLUETOOTH_CONNECT) lub brak stosu BLE
+            ReportError($"bHaptics Bluetooth lookup failed: {ex.Message}");
         }
 
         return false;
@@ -252,9 +251,17 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
         try
         {
             EnsureAdapter();
-            if (_adapter == null || !_adapter.IsEnabled) return;
+            if (_adapter == null || !_adapter.IsEnabled)
+            {
+                ReportError("Bluetooth adapter is disabled or unavailable on this device.");
+                return;
+            }
             _scanner = _adapter.BluetoothLeScanner;
-            if (_scanner == null) return;
+            if (_scanner == null)
+            {
+                ReportError("Android Bluetooth LE scanner is unavailable.");
+                return;
+            }
 
             int clampedTimeoutMs = Math.Clamp(timeoutMs, 2_000, 25_000);
             CancellationToken timeoutToken;
@@ -283,6 +290,8 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                 ScanStateChanged?.Invoke(true);
             }
 
+            EmitKnownSystemDevices();
+
             _ = Task.Run(async () =>
             {
                 try
@@ -298,9 +307,65 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                 }
             });
         }
+        catch (Exception ex)
+        {
+            _isScanning = false;
+            ReportError($"bHaptics BLE scan failed: {ex.Message}");
+        }
+    }
+
+    private void EmitKnownSystemDevices()
+    {
+        try
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var gattDevices = _bluetoothManager?.GetConnectedDevices(ProfileType.Gatt);
+            if (gattDevices != null)
+            {
+                foreach (var dev in gattDevices)
+                {
+                    EmitKnownDeviceIfMatches(dev, seen);
+                }
+            }
+
+            var bonded = _adapter?.BondedDevices;
+            if (bonded != null)
+            {
+                foreach (var dev in bonded)
+                {
+                    EmitKnownDeviceIfMatches(dev, seen);
+                }
+            }
+        }
         catch
         {
-            // Brak uprawnień BLUETOOTH_SCAN lub niedostępny stos BLE
+        }
+    }
+
+    private void EmitKnownDeviceIfMatches(BluetoothDevice? dev, HashSet<string> seen)
+    {
+        if (dev == null)
+            return;
+
+        string name = string.Empty;
+        string address = string.Empty;
+        try
+        {
+            name = dev.Name ?? string.Empty;
+            address = dev.Address ?? string.Empty;
+        }
+        catch
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(address) || !BleDeviceNameFilters.IsBhapticsName(name))
+            return;
+
+        if (seen.Add(address))
+        {
+            DeviceDiscovered?.Invoke(new DiscoveredBleDevice(name, address, -55));
         }
     }
 
@@ -330,10 +395,10 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
     public bool Initialize()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return ConnectByAddressInternal(resetReconnectCounter: true);
+        return ConnectByAddressInternal(isReconnectAttempt: false);
     }
 
-    private bool ConnectByAddressInternal(bool resetReconnectCounter)
+    private bool ConnectByAddressInternal(bool isReconnectAttempt)
     {
         if (_disposed) return false;
         if (string.IsNullOrWhiteSpace(TargetDeviceAddress)) return false;
@@ -346,24 +411,28 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             var device = _adapter.GetRemoteDevice(TargetDeviceAddress.Trim().ToUpperInvariant());
             if (device == null) return false;
 
-            return ConnectToDevice(device, resetReconnectCounter);
+            return ConnectToDevice(device, isReconnectAttempt);
         }
-        catch
+        catch (Exception ex)
         {
-            // Nieprawidłowy adres MAC lub brak uprawnień BLUETOOTH_CONNECT
+            ReportError($"bHaptics BLE connection failed: {ex.Message}");
             return false;
         }
     }
 
-    private bool ConnectToDevice(BluetoothDevice device, bool resetReconnectCounter)
+    private bool ConnectToDevice(BluetoothDevice device, bool isReconnectAttempt)
     {
         if (_disposed) return false;
 
-        _manualShutdown = false;
-        if (resetReconnectCounter)
-            ResetAutoReconnect();
-        else
+        if (!isReconnectAttempt)
+        {
+            _manualShutdown = false;
             CancelAutoReconnect();
+        }
+        else if (_manualShutdown)
+        {
+            return false;
+        }
 
         StopScan();
         StopWriterLoop();
@@ -373,6 +442,7 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             BluetoothGatt? gatt;
             lock (_gattLock)
             {
+                try { _gatt?.Disconnect(); } catch { }
                 try { _gatt?.Close(); } catch { }
                 _isWriting = false;
                 _isConnecting = true;
@@ -396,9 +466,10 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
             return false;
         }
-        catch
+        catch (Exception ex)
         {
             _isConnecting = false;
+            ReportError($"bHaptics BLE connect failed: {ex.Message}");
             return false;
         }
     }
@@ -419,58 +490,58 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
     private void CancelAutoReconnect()
     {
+        CancellationTokenSource? cts;
         lock (_reconnectLock)
         {
-            try { _reconnectCts?.Cancel(); } catch { }
-            try { _reconnectCts?.Dispose(); } catch { }
+            cts = _reconnectCts;
             _reconnectCts = null;
+        }
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
         }
     }
 
-    private void ResetAutoReconnect()
-    {
-        lock (_reconnectLock)
-        {
-            _reconnectAttempt = 0;
-            try { _reconnectCts?.Cancel(); } catch { }
-            try { _reconnectCts?.Dispose(); } catch { }
-            _reconnectCts = null;
-        }
-    }
+    private void ResetAutoReconnect() => CancelAutoReconnect();
 
     private void ScheduleAutoReconnect()
     {
         if (_manualShutdown || _disposed || IsConnected || string.IsNullOrWhiteSpace(TargetDeviceAddress))
             return;
 
-        int delayMs;
-        CancellationToken ct;
+        CancellationTokenSource cts;
         lock (_reconnectLock)
         {
-            if (_manualShutdown || _disposed || IsConnected || _reconnectAttempt >= ReconnectBackoffMs.Length)
+            if (_manualShutdown || _disposed || IsConnected || _reconnectCts != null)
                 return;
 
-            delayMs = ReconnectBackoffMs[_reconnectAttempt++];
-            try { _reconnectCts?.Cancel(); } catch { }
-            try { _reconnectCts?.Dispose(); } catch { }
-            _reconnectCts = new CancellationTokenSource();
-            ct = _reconnectCts.Token;
+            cts = new CancellationTokenSource();
+            _reconnectCts = cts;
         }
 
+        CancellationToken ct = cts.Token;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(delayMs, ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested || _manualShutdown || _disposed || IsConnected)
-                    return;
-
-                if (!TryConnectFromSystemBluetooth())
+                for (int i = 0; i < ReconnectBackoffMs.Length; i++)
                 {
-                    bool started = ConnectByAddressInternal(resetReconnectCounter: false);
-                    if (!started && !ct.IsCancellationRequested && !_manualShutdown && !_disposed && !IsConnected)
+                    await Task.Delay(ReconnectBackoffMs[i], ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested || _manualShutdown || _disposed || IsConnected)
+                        return;
+
+                    bool started = TryConnectFromSystemBluetooth(isReconnectAttempt: true)
+                        || ConnectByAddressInternal(isReconnectAttempt: true);
+
+                    if (started)
                     {
-                        ScheduleAutoReconnect();
+                        while (!ct.IsCancellationRequested && !_manualShutdown && !_disposed && !IsConnected && IsConnectAttemptActive())
+                        {
+                            await Task.Delay(250, ct).ConfigureAwait(false);
+                        }
+
+                        if (IsConnected)
+                            return;
                     }
                 }
             }
@@ -480,7 +551,24 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             catch
             {
             }
-        }, ct);
+            finally
+            {
+                lock (_reconnectLock)
+                {
+                    if (ReferenceEquals(_reconnectCts, cts))
+                        _reconnectCts = null;
+                }
+                try { cts.Dispose(); } catch { }
+            }
+        });
+    }
+
+    private void ReportError(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            BridgeError?.Invoke(message);
+        }
     }
 
     public void Shutdown()
@@ -1184,6 +1272,69 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                 // Izolacja SecurityException podczas skanowania BLE
             }
         }
+        public override void OnScanFailed(ScanFailure errorCode)
+        {
+            owner.StopScan();
+            owner.ReportError($"bHaptics BLE scan failed ({errorCode}).");
+        }
+    }
+
+    private bool IsActiveGatt(BluetoothGatt? gatt)
+    {
+        if (gatt == null)
+            return false;
+
+        lock (_gattLock)
+        {
+            return ReferenceEquals(_gatt, gatt);
+        }
+    }
+
+    private void HandleGattFailureOrDisconnect(BluetoothGatt gatt, string? errorMessage)
+    {
+        bool isActiveGatt = false;
+        bool wasActive = false;
+        bool shouldReconnect = false;
+        lock (_gattLock)
+        {
+            try { gatt.Close(); } catch { }
+            if (ReferenceEquals(_gatt, gatt))
+            {
+                isActiveGatt = true;
+                _gatt = null;
+                wasActive = IsConnected;
+                IsConnected = false;
+                _isConnecting = false;
+                _isWriting = false;
+                _pendingEmergencyZero = false;
+                _batteryNotifyEnabled = false;
+                HasBatteryReading = false;
+                BatteryLevelPct = 0;
+                _txCharacteristic = null;
+                _batteryCharacteristic = null;
+                _latch.Reset();
+                ClearTxState();
+                shouldReconnect = !_manualShutdown && !_disposed && !string.IsNullOrWhiteSpace(TargetDeviceAddress);
+            }
+        }
+
+        if (!isActiveGatt)
+            return;
+
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            ReportError(errorMessage);
+        }
+
+        if (wasActive)
+        {
+            ConnectionStateChanged?.Invoke(false);
+        }
+
+        if (shouldReconnect)
+        {
+            ScheduleAutoReconnect();
+        }
     }
 
     private sealed class BleGattCallback(AndroidBhapticsBleBridge owner) : BluetoothGattCallback
@@ -1193,74 +1344,70 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
             if (gatt == null) return;
             try
             {
-                if (newState == ProfileState.Connected)
+                if (status == GattStatus.Success && newState == ProfileState.Connected)
                 {
-                    // Wymuszenie minimalnego opóźnienia ~11–15 ms (Connection Priority High)
+                    if (!owner.IsActiveGatt(gatt))
+                    {
+                        try { gatt.Close(); } catch { }
+                        return;
+                    }
+
+                    // Request minimum BLE connection interval (~11-15 ms).
                     gatt.RequestConnectionPriority(GattConnectionPriority.High);
                     gatt.DiscoverServices();
                 }
-                else if (newState == ProfileState.Disconnected)
+                else
                 {
-                    bool wasActive = false;
-                    bool shouldReconnect = false;
-                    lock (owner._gattLock)
-                    {
-                        try { gatt.Close(); } catch { }
-                        if (ReferenceEquals(owner._gatt, gatt))
-                        {
-                            owner._gatt = null;
-                            owner.IsConnected = false;
-                            owner._isConnecting = false;
-                            owner._isWriting = false;
-                            owner._pendingEmergencyZero = false;
-                            owner._batteryNotifyEnabled = false;
-                            owner.HasBatteryReading = false;
-                            owner.BatteryLevelPct = 0;
-                            owner._txCharacteristic = null;
-                            owner._batteryCharacteristic = null;
-                            owner._latch.Reset();
-                            owner.ClearTxState();
-                            wasActive = true;
-                            shouldReconnect = !owner._manualShutdown && !owner._disposed;
-                        }
-                    }
-
-                    if (wasActive)
-                    {
-                        owner.ConnectionStateChanged?.Invoke(false);
-                        if (shouldReconnect)
-                        {
-                            owner.ScheduleAutoReconnect();
-                        }
-                    }
+                    string? err = status != GattStatus.Success
+                        ? $"bHaptics BLE connection error (GATT status: {status})."
+                        : null;
+                    owner.HandleGattFailureOrDisconnect(gatt, err);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                try { gatt.Close(); } catch { }
+                owner.HandleGattFailureOrDisconnect(gatt, $"bHaptics BLE connection error: {ex.Message}");
             }
         }
 
         public override void OnServicesDiscovered(BluetoothGatt? gatt, GattStatus status)
         {
-            if (gatt == null || status != GattStatus.Success) return;
+            if (gatt == null) return;
 
             try
             {
+                if (status != GattStatus.Success)
+                {
+                    owner.HandleGattFailureOrDisconnect(gatt, $"bHaptics BLE service discovery failed ({status}).");
+                    return;
+                }
+
                 var serviceUuid = UUID.FromString(owner._encoder.Profile.ServiceUuid.ToString());
                 var txUuid = UUID.FromString(owner._encoder.Profile.TxCharacteristicUuid.ToString());
 
                 var service = gatt.GetService(serviceUuid);
                 var txChar = service?.GetCharacteristic(txUuid);
-                if (txChar != null)
+                if (txChar == null)
                 {
-                    // Charakterystyka baterii: najpierw natywna bHaptics (0x0008), fallback na standardowy BLE BAS (0x180F / 0x2A19)
-                    var bhBattUuid = UUID.FromString(BhapticsGattProfile.BhapticsBatteryCharacteristicUuid.ToString());
-                    var battChar = service?.GetCharacteristic(bhBattUuid);
-                    if (battChar == null)
+                    owner.HandleGattFailureOrDisconnect(gatt, "Connected to bHaptics device, but TX characteristic was not found.");
+                    return;
+                }
+
+                // Battery characteristic: prefer native bHaptics (0x0008), fallback to standard BLE BAS (0x180F / 0x2A19).
+                var bhBattUuid = UUID.FromString(BhapticsGattProfile.BhapticsBatteryCharacteristicUuid.ToString());
+                var battChar = service?.GetCharacteristic(bhBattUuid);
+                if (battChar == null)
+                {
+                    var basSvc = gatt.GetService(UUID.FromString(BhapticsGattProfile.StandardBatteryServiceUuid.ToString()));
+                    battChar = basSvc?.GetCharacteristic(UUID.FromString(BhapticsGattProfile.StandardBatteryLevelCharacteristicUuid.ToString()));
+                }
+
+                lock (owner._gattLock)
+                {
+                    if (!ReferenceEquals(owner._gatt, gatt))
                     {
-                        var basSvc = gatt.GetService(UUID.FromString(BhapticsGattProfile.StandardBatteryServiceUuid.ToString()));
-                        battChar = basSvc?.GetCharacteristic(UUID.FromString(BhapticsGattProfile.StandardBatteryLevelCharacteristicUuid.ToString()));
+                        try { gatt.Close(); } catch { }
+                        return;
                     }
 
                     owner._txCharacteristic = txChar;
@@ -1269,65 +1416,69 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
                     owner._lastBatteryPollTicks = 0;
                     owner._isConnecting = false;
                     owner.IsConnected = true;
-                    owner.ResetAutoReconnect();
-                    owner.ConnectionStateChanged?.Invoke(true);
+                }
 
-                    bool gattOpInFlight = false;
-                    if (battChar != null)
+                owner.ResetAutoReconnect();
+                owner.ConnectionStateChanged?.Invoke(true);
+
+                bool gattOpInFlight = false;
+                if (battChar != null)
+                {
+                    try
                     {
-                        try
+                        gatt.SetCharacteristicNotification(battChar, true);
+                        var cccd = battChar.GetDescriptor(UUID.FromString(BhapticsGattProfile.ClientCharacteristicConfigUuid.ToString()));
+                        if (cccd != null && BluetoothGattDescriptor.EnableNotificationValue != null)
                         {
-                            gatt.SetCharacteristicNotification(battChar, true);
-                            var cccd = battChar.GetDescriptor(UUID.FromString(BhapticsGattProfile.ClientCharacteristicConfigUuid.ToString()));
-                            if (cccd != null && BluetoothGattDescriptor.EnableNotificationValue != null)
+                            owner._batteryNotifyEnabled = false;
+                            owner._isWriting = true;
+                            owner._lastWriteStartTicks = Stopwatch.GetTimestamp();
+                            if (OperatingSystem.IsAndroidVersionAtLeast(33))
                             {
-                                owner._batteryNotifyEnabled = false;
-                                owner._isWriting = true;
-                                owner._lastWriteStartTicks = Stopwatch.GetTimestamp();
-                                if (OperatingSystem.IsAndroidVersionAtLeast(33))
-                                {
-                                    int res = gatt.WriteDescriptor(cccd, BluetoothGattDescriptor.EnableNotificationValue.ToArray());
-                                    gattOpInFlight = res == (int)CurrentBluetoothStatusCodes.Success;
-                                }
-                                else
-                                {
-#pragma warning disable CA1422
-                                    cccd.SetValue(BluetoothGattDescriptor.EnableNotificationValue.ToArray());
-                                    gattOpInFlight = gatt.WriteDescriptor(cccd);
-#pragma warning restore CA1422
-                                }
-                                if (!gattOpInFlight) owner._isWriting = false;
+                                int res = gatt.WriteDescriptor(cccd, BluetoothGattDescriptor.EnableNotificationValue.ToArray());
+                                gattOpInFlight = res == (int)CurrentBluetoothStatusCodes.Success;
                             }
                             else
                             {
-                                owner._lastBatteryPollTicks = Stopwatch.GetTimestamp();
-                                owner._isWriting = true;
-                                owner._lastWriteStartTicks = Stopwatch.GetTimestamp();
-                                gattOpInFlight = gatt.ReadCharacteristic(battChar);
-                                if (!gattOpInFlight) owner._isWriting = false;
+#pragma warning disable CA1422
+                                cccd.SetValue(BluetoothGattDescriptor.EnableNotificationValue.ToArray());
+                                gattOpInFlight = gatt.WriteDescriptor(cccd);
+#pragma warning restore CA1422
                             }
+                            if (!gattOpInFlight) owner._isWriting = false;
                         }
-                        catch
+                        else
                         {
-                            owner._isWriting = false;
-                            gattOpInFlight = false;
+                            owner._lastBatteryPollTicks = Stopwatch.GetTimestamp();
+                            owner._isWriting = true;
+                            owner._lastWriteStartTicks = Stopwatch.GetTimestamp();
+                            gattOpInFlight = gatt.ReadCharacteristic(battChar);
+                            if (!gattOpInFlight) owner._isWriting = false;
                         }
                     }
-
-                    if (!gattOpInFlight)
+                    catch
                     {
-                        owner.SignalWriter();
+                        owner._isWriting = false;
+                        gattOpInFlight = false;
                     }
                 }
+
+                if (!gattOpInFlight)
+                {
+                    owner.SignalWriter();
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                owner._isWriting = false;
+                owner.HandleGattFailureOrDisconnect(gatt, $"bHaptics BLE service discovery error: {ex.Message}");
             }
         }
 
         public override void OnDescriptorWrite(BluetoothGatt? gatt, BluetoothGattDescriptor? descriptor, GattStatus status)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             if (descriptor?.Characteristic != null && IsBatteryCharacteristic(descriptor.Characteristic))
             {
                 owner._batteryNotifyEnabled = status == GattStatus.Success;
@@ -1351,6 +1502,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
         public override void OnCharacteristicRead(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value, GattStatus status)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             if (status == GattStatus.Success && IsBatteryCharacteristic(characteristic))
             {
                 owner.ApplyBatteryPayload(value);
@@ -1362,6 +1516,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 #pragma warning disable CA1422
         public override void OnCharacteristicRead(BluetoothGatt? gatt, BluetoothGattCharacteristic? characteristic, GattStatus status)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             if (status == GattStatus.Success && characteristic != null && IsBatteryCharacteristic(characteristic))
             {
                 owner.ApplyBatteryPayload(characteristic.GetValue());
@@ -1372,6 +1529,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
         public override void OnCharacteristicChanged(BluetoothGatt? gatt, BluetoothGattCharacteristic? characteristic)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             if (characteristic != null && IsBatteryCharacteristic(characteristic))
             {
                 owner.ApplyBatteryPayload(characteristic.GetValue());
@@ -1381,6 +1541,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
         public override void OnCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             if (IsBatteryCharacteristic(characteristic))
             {
                 owner.ApplyBatteryPayload(value);
@@ -1397,6 +1560,9 @@ public sealed class AndroidBhapticsBleBridge : IHardwareBridge
 
         public override void OnCharacteristicWrite(BluetoothGatt? gatt, BluetoothGattCharacteristic? characteristic, GattStatus status)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
+
             owner._isWriting = false;
             owner.SignalWriter();
         }

@@ -291,6 +291,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionReloadConfig:
+                RefreshForegroundIfNotProjection();
                 ReloadConfigAndBridges();
                 BroadcastStatusIfUiAttached();
                 break;
@@ -320,6 +321,8 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionScanBle:
+                RefreshForegroundIfNotProjection();
+                _host?.ClearExternalError();
                 lock (RuntimeLock)
                 {
                     StopAllBhapticsScansLocked();
@@ -348,6 +351,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionConnectBle:
+                _host?.ClearExternalError();
                 string? addr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 string? discoveredName = null;
                 lock (RuntimeLock)
@@ -387,6 +391,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionConnectTactosyLeft:
+                _host?.ClearExternalError();
                 lock (RuntimeLock) { StopAllBhapticsScansLocked(); }
                 string? leftAddr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 if (!string.IsNullOrWhiteSpace(leftAddr))
@@ -401,6 +406,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionConnectTactosyRight:
+                _host?.ClearExternalError();
                 lock (RuntimeLock) { StopAllBhapticsScansLocked(); }
                 string? rightAddr = intent?.GetStringExtra(LoomIpcContract.ExtraBleAddress);
                 if (!string.IsNullOrWhiteSpace(rightAddr))
@@ -419,6 +425,8 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionScanTrueGearBle:
+                RefreshForegroundIfNotProjection();
+                _host?.ClearExternalError();
                 lock (RuntimeLock)
                 {
                     var cfg = LoadQuestConfig();
@@ -505,6 +513,7 @@ public sealed class LoomForegroundService : Service
                 break;
 
             case LoomIpcContract.ActionUiAttached:
+                RefreshForegroundIfNotProjection();
                 _uiAttached = true;
                 _host?.SetLiveVestPreviewEnabled(true);
                 lock (_statusBroadcastLock)
@@ -554,6 +563,7 @@ public sealed class LoomForegroundService : Service
                 lock (RuntimeLock)
                 {
                     StopAllBhapticsScansLocked();
+                    _trueGearBleBridge?.StopScan();
                     string currentActive = _host?.ActiveGameId ?? "*";
                     if (!_isGameBound && !string.Equals(currentActive, "*", StringComparison.Ordinal))
                     {
@@ -573,6 +583,7 @@ public sealed class LoomForegroundService : Service
             case LoomIpcContract.ActionRequestStatus:
             case LoomIpcContract.ActionStartEngine:
             default:
+                RefreshForegroundIfNotProjection();
                 lock (RuntimeLock)
                 {
                     if (_trueGearBleBridge is { IsConnected: false })
@@ -665,7 +676,10 @@ public sealed class LoomForegroundService : Service
                 _trueGearBleBridge.EmsIntensityPct = cfg.TrueGearEmsIntensityPct;
                 if (!_trueGearBleBridge.IsConnected)
                 {
-                    _trueGearBleBridge.TryConnectFromSystemBluetooth();
+                    if (!_trueGearBleBridge.TryConnectFromSystemBluetooth() && !_trueGearBleBridge.IsScanning)
+                    {
+                        _trueGearBleBridge.StartScan(autoConnect: true);
+                    }
                 }
             }
         }
@@ -788,6 +802,11 @@ public sealed class LoomForegroundService : Service
         bridge.ConnectionStateChanged += _ => BroadcastStatusIfUiAttached();
         bridge.BatteryLevelChanged += _ => BroadcastStatusIfUiAttached();
         bridge.ScanStateChanged += _ => BroadcastStatusIfUiAttached();
+        bridge.BridgeError += msg =>
+        {
+            _host?.SetExternalError(msg);
+            BroadcastStatusIfUiAttached(force: true);
+        };
         return bridge;
     }
 
@@ -804,6 +823,11 @@ public sealed class LoomForegroundService : Service
             BroadcastStatusIfUiAttached();
         };
         bridge.ScanStateChanged += _ => BroadcastStatusIfUiAttached();
+        bridge.BridgeError += msg =>
+        {
+            _host?.SetExternalError(msg);
+            BroadcastStatusIfUiAttached(force: true);
+        };
         bridge.TelemetryReceived += tel =>
         {
             if (!_uiAttached) return;
@@ -1125,6 +1149,18 @@ public sealed class LoomForegroundService : Service
         }
     }
 
+    private void RefreshForegroundIfNotProjection()
+    {
+        if (_hasActiveMediaProjection)
+            return;
+
+        bool killSwitchActive = _host?.Engine?.Safety.GetStats().KillSwitchActive == true;
+        string text = killSwitchActive
+            ? "Haptics stopped"
+            : BuildActiveNotificationText(LoadQuestConfig());
+        PromoteToForeground(text);
+    }
+
     private void PromoteToForeground(string text)
     {
         bool hasProjection = _hasActiveMediaProjection;
@@ -1325,16 +1361,18 @@ public sealed class LoomForegroundService : Service
         ReleaseRelayWifiLock();
         _isForegroundPromoted = false;
 
+        var bridgesToDispose = new List<IDisposable>(4);
         lock (RuntimeLock)
         {
-            _bleBridge?.Dispose();
-            _tactosyLeftBridge?.Dispose();
-            _tactosyRightBridge?.Dispose();
-            _trueGearBleBridge?.Dispose();
-            _bleBridge = null;
-            _tactosyLeftBridge = null;
-            _tactosyRightBridge = null;
-            _trueGearBleBridge = null;
+            if (_bleBridge != null) { bridgesToDispose.Add(_bleBridge); _bleBridge = null; }
+            if (_tactosyLeftBridge != null) { bridgesToDispose.Add(_tactosyLeftBridge); _tactosyLeftBridge = null; }
+            if (_tactosyRightBridge != null) { bridgesToDispose.Add(_tactosyRightBridge); _tactosyRightBridge = null; }
+            if (_trueGearBleBridge != null) { bridgesToDispose.Add(_trueGearBleBridge); _trueGearBleBridge = null; }
+        }
+
+        foreach (var bridge in bridgesToDispose)
+        {
+            try { bridge.Dispose(); } catch { }
         }
 
         _host?.Dispose();

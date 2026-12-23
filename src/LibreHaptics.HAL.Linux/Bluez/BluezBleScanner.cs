@@ -26,12 +26,14 @@ public sealed class BluezBleScanner : IBleScanner
 
     public event Action<DiscoveredBleDevice>? DeviceDiscovered;
     public event Action<bool>? ScanningStateChanged;
+    public event Action<string>? ScannerError;
 
     public BluezBleScanner(BluezAdapterSession? session = null, bool ownsSession = false)
     {
         _session = session ?? new BluezAdapterSession();
         _ownsSession = ownsSession;
         _session.DeviceDiscoveredOrUpdated += OnSessionDeviceUpdated;
+        _session.SessionError += OnSessionError;
     }
 
     public async Task StartScanAsync(Func<string, bool> nameFilter, int timeoutMs = 12000, CancellationToken ct = default)
@@ -125,7 +127,7 @@ public sealed class BluezBleScanner : IBleScanner
         }
     }
 
-    public IReadOnlyList<DiscoveredBleDevice> GetKnownSystemDevices(Func<string, bool> nameFilter)
+    public IReadOnlyList<DiscoveredBleDevice> GetConnectedSystemDevices(Func<string, bool> nameFilter)
     {
         ArgumentNullException.ThrowIfNull(nameFilter);
         if (_disposed)
@@ -143,7 +145,7 @@ public sealed class BluezBleScanner : IBleScanner
                 if (!BluezAdapterSession.TryExtractDeviceSnapshot(kvp.Key, props, out var snap))
                     continue;
 
-                if (!snap.Connected && !snap.Paired)
+                if (!snap.Connected)
                     continue;
 
                 if (!string.IsNullOrWhiteSpace(snap.Name) && nameFilter(snap.Name))
@@ -158,6 +160,52 @@ public sealed class BluezBleScanner : IBleScanner
             return Array.Empty<DiscoveredBleDevice>();
         }
     }
+
+    public IReadOnlyList<DiscoveredBleDevice> GetKnownSystemDevices(Func<string, bool> nameFilter)
+    {
+        ArgumentNullException.ThrowIfNull(nameFilter);
+        if (_disposed)
+            return Array.Empty<DiscoveredBleDevice>();
+
+        try
+        {
+            var objects = _session.GetManagedObjectsAsync().GetAwaiter().GetResult();
+            var connected = new List<DiscoveredBleDevice>();
+            var paired = new List<DiscoveredBleDevice>();
+            foreach (var kvp in objects)
+            {
+                if (!kvp.Value.TryGetValue(BluezAdapterSession.DeviceInterface, out var props))
+                    continue;
+
+                if (!BluezAdapterSession.TryExtractDeviceSnapshot(kvp.Key, props, out var snap))
+                    continue;
+
+                if (!snap.Connected && !snap.Paired)
+                    continue;
+
+                if (!string.IsNullOrWhiteSpace(snap.Name) && nameFilter(snap.Name))
+                {
+                    var dev = new DiscoveredBleDevice(snap.Name, snap.Address, snap.Rssi);
+                    if (snap.Connected)
+                        connected.Add(dev);
+                    else
+                        paired.Add(dev);
+                }
+            }
+
+            if (paired.Count == 0)
+                return connected;
+
+            connected.AddRange(paired);
+            return connected;
+        }
+        catch
+        {
+            return Array.Empty<DiscoveredBleDevice>();
+        }
+    }
+
+    private void OnSessionError(string error) => ScannerError?.Invoke(error);
 
     private void OnSessionDeviceUpdated(BluezDeviceSnapshot snap)
     {
@@ -196,6 +244,7 @@ public sealed class BluezBleScanner : IBleScanner
 
         try { StopScanAsync().GetAwaiter().GetResult(); } catch { }
         _session.DeviceDiscoveredOrUpdated -= OnSessionDeviceUpdated;
+        _session.SessionError -= OnSessionError;
         if (_ownsSession)
             _session.Dispose();
     }

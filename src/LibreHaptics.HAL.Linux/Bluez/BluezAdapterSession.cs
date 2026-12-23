@@ -40,17 +40,23 @@ public sealed class BluezAdapterSession : IDisposable
         ["type"] = VariantValue.String("command")
     };
 
+    private static readonly Dictionary<string, VariantValue> WriteRequestOptions = new()
+    {
+        ["type"] = VariantValue.String("request")
+    };
+
     private readonly SemaphoreSlim _connectGate = new(1, 1);
     private readonly SemaphoreSlim _discoveryGate = new(1, 1);
     private readonly object _lock = new();
 
-    private Connection? _connection;
+    private volatile Connection? _connection;
     private IDisposable? _interfacesAddedSub;
     private IDisposable? _interfacesRemovedSub;
     private IDisposable? _propertiesChangedSub;
-    private string? _adapterPath;
+    private volatile string? _adapterPath;
+    private int _connectionGeneration;
     private int _discoveryRefCount;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public event Action<BluezDeviceSnapshot>? DeviceDiscoveredOrUpdated;
     public event Action<string, string, Dictionary<string, VariantValue>>? DevicePropertiesChanged;
@@ -72,43 +78,81 @@ public sealed class BluezAdapterSession : IDisposable
             if (_connection != null && _adapterPath != null)
                 return true;
 
-            string? systemAddr = Address.System;
-            if (string.IsNullOrWhiteSpace(systemAddr))
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                ReportError("D-Bus system bus address is unavailable.");
-                return false;
-            }
-
-            var conn = new Connection(systemAddr);
-            try
-            {
-                await conn.ConnectAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(2500), ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                conn.Dispose();
-                ReportError($"Unable to connect to Linux system D-Bus (is bluetoothd running?): {ex.Message}");
-                return false;
-            }
-
-            lock (_lock)
-            {
-                if (_disposed)
+                Connection? conn = _connection;
+                if (conn == null)
                 {
-                    conn.Dispose();
-                    return false;
+                    string? systemAddr = Address.System;
+                    if (string.IsNullOrWhiteSpace(systemAddr))
+                    {
+                        ReportError("D-Bus system bus address is unavailable.");
+                        return false;
+                    }
+
+                    conn = new Connection(systemAddr);
+                    try
+                    {
+                        await conn.ConnectAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(2500), ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        conn.Dispose();
+                        ReportError($"Unable to connect to Linux system D-Bus (is bluetoothd running?): {ex.Message}");
+                        return false;
+                    }
+
+                    (IDisposable InterfacesAdded, IDisposable InterfacesRemoved, IDisposable PropertiesChanged) subs;
+                    try
+                    {
+                        subs = await SubscribeSignalsAsync(conn).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        try { conn.Dispose(); } catch { }
+                        if (attempt == 0 && IsConnectionBrokenException(ex))
+                            continue;
+
+                        ReportError($"Unable to subscribe to BlueZ D-Bus signals: {ex.Message}");
+                        return false;
+                    }
+
+                    lock (_lock)
+                    {
+                        if (_disposed)
+                        {
+                            try { subs.InterfacesAdded.Dispose(); } catch { }
+                            try { subs.InterfacesRemoved.Dispose(); } catch { }
+                            try { subs.PropertiesChanged.Dispose(); } catch { }
+                            try { conn.Dispose(); } catch { }
+                            return false;
+                        }
+                        _connection = conn;
+                        _interfacesAddedSub = subs.InterfacesAdded;
+                        _interfacesRemovedSub = subs.InterfacesRemoved;
+                        _propertiesChangedSub = subs.PropertiesChanged;
+                        _connectionGeneration++;
+                    }
                 }
-                _connection = conn;
+
+                var (adapter, connectionBroken) = await ResolveAdapterPathAsync(conn, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(adapter))
+                {
+                    _adapterPath = adapter;
+                    return true;
+                }
+
+                if (connectionBroken)
+                {
+                    InvalidateConnection();
+                    if (attempt == 0)
+                        continue;
+                }
+
+                return false;
             }
 
-            await SubscribeSignalsAsync(conn).ConfigureAwait(false);
-
-            string? adapter = await ResolveAdapterPathAsync(conn, ct).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(adapter))
-                return false;
-
-            _adapterPath = adapter;
-            return true;
+            return false;
         }
         finally
         {
@@ -119,35 +163,68 @@ public sealed class BluezAdapterSession : IDisposable
     public async Task<Dictionary<string, Dictionary<string, Dictionary<string, VariantValue>>>> GetManagedObjectsAsync(
         CancellationToken ct = default)
     {
-        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false) || _connection == null)
+        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
             return new Dictionary<string, Dictionary<string, Dictionary<string, VariantValue>>>();
 
-        MessageBuffer msg = BuildGetManagedObjectsMessage(_connection);
-        return await _connection.CallMethodAsync(
-            msg,
-            static (Message message, object? _) =>
-            {
-                var reader = message.GetBodyReader();
-                return ReadInterfacesAndProperties(ref reader);
-            },
-            null).WaitAsync(TimeSpan.FromMilliseconds(3000), ct).ConfigureAwait(false);
+        Connection? conn = _connection;
+        if (conn == null)
+            return new Dictionary<string, Dictionary<string, Dictionary<string, VariantValue>>>();
+
+        try
+        {
+            MessageBuffer msg = BuildGetManagedObjectsMessage(conn);
+            return await conn.CallMethodAsync(
+                msg,
+                static (Message message, object? _) =>
+                {
+                    var reader = message.GetBodyReader();
+                    return ReadInterfacesAndProperties(ref reader);
+                },
+                null).WaitAsync(TimeSpan.FromMilliseconds(3000), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+            throw;
+        }
     }
 
     public async Task<bool> AcquireDiscoveryAsync(CancellationToken ct = default)
     {
-        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false) || _connection == null || string.IsNullOrEmpty(_adapterPath))
+        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
             return false;
 
         await _discoveryGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_discoveryRefCount == 0)
+            Connection? conn;
+            string? adapterPath;
+            int gen;
+            int currentRefCount;
+            lock (_lock)
+            {
+                if (_disposed || _connection == null || string.IsNullOrEmpty(_adapterPath))
+                    return false;
+
+                conn = _connection;
+                adapterPath = _adapterPath;
+                gen = _connectionGeneration;
+                currentRefCount = _discoveryRefCount;
+            }
+
+            if (currentRefCount == 0)
             {
                 try
                 {
-                    await _connection.CallMethodAsync(BuildSetDiscoveryFilterMessage(_connection, _adapterPath))
+                    await conn.CallMethodAsync(BuildSetDiscoveryFilterMessage(conn, adapterPath))
                         .WaitAsync(TimeSpan.FromMilliseconds(2000), ct)
                         .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsConnectionBrokenException(ex))
+                {
+                    InvalidateConnection();
+                    ReportError($"BlueZ connection lost while setting discovery filter: {ex.Message}");
+                    return false;
                 }
                 catch
                 {
@@ -156,13 +233,19 @@ public sealed class BluezAdapterSession : IDisposable
 
                 try
                 {
-                    await _connection.CallMethodAsync(BuildSimpleMethodMessage(_connection, _adapterPath, AdapterInterface, "StartDiscovery"))
+                    await conn.CallMethodAsync(BuildSimpleMethodMessage(conn, adapterPath, AdapterInterface, "StartDiscovery"))
                         .WaitAsync(TimeSpan.FromMilliseconds(2500), ct)
                         .ConfigureAwait(false);
                 }
                 catch (DBusException ex) when (ex.ErrorName == "org.bluez.Error.InProgress")
                 {
                     // Discovery is already active on this adapter; continue safely
+                }
+                catch (Exception ex) when (IsConnectionBrokenException(ex))
+                {
+                    InvalidateConnection();
+                    ReportError($"BlueZ StartDiscovery failed (connection lost): {ex.Message}");
+                    return false;
                 }
                 catch (Exception ex)
                 {
@@ -171,8 +254,14 @@ public sealed class BluezAdapterSession : IDisposable
                 }
             }
 
-            _discoveryRefCount++;
-            return true;
+            lock (_lock)
+            {
+                if (_disposed || _connectionGeneration != gen)
+                    return false;
+
+                _discoveryRefCount++;
+                return true;
+            }
         }
         finally
         {
@@ -185,17 +274,31 @@ public sealed class BluezAdapterSession : IDisposable
         await _discoveryGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_discoveryRefCount <= 0)
-                return;
+            bool shouldStop;
+            Connection? conn;
+            string? adapterPath;
+            lock (_lock)
+            {
+                if (_disposed || _discoveryRefCount <= 0)
+                    return;
 
-            _discoveryRefCount--;
-            if (_discoveryRefCount == 0 && _connection != null && !string.IsNullOrEmpty(_adapterPath))
+                _discoveryRefCount--;
+                shouldStop = _discoveryRefCount == 0;
+                conn = _connection;
+                adapterPath = _adapterPath;
+            }
+
+            if (shouldStop && conn != null && !string.IsNullOrEmpty(adapterPath))
             {
                 try
                 {
-                    await _connection.CallMethodAsync(BuildSimpleMethodMessage(_connection, _adapterPath, AdapterInterface, "StopDiscovery"))
+                    await conn.CallMethodAsync(BuildSimpleMethodMessage(conn, adapterPath, AdapterInterface, "StopDiscovery"))
                         .WaitAsync(TimeSpan.FromMilliseconds(1500))
                         .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsConnectionBrokenException(ex))
+                {
+                    InvalidateConnection();
                 }
                 catch
                 {
@@ -210,13 +313,25 @@ public sealed class BluezAdapterSession : IDisposable
 
     public async Task<bool> ConnectDeviceAsync(string devicePath, CancellationToken ct = default)
     {
-        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false) || _connection == null)
+        if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
             return false;
 
-        await _connection.CallMethodAsync(BuildSimpleMethodMessage(_connection, devicePath, DeviceInterface, "Connect"))
-            .WaitAsync(TimeSpan.FromMilliseconds(10_000), ct)
-            .ConfigureAwait(false);
-        return true;
+        Connection? conn = _connection;
+        if (conn == null)
+            return false;
+
+        try
+        {
+            await conn.CallMethodAsync(BuildSimpleMethodMessage(conn, devicePath, DeviceInterface, "Connect"))
+                .WaitAsync(TimeSpan.FromMilliseconds(10_000), ct)
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+            throw;
+        }
     }
 
     public async Task DisconnectDeviceAsync(string devicePath)
@@ -231,22 +346,41 @@ public sealed class BluezAdapterSession : IDisposable
                 .WaitAsync(TimeSpan.FromMilliseconds(2000))
                 .ConfigureAwait(false);
         }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+        }
         catch
         {
         }
     }
 
-    public async Task<bool> WriteCharacteristicCommandAsync(string charPath, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
+    public Task<bool> WriteCharacteristicCommandAsync(string charPath, ReadOnlyMemory<byte> payload, CancellationToken ct = default)
+        => WriteCharacteristicAsync(charPath, payload, useWriteWithoutResponse: true, ct);
+
+    public async Task<bool> WriteCharacteristicAsync(
+        string charPath,
+        ReadOnlyMemory<byte> payload,
+        bool useWriteWithoutResponse,
+        CancellationToken ct = default)
     {
         Connection? conn = _connection;
         if (conn == null || string.IsNullOrEmpty(charPath))
             return false;
 
-        MessageBuffer msg = BuildCharWriteMessage(conn, charPath, payload);
-        await conn.CallMethodAsync(msg)
-            .WaitAsync(TimeSpan.FromMilliseconds(1500), ct)
-            .ConfigureAwait(false);
-        return true;
+        try
+        {
+            MessageBuffer msg = BuildCharWriteMessage(conn, charPath, payload, useWriteWithoutResponse);
+            await conn.CallMethodAsync(msg)
+                .WaitAsync(TimeSpan.FromMilliseconds(1500), ct)
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+            throw;
+        }
     }
 
     public async Task<byte[]?> ReadCharacteristicAsync(string charPath, CancellationToken ct = default)
@@ -255,11 +389,19 @@ public sealed class BluezAdapterSession : IDisposable
         if (conn == null || string.IsNullOrEmpty(charPath))
             return null;
 
-        MessageBuffer msg = BuildCharReadMessage(conn, charPath);
-        return await conn.CallMethodAsync(
-            msg,
-            static (Message message, object? _) => message.GetBodyReader().ReadArrayOfByte(),
-            null).WaitAsync(TimeSpan.FromMilliseconds(2000), ct).ConfigureAwait(false);
+        try
+        {
+            MessageBuffer msg = BuildCharReadMessage(conn, charPath);
+            return await conn.CallMethodAsync(
+                msg,
+                static (Message message, object? _) => message.GetBodyReader().ReadArrayOfByte(),
+                null).WaitAsync(TimeSpan.FromMilliseconds(2000), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+            throw;
+        }
     }
 
     public async Task<bool> SetCharacteristicNotifyAsync(string charPath, bool enable, CancellationToken ct = default)
@@ -268,11 +410,19 @@ public sealed class BluezAdapterSession : IDisposable
         if (conn == null || string.IsNullOrEmpty(charPath))
             return false;
 
-        string method = enable ? "StartNotify" : "StopNotify";
-        await conn.CallMethodAsync(BuildSimpleMethodMessage(conn, charPath, GattCharacteristicInterface, method))
-            .WaitAsync(TimeSpan.FromMilliseconds(2500), ct)
-            .ConfigureAwait(false);
-        return true;
+        try
+        {
+            string method = enable ? "StartNotify" : "StopNotify";
+            await conn.CallMethodAsync(BuildSimpleMethodMessage(conn, charPath, GattCharacteristicInterface, method))
+                .WaitAsync(TimeSpan.FromMilliseconds(2500), ct)
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            InvalidateConnection();
+            throw;
+        }
     }
 
     public static bool TryExtractDeviceSnapshot(
@@ -300,83 +450,98 @@ public sealed class BluezAdapterSession : IDisposable
         return true;
     }
 
-    private async Task SubscribeSignalsAsync(Connection conn)
+    private async Task<(IDisposable InterfacesAdded, IDisposable InterfacesRemoved, IDisposable PropertiesChanged)> SubscribeSignalsAsync(Connection conn)
     {
-        _interfacesAddedSub = await conn.AddMatchAsync<(string ObjectPath, Dictionary<string, Dictionary<string, VariantValue>> Interfaces)>(
-            new MatchRule
-            {
-                Type = MessageType.Signal,
-                Sender = BluezService,
-                Path = "/",
-                Interface = ObjectManagerInterface,
-                Member = "InterfacesAdded"
-            },
-            static (Message message, object? _) =>
-            {
-                var reader = message.GetBodyReader();
-                string objPath = reader.ReadObjectPathAsString();
-                var ifaces = ReadInterfacePropertiesMap(ref reader);
-                return (objPath, ifaces);
-            },
-            (Exception? ex, (string ObjectPath, Dictionary<string, Dictionary<string, VariantValue>> Interfaces) value, object? _, object? _) =>
-            {
-                if (ex != null)
-                    return;
-                var (objPath, ifaces) = value;
-                if (ifaces.TryGetValue(DeviceInterface, out var props) &&
-                    TryExtractDeviceSnapshot(objPath, props, out var snapshot))
+        IDisposable? interfacesAddedSub = null;
+        IDisposable? interfacesRemovedSub = null;
+        IDisposable? propertiesChangedSub = null;
+        try
+        {
+            interfacesAddedSub = await conn.AddMatchAsync<(string ObjectPath, Dictionary<string, Dictionary<string, VariantValue>> Interfaces)>(
+                new MatchRule
                 {
-                    DeviceDiscoveredOrUpdated?.Invoke(snapshot);
-                }
-            },
-            ObserverFlags.None,
-            null,
-            null,
-            false).ConfigureAwait(false);
+                    Type = MessageType.Signal,
+                    Sender = BluezService,
+                    Path = "/",
+                    Interface = ObjectManagerInterface,
+                    Member = "InterfacesAdded"
+                },
+                static (Message message, object? _) =>
+                {
+                    var reader = message.GetBodyReader();
+                    string objPath = reader.ReadObjectPathAsString();
+                    var ifaces = ReadInterfacePropertiesMap(ref reader);
+                    return (objPath, ifaces);
+                },
+                (Exception? ex, (string ObjectPath, Dictionary<string, Dictionary<string, VariantValue>> Interfaces) value, object? _, object? _) =>
+                {
+                    if (ex != null)
+                        return;
+                    var (objPath, ifaces) = value;
+                    if (ifaces.TryGetValue(DeviceInterface, out var props) &&
+                        TryExtractDeviceSnapshot(objPath, props, out var snapshot))
+                    {
+                        DeviceDiscoveredOrUpdated?.Invoke(snapshot);
+                    }
+                },
+                ObserverFlags.None,
+                null,
+                null,
+                false).ConfigureAwait(false);
 
-        _interfacesRemovedSub = await conn.AddMatchAsync<(string ObjectPath, string[] Interfaces)>(
-            new MatchRule
-            {
-                Type = MessageType.Signal,
-                Sender = BluezService,
-                Path = "/",
-                Interface = ObjectManagerInterface,
-                Member = "InterfacesRemoved"
-            },
-            static (Message message, object? _) =>
-            {
-                var reader = message.GetBodyReader();
-                string objPath = reader.ReadObjectPathAsString();
-                string[] removed = reader.ReadArrayOfString();
-                return (objPath, removed);
-            },
-            static (Exception? _, (string ObjectPath, string[] Interfaces) _, object? _, object? _) => { },
-            ObserverFlags.None,
-            null,
-            null,
-            false).ConfigureAwait(false);
+            interfacesRemovedSub = await conn.AddMatchAsync<(string ObjectPath, string[] Interfaces)>(
+                new MatchRule
+                {
+                    Type = MessageType.Signal,
+                    Sender = BluezService,
+                    Path = "/",
+                    Interface = ObjectManagerInterface,
+                    Member = "InterfacesRemoved"
+                },
+                static (Message message, object? _) =>
+                {
+                    var reader = message.GetBodyReader();
+                    string objPath = reader.ReadObjectPathAsString();
+                    string[] removed = reader.ReadArrayOfString();
+                    return (objPath, removed);
+                },
+                static (Exception? _, (string ObjectPath, string[] Interfaces) _, object? _, object? _) => { },
+                ObserverFlags.None,
+                null,
+                null,
+                false).ConfigureAwait(false);
 
-        _propertiesChangedSub = await conn.AddMatchAsync<BluezPropertiesChangedEvent>(
-            new MatchRule
-            {
-                Type = MessageType.Signal,
-                Sender = BluezService,
-                Interface = PropertiesInterface,
-                Member = "PropertiesChanged"
-            },
-            static (Message message, object? _) =>
-            {
-                var reader = message.GetBodyReader();
-                string ifaceName = reader.ReadString();
-                Dictionary<string, VariantValue> changed = reader.ReadDictionaryOfStringToVariantValue();
-                _ = reader.ReadArrayOfString(); // invalidated
-                return new BluezPropertiesChangedEvent(message.PathAsString ?? string.Empty, ifaceName, changed);
-            },
-            OnPropertiesChangedNotification,
-            ObserverFlags.None,
-            null,
-            null,
-            false).ConfigureAwait(false);
+            propertiesChangedSub = await conn.AddMatchAsync<BluezPropertiesChangedEvent>(
+                new MatchRule
+                {
+                    Type = MessageType.Signal,
+                    Sender = BluezService,
+                    Interface = PropertiesInterface,
+                    Member = "PropertiesChanged"
+                },
+                static (Message message, object? _) =>
+                {
+                    var reader = message.GetBodyReader();
+                    string ifaceName = reader.ReadString();
+                    Dictionary<string, VariantValue> changed = reader.ReadDictionaryOfStringToVariantValue();
+                    _ = reader.ReadArrayOfString(); // invalidated
+                    return new BluezPropertiesChangedEvent(message.PathAsString ?? string.Empty, ifaceName, changed);
+                },
+                OnPropertiesChangedNotification,
+                ObserverFlags.None,
+                null,
+                null,
+                false).ConfigureAwait(false);
+
+            return (interfacesAddedSub, interfacesRemovedSub, propertiesChangedSub);
+        }
+        catch
+        {
+            try { propertiesChangedSub?.Dispose(); } catch { }
+            try { interfacesRemovedSub?.Dispose(); } catch { }
+            try { interfacesAddedSub?.Dispose(); } catch { }
+            throw;
+        }
     }
 
     private void OnPropertiesChangedNotification(
@@ -429,7 +594,7 @@ public sealed class BluezAdapterSession : IDisposable
         }
     }
 
-    private async Task<string?> ResolveAdapterPathAsync(Connection conn, CancellationToken ct)
+    private async Task<(string? AdapterPath, bool ConnectionBroken)> ResolveAdapterPathAsync(Connection conn, CancellationToken ct)
     {
         try
         {
@@ -451,24 +616,59 @@ public sealed class BluezAdapterSession : IDisposable
 
                 fallbackAdapter ??= kvp.Key;
                 if (TryGetBool(props, "Powered"))
-                    return kvp.Key;
+                    return (kvp.Key, false);
             }
 
             if (fallbackAdapter == null)
             {
                 ReportError("No Bluetooth adapter was found in BlueZ.");
-                return null;
+                return (null, false);
             }
 
             ReportError("Bluetooth adapter is powered off. Enable Bluetooth in system settings.");
-            return null;
+            return (null, false);
+        }
+        catch (Exception ex) when (IsConnectionBrokenException(ex))
+        {
+            return (null, true);
         }
         catch (Exception ex)
         {
             ReportError($"Failed to query BlueZ adapters: {ex.Message}");
-            return null;
+            return (null, false);
         }
     }
+
+    private void InvalidateConnection()
+    {
+        Connection? conn;
+        IDisposable? sub1;
+        IDisposable? sub2;
+        IDisposable? sub3;
+
+        lock (_lock)
+        {
+            conn = _connection;
+            sub1 = _interfacesAddedSub;
+            sub2 = _interfacesRemovedSub;
+            sub3 = _propertiesChangedSub;
+            _connection = null;
+            _interfacesAddedSub = null;
+            _interfacesRemovedSub = null;
+            _propertiesChangedSub = null;
+            _adapterPath = null;
+            _connectionGeneration++;
+            _discoveryRefCount = 0;
+        }
+
+        try { sub1?.Dispose(); } catch { }
+        try { sub2?.Dispose(); } catch { }
+        try { sub3?.Dispose(); } catch { }
+        try { conn?.Dispose(); } catch { }
+    }
+
+    private static bool IsConnectionBrokenException(Exception ex)
+        => ex is DisconnectedException or IOException or ObjectDisposedException;
 
     private static string ExtractAddressFromDevicePath(string objectPath)
     {
@@ -577,7 +777,11 @@ public sealed class BluezAdapterSession : IDisposable
         return writer.CreateMessage();
     }
 
-    private static MessageBuffer BuildCharWriteMessage(Connection conn, string charPath, ReadOnlyMemory<byte> payload)
+    private static MessageBuffer BuildCharWriteMessage(
+        Connection conn,
+        string charPath,
+        ReadOnlyMemory<byte> payload,
+        bool useWriteWithoutResponse)
     {
         using var writer = conn.GetMessageWriter();
         writer.WriteMethodCallHeader(
@@ -604,7 +808,7 @@ public sealed class BluezAdapterSession : IDisposable
             }
             writer.WriteArrayEnd(arrayStart);
         }
-        writer.WriteDictionary(WriteCommandOptions);
+        writer.WriteDictionary(useWriteWithoutResponse ? WriteCommandOptions : WriteRequestOptions);
         return writer.CreateMessage();
     }
 

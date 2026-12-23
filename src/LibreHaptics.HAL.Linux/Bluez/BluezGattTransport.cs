@@ -13,8 +13,9 @@ namespace LibreHaptics.HAL.Linux.Bluez;
 public sealed class BluezGattTransport : IBleGattTransport
 {
     private readonly BluezAdapterSession _session;
+    private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly SemaphoreSlim _gattOpLock = new(1, 1);
-    private readonly ConcurrentDictionary<(Guid Service, Guid Char), string> _characteristicPaths = new();
+    private readonly ConcurrentDictionary<(Guid Service, Guid Char), (string Path, bool SupportsWriteWithoutResponse)> _characteristicPaths = new();
     private readonly ConcurrentDictionary<string, Guid> _notifiedCharPathToUuid = new(StringComparer.Ordinal);
     private readonly object _stateLock = new();
 
@@ -45,103 +46,238 @@ public sealed class BluezGattTransport : IBleGattTransport
         if (string.IsNullOrWhiteSpace(address))
             return false;
 
-        await DisconnectAsync().ConfigureAwait(false);
+        await _connectionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+                return false;
 
-        if (!await _session.EnsureConnectedAsync(ct).ConfigureAwait(false))
-            return false;
+            await DisconnectLockedAsync().ConfigureAwait(false);
 
-        string normalizedAddr = address.Trim();
-        var objects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
-        string? foundPath = null;
-        BluezDeviceSnapshot? foundSnap = null;
+            if (!await _session.EnsureConnectedAsync(ct).ConfigureAwait(false))
+                return false;
 
+            string normalizedAddr = address.Trim();
+            var objects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
+            (string? foundPath, BluezDeviceSnapshot? foundSnap) = FindDeviceByAddress(objects, normalizedAddr);
+
+            if (string.IsNullOrWhiteSpace(foundPath))
+            {
+                bool discovered = await ProbeDeviceInBluezAsync(normalizedAddr, timeoutMs: 4000, ct).ConfigureAwait(false);
+                if (discovered)
+                {
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                    objects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
+                    (foundPath, foundSnap) = FindDeviceByAddress(objects, normalizedAddr);
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(foundPath))
+            {
+                TransportError?.Invoke($"BLE device {normalizedAddr} was not found in BlueZ. Scan first before connecting.");
+                return false;
+            }
+
+            var resolvedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_stateLock)
+            {
+                _devicePath = foundPath;
+                _servicesResolvedTcs = resolvedTcs;
+            }
+
+            if (foundSnap?.ServicesResolved == true)
+            {
+                resolvedTcs.TrySetResult(true);
+            }
+
+            try
+            {
+                if (foundSnap?.Connected != true)
+                {
+                    await ConnectDeviceWithRetryAsync(foundPath, ct).ConfigureAwait(false);
+                }
+
+                // Re-check managed objects after ConnectAsync in case ServicesResolved already became true
+                var postConnectObjects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
+                if (postConnectObjects.TryGetValue(foundPath, out var devIfaces) &&
+                    devIfaces.TryGetValue(BluezAdapterSession.DeviceInterface, out var devProps) &&
+                    BluezAdapterSession.TryGetBool(devProps, "ServicesResolved"))
+                {
+                    resolvedTcs.TrySetResult(true);
+                }
+
+                bool resolved = resolvedTcs.Task.IsCompleted
+                    ? await resolvedTcs.Task.ConfigureAwait(false)
+                    : await resolvedTcs.Task.WaitAsync(TimeSpan.FromMilliseconds(8000), ct).ConfigureAwait(false);
+
+                if (!resolved)
+                {
+                    TransportError?.Invoke($"BLE device {normalizedAddr} disconnected before GATT services were resolved.");
+                    await DisconnectLockedAsync().ConfigureAwait(false);
+                    return false;
+                }
+
+                postConnectObjects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
+                if (!postConnectObjects.TryGetValue(foundPath, out var finalIfaces) ||
+                    !finalIfaces.TryGetValue(BluezAdapterSession.DeviceInterface, out var finalProps) ||
+                    !BluezAdapterSession.TryGetBool(finalProps, "Connected") ||
+                    !BluezAdapterSession.TryGetBool(finalProps, "ServicesResolved"))
+                {
+                    TransportError?.Invoke($"BLE device {normalizedAddr} disconnected before connection completed.");
+                    await DisconnectLockedAsync().ConfigureAwait(false);
+                    return false;
+                }
+
+                BuildCharacteristicMap(foundPath, postConnectObjects);
+
+                bool aborted = false;
+                lock (_stateLock)
+                {
+                    if (_disposed || !string.Equals(_devicePath, foundPath, StringComparison.Ordinal))
+                    {
+                        aborted = true;
+                    }
+                    else
+                    {
+                        ConnectedAddress = normalizedAddr;
+                        ConnectedName = foundSnap?.Name;
+                        _connected = true;
+                    }
+                }
+
+                if (aborted)
+                {
+                    await DisconnectLockedAsync().ConfigureAwait(false);
+                    return false;
+                }
+
+                ConnectionStateChanged?.Invoke(true);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                TransportError?.Invoke($"Timed out waiting for BlueZ GATT service discovery on {normalizedAddr}.");
+                await DisconnectLockedAsync().ConfigureAwait(false);
+                return false;
+            }
+            catch (OperationCanceledException)
+            {
+                await DisconnectLockedAsync().ConfigureAwait(false);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                TransportError?.Invoke($"BlueZ connection error ({normalizedAddr}): {ex.Message}");
+                await DisconnectLockedAsync().ConfigureAwait(false);
+                return false;
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    if (ReferenceEquals(_servicesResolvedTcs, resolvedTcs))
+                        _servicesResolvedTcs = null;
+                }
+            }
+        }
+        finally
+        {
+            _connectionLock.Release();
+        }
+    }
+
+    private static (string? Path, BluezDeviceSnapshot? Snapshot) FindDeviceByAddress(
+        Dictionary<string, Dictionary<string, Dictionary<string, VariantValue>>> objects,
+        string normalizedAddr)
+    {
         foreach (var kvp in objects)
         {
             if (kvp.Value.TryGetValue(BluezAdapterSession.DeviceInterface, out var props) &&
                 BluezAdapterSession.TryExtractDeviceSnapshot(kvp.Key, props, out var snap) &&
                 string.Equals(snap.Address, normalizedAddr, StringComparison.OrdinalIgnoreCase))
             {
-                foundPath = kvp.Key;
-                foundSnap = snap;
-                break;
+                return (kvp.Key, snap);
             }
         }
 
-        if (string.IsNullOrWhiteSpace(foundPath))
+        return (null, null);
+    }
+
+    private async Task<bool> ProbeDeviceInBluezAsync(string normalizedAddr, int timeoutMs, CancellationToken ct)
+    {
+        var foundTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void OnDiscovered(BluezDeviceSnapshot snap)
         {
-            TransportError?.Invoke($"BLE device {normalizedAddr} was not found in BlueZ. Scan first before connecting.");
-            return false;
+            if (string.Equals(snap.Address, normalizedAddr, StringComparison.OrdinalIgnoreCase))
+            {
+                foundTcs.TrySetResult(true);
+            }
         }
 
-        var resolvedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_stateLock)
-        {
-            _devicePath = foundPath;
-            _servicesResolvedTcs = resolvedTcs;
-        }
-
-        if (foundSnap?.ServicesResolved == true)
-        {
-            resolvedTcs.TrySetResult(true);
-        }
-
+        _session.DeviceDiscoveredOrUpdated += OnDiscovered;
+        bool acquired = false;
         try
         {
-            if (foundSnap?.Connected != true)
-            {
-                await _session.ConnectDeviceAsync(foundPath, ct).ConfigureAwait(false);
-            }
+            acquired = await _session.AcquireDiscoveryAsync(ct).ConfigureAwait(false);
+            if (!acquired)
+                return false;
 
-            // Re-check managed objects after ConnectAsync in case ServicesResolved already became true
-            var postConnectObjects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
-            if (postConnectObjects.TryGetValue(foundPath, out var devIfaces) &&
-                devIfaces.TryGetValue(BluezAdapterSession.DeviceInterface, out var devProps) &&
-                BluezAdapterSession.TryGetBool(devProps, "ServicesResolved"))
-            {
-                resolvedTcs.TrySetResult(true);
-            }
+            var existing = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
+            if (FindDeviceByAddress(existing, normalizedAddr).Path != null)
+                return true;
 
-            if (!resolvedTcs.Task.IsCompleted)
-            {
-                await resolvedTcs.Task.WaitAsync(TimeSpan.FromMilliseconds(8000), ct).ConfigureAwait(false);
-            }
-
-            postConnectObjects = await _session.GetManagedObjectsAsync(ct).ConfigureAwait(false);
-            BuildCharacteristicMap(foundPath, postConnectObjects);
-
-            ConnectedAddress = normalizedAddr;
-            ConnectedName = foundSnap?.Name;
-            _connected = true;
-            ConnectionStateChanged?.Invoke(true);
-            return true;
+            return await foundTcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            TransportError?.Invoke($"Timed out waiting for BlueZ GATT service discovery on {normalizedAddr}.");
-            await DisconnectAsync().ConfigureAwait(false);
             return false;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            await DisconnectAsync().ConfigureAwait(false);
-            return false;
+            throw;
         }
-        catch (Exception ex)
+        catch
         {
-            TransportError?.Invoke($"BlueZ connection error ({normalizedAddr}): {ex.Message}");
-            await DisconnectAsync().ConfigureAwait(false);
             return false;
         }
         finally
         {
-            lock (_stateLock)
+            _session.DeviceDiscoveredOrUpdated -= OnDiscovered;
+            if (acquired)
             {
-                _servicesResolvedTcs = null;
+                await _session.ReleaseDiscoveryAsync().ConfigureAwait(false);
             }
         }
     }
 
+    private async Task ConnectDeviceWithRetryAsync(string devicePath, CancellationToken ct)
+    {
+        try
+        {
+            await _session.ConnectDeviceAsync(devicePath, ct).ConfigureAwait(false);
+        }
+        catch (DBusException ex) when (ex.ErrorName is "org.bluez.Error.Failed" or "org.bluez.Error.InProgress")
+        {
+            await Task.Delay(250, ct).ConfigureAwait(false);
+            await _session.ConnectDeviceAsync(devicePath, ct).ConfigureAwait(false);
+        }
+    }
+
     public async Task DisconnectAsync()
+    {
+        await _connectionLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await DisconnectLockedAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectionLock.Release();
+        }
+    }
+
+    private async Task DisconnectLockedAsync()
     {
         string? devPath;
         bool wasConnected;
@@ -158,6 +294,8 @@ public sealed class BluezGattTransport : IBleGattTransport
             notifyPaths = _notifiedCharPathToUuid.Keys.ToList();
             _notifiedCharPathToUuid.Clear();
             _characteristicPaths.Clear();
+            ConnectedAddress = null;
+            ConnectedName = null;
         }
 
         foreach (string charPath in notifyPaths)
@@ -169,9 +307,6 @@ public sealed class BluezGattTransport : IBleGattTransport
         {
             await _session.DisconnectDeviceAsync(devPath).ConfigureAwait(false);
         }
-
-        ConnectedAddress = null;
-        ConnectedName = null;
 
         if (wasConnected)
         {
@@ -198,7 +333,7 @@ public sealed class BluezGattTransport : IBleGattTransport
         if (!_connected)
             return BleWriteResult.Fail(BleWriteFailureReason.NotConnected);
 
-        if (!_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out string? charPath))
+        if (!_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out var charInfo))
             return BleWriteResult.Fail(BleWriteFailureReason.CharacteristicNotFound);
 
         await _gattOpLock.WaitAsync(ct).ConfigureAwait(false);
@@ -207,10 +342,14 @@ public sealed class BluezGattTransport : IBleGattTransport
             if (!_connected)
                 return BleWriteResult.Fail(BleWriteFailureReason.NotConnected);
 
-            bool ok = await _session.WriteCharacteristicCommandAsync(charPath, payload, ct).ConfigureAwait(false);
+            bool ok = await _session.WriteCharacteristicAsync(charInfo.Path, payload, charInfo.SupportsWriteWithoutResponse, ct).ConfigureAwait(false);
             return ok
                 ? BleWriteResult.Ok
-                : BleWriteResult.Fail(BleWriteFailureReason.RejectedByStack, "BlueZ WriteValue(command) failed.");
+                : BleWriteResult.Fail(
+                    BleWriteFailureReason.RejectedByStack,
+                    charInfo.SupportsWriteWithoutResponse
+                        ? "BlueZ WriteValue(command) failed."
+                        : "BlueZ WriteValue(request) failed.");
         }
         catch (OperationCanceledException)
         {
@@ -231,7 +370,7 @@ public sealed class BluezGattTransport : IBleGattTransport
         Guid characteristicUuid,
         CancellationToken ct = default)
     {
-        if (!_connected || !_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out string? charPath))
+        if (!_connected || !_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out var charInfo))
             return null;
 
         await _gattOpLock.WaitAsync(ct).ConfigureAwait(false);
@@ -240,7 +379,7 @@ public sealed class BluezGattTransport : IBleGattTransport
             if (!_connected)
                 return null;
 
-            return await _session.ReadCharacteristicAsync(charPath, ct).ConfigureAwait(false);
+            return await _session.ReadCharacteristicAsync(charInfo.Path, ct).ConfigureAwait(false);
         }
         catch
         {
@@ -257,9 +396,10 @@ public sealed class BluezGattTransport : IBleGattTransport
         Guid characteristicUuid,
         CancellationToken ct = default)
     {
-        if (!_connected || !_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out string? charPath))
+        if (!_connected || !_characteristicPaths.TryGetValue((serviceUuid, characteristicUuid), out var charInfo))
             return false;
 
+        string charPath = charInfo.Path;
         await _gattOpLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -326,31 +466,69 @@ public sealed class BluezGattTransport : IBleGattTransport
             string svcPath = svcPathVal.GetObjectPathAsString();
             if (servicePathToUuid.TryGetValue(svcPath, out Guid serviceUuid))
             {
-                _characteristicPaths[(serviceUuid, charUuid)] = kvp.Key;
+                bool supportsWriteWithoutResponse = true;
+                if (charProps.TryGetValue("Flags", out VariantValue flagsVal) && flagsVal.Type == VariantValueType.Array)
+                {
+                    try
+                    {
+                        string[] flags = flagsVal.GetArray<string>();
+                        bool hasWwr = flags.Any(f => string.Equals(f, "write-without-response", StringComparison.OrdinalIgnoreCase));
+                        bool hasWrite = flags.Any(f => string.Equals(f, "write", StringComparison.OrdinalIgnoreCase));
+                        supportsWriteWithoutResponse = hasWwr || !hasWrite;
+                    }
+                    catch
+                    {
+                        supportsWriteWithoutResponse = true;
+                    }
+                }
+
+                _characteristicPaths[(serviceUuid, charUuid)] = (kvp.Key, supportsWriteWithoutResponse);
             }
         }
     }
 
     private void OnDevicePropertiesChanged(string objectPath, string interfaceName, Dictionary<string, VariantValue> changed)
     {
-        if (!string.Equals(objectPath, _devicePath, StringComparison.Ordinal))
-            return;
+        TaskCompletionSource<bool>? pendingResolvedTcs = null;
+        TaskCompletionSource<bool>? pendingDisconnectedTcs = null;
+        bool notifyDisconnected = false;
 
-        if (changed.TryGetValue("ServicesResolved", out VariantValue resolvedVal) &&
-            resolvedVal.Type == VariantValueType.Bool &&
-            resolvedVal.GetBool())
+        lock (_stateLock)
         {
-            _servicesResolvedTcs?.TrySetResult(true);
+            if (!string.Equals(objectPath, _devicePath, StringComparison.Ordinal))
+                return;
+
+            if (changed.TryGetValue("ServicesResolved", out VariantValue resolvedVal) &&
+                resolvedVal.Type == VariantValueType.Bool &&
+                resolvedVal.GetBool())
+            {
+                pendingResolvedTcs = _servicesResolvedTcs;
+            }
+
+            if (changed.TryGetValue("Connected", out VariantValue connVal) &&
+                connVal.Type == VariantValueType.Bool &&
+                !connVal.GetBool())
+            {
+                pendingDisconnectedTcs = _servicesResolvedTcs;
+                _devicePath = null;
+
+                if (_connected)
+                {
+                    _connected = false;
+                    _notifiedCharPathToUuid.Clear();
+                    _characteristicPaths.Clear();
+                    ConnectedAddress = null;
+                    ConnectedName = null;
+                    notifyDisconnected = true;
+                }
+            }
         }
 
-        if (changed.TryGetValue("Connected", out VariantValue connVal) &&
-            connVal.Type == VariantValueType.Bool &&
-            !connVal.GetBool() &&
-            _connected)
+        pendingDisconnectedTcs?.TrySetResult(false);
+        pendingResolvedTcs?.TrySetResult(true);
+
+        if (notifyDisconnected)
         {
-            _connected = false;
-            _notifiedCharPathToUuid.Clear();
-            _characteristicPaths.Clear();
             ConnectionStateChanged?.Invoke(false);
         }
     }
@@ -376,5 +554,6 @@ public sealed class BluezGattTransport : IBleGattTransport
         _session.CharacteristicValueChanged -= OnCharacteristicValueChanged;
         _session.SessionError -= OnSessionError;
         _gattOpLock.Dispose();
+        _connectionLock.Dispose();
     }
 }

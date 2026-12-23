@@ -23,6 +23,7 @@ public sealed record TrueGearBridgeOptions
     public int EmergencyGapMs { get; init; } = 20;
     public int DisposeEmergencyWaitMs { get; init; } = 220;
     public double WriteTimeoutMs { get; init; } = 120.0;
+    public int PairedScanFallbackDelayMs { get; init; } = 2_500;
     public int[] ReconnectDelaysMs { get; init; } = [3_000, 6_000, 12_000];
 }
 
@@ -77,6 +78,11 @@ public sealed class TrueGearBleBridge : IHardwareBridge
     private Task? _writerTask;
     private CancellationTokenSource? _reconnectCts;
     private CancellationTokenSource? _connectCts;
+    private CancellationTokenSource? _pairedFallbackCts;
+    private long _scanGeneration;
+    private bool _autoConnectOnScan;
+    private bool _autoConnectAllowAnyAddress;
+    private readonly HashSet<string> _scanFailedAddresses = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _hasNewMotorData;
     private bool _hasActiveLastSentMotors;
@@ -224,6 +230,7 @@ public sealed class TrueGearBleBridge : IHardwareBridge
 
         _scanner.DeviceDiscovered += OnScannerDeviceDiscovered;
         _scanner.ScanningStateChanged += OnScannerStateChanged;
+        _scanner.ScannerError += OnScannerError;
     }
 
     public ActuatorLatencyProfile GetLatencyProfile() => ActuatorLatencyProfile.Erm;
@@ -275,20 +282,30 @@ public sealed class TrueGearBleBridge : IHardwareBridge
         if (_disposed || IsConnected || _isConnecting)
             return IsConnected;
 
-        IReadOnlyList<DiscoveredBleDevice> known = _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsTrueGearName);
-        if (known.Count == 0)
-            return false;
+        IReadOnlyList<DiscoveredBleDevice> connected = _scanner.GetConnectedSystemDevices(BleDeviceNameFilters.IsTrueGearName);
+        DiscoveredBleDevice? match = PickSystemCandidate(connected);
 
-        DiscoveredBleDevice? match = !string.IsNullOrWhiteSpace(TargetDeviceAddress)
-            ? known.FirstOrDefault(d => string.Equals(d.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
-            : known[0];
+        if (match == null)
+        {
+            IReadOnlyList<DiscoveredBleDevice> known = _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsTrueGearName);
+            match = PickSystemCandidate(known);
+        }
 
         if (match == null)
             return false;
 
-        TargetDeviceAddress ??= match.Address.Trim();
         _ = ConnectAsync(match.Address);
         return true;
+    }
+
+    private DiscoveredBleDevice? PickSystemCandidate(IReadOnlyList<DiscoveredBleDevice> candidates)
+    {
+        if (candidates.Count == 0)
+            return null;
+
+        return !string.IsNullOrWhiteSpace(TargetDeviceAddress)
+            ? candidates.FirstOrDefault(d => string.Equals(d.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
+            : candidates[0];
     }
 
     public async Task<bool> StartScanAsync(
@@ -306,46 +323,222 @@ public sealed class TrueGearBleBridge : IHardwareBridge
             ? minCooldownMs + 1.0
             : (now - _lastScanRequestTicks) * 1000.0 / Stopwatch.Frequency;
         if (sinceScanMs < minCooldownMs && _scanner.IsScanning)
+        {
+            if (autoConnect)
+            {
+                lock (_lifecycleLock)
+                {
+                    if (!_disposed && !_manualShutdown)
+                    {
+                        _autoConnectOnScan = true;
+                        _autoConnectAllowAnyAddress |= forceRestart || string.IsNullOrWhiteSpace(TargetDeviceAddress);
+                    }
+                }
+            }
             return true;
+        }
 
         _lastScanRequestTicks = now;
 
-        int clampedTimeout = Math.Clamp(timeoutMs, 2_000, 25_000);
-        Action<DiscoveredBleDevice>? autoConnectHandler = null;
-        if (autoConnect)
+        bool allowAnyAddress = forceRestart || string.IsNullOrWhiteSpace(TargetDeviceAddress);
+        long scanGeneration;
+        lock (_lifecycleLock)
         {
-            autoConnectHandler = dev =>
+            scanGeneration = ++_scanGeneration;
+            CancelPairedFallbackLocked();
+            _scanFailedAddresses.Clear();
+        }
+
+        if (autoConnect && !IsConnected && !_isConnecting)
+        {
+            IReadOnlyList<DiscoveredBleDevice> connected = _scanner.GetConnectedSystemDevices(BleDeviceNameFilters.IsTrueGearName);
+            DiscoveredBleDevice? match = connected.Count == 0
+                ? null
+                : (!forceRestart && !string.IsNullOrWhiteSpace(TargetDeviceAddress)
+                    ? connected.FirstOrDefault(d => string.Equals(d.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
+                    : connected[0]);
+
+            if (match != null)
             {
-                if (_disposed || IsConnected || _isConnecting || _manualShutdown)
-                    return;
+                bool connectedOk = await ConnectInternalAsync(
+                    match.Address,
+                    isReconnectAttempt: false,
+                    ct,
+                    commitTargetOnlyOnSuccess: true).ConfigureAwait(false);
+                if (connectedOk)
+                    return true;
 
-                if (!string.IsNullOrWhiteSpace(TargetDeviceAddress) &&
-                    !string.Equals(dev.Address.Trim(), TargetDeviceAddress, StringComparison.OrdinalIgnoreCase))
+                lock (_lifecycleLock)
                 {
-                    return;
+                    _scanFailedAddresses.Add(match.Address.Trim());
                 }
+            }
+        }
 
-                _ = ConnectAsync(dev.Address);
-            };
-            _scanner.DeviceDiscovered += autoConnectHandler;
+        int clampedTimeout = Math.Clamp(timeoutMs, 2_000, 25_000);
+        long scanDeadlineTicks = Stopwatch.GetTimestamp() + (long)(clampedTimeout * (double)Stopwatch.Frequency / 1000.0);
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _scanGeneration != scanGeneration)
+                return false;
+
+            _manualShutdown = false;
+            _autoConnectOnScan = autoConnect;
+            _autoConnectAllowAnyAddress = allowAnyAddress;
         }
 
         try
         {
             await _scanner.StartScanAsync(BleDeviceNameFilters.IsTrueGearName, clampedTimeout, ct).ConfigureAwait(false);
-            return true;
         }
         catch (Exception ex)
         {
+            lock (_lifecycleLock)
+            {
+                if (_scanGeneration == scanGeneration)
+                {
+                    _autoConnectOnScan = false;
+                    CancelPairedFallbackLocked();
+                }
+            }
             ReportError($"TrueGear BLE scan failed: {ex.Message}");
             return false;
         }
-        finally
+
+        if (autoConnect && _options.PairedScanFallbackDelayMs > 0 && !IsConnected && !_isConnecting)
         {
-            if (autoConnectHandler != null)
+            SchedulePairedFallbackIfAvailable(forceRestart, scanGeneration, scanDeadlineTicks);
+        }
+
+        return true;
+    }
+
+    private void SchedulePairedFallbackIfAvailable(bool forceRestart, long scanGeneration, long scanDeadlineTicks)
+    {
+        DiscoveredBleDevice? candidate;
+        CancellationTokenSource cts;
+        CancellationToken token;
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _manualShutdown || !_autoConnectOnScan || IsConnected || _isConnecting || _scanGeneration != scanGeneration)
+                return;
+
+            IReadOnlyList<DiscoveredBleDevice> known = _scanner.GetKnownSystemDevices(BleDeviceNameFilters.IsTrueGearName);
+            candidate = known.FirstOrDefault(d =>
             {
-                _scanner.DeviceDiscovered -= autoConnectHandler;
+                string addr = d.Address.Trim();
+                if (string.IsNullOrWhiteSpace(addr) || _scanFailedAddresses.Contains(addr))
+                    return false;
+
+                return forceRestart ||
+                       _autoConnectAllowAnyAddress ||
+                       string.IsNullOrWhiteSpace(TargetDeviceAddress) ||
+                       string.Equals(addr, TargetDeviceAddress, StringComparison.OrdinalIgnoreCase);
+            });
+            if (candidate == null)
+                return;
+
+            CancelPairedFallbackLocked();
+            cts = new CancellationTokenSource();
+            _pairedFallbackCts = cts;
+            token = cts.Token;
+        }
+
+        string candidateAddress = candidate.Address.Trim();
+        int delayMs = _options.PairedScanFallbackDelayMs;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token).ConfigureAwait(false);
+
+                bool claimed = false;
+                lock (_lifecycleLock)
+                {
+                    if (!_disposed && !_manualShutdown && !IsConnected && !_isConnecting &&
+                        _autoConnectOnScan && _scanGeneration == scanGeneration && !token.IsCancellationRequested)
+                    {
+                        _autoConnectOnScan = false;
+                        claimed = true;
+                    }
+                }
+
+                if (!claimed)
+                    return;
+
+                // Pass CancellationToken.None so ConnectInternalAsync cancelling _pairedFallbackCts does not cancel itself.
+                bool ok = await ConnectInternalAsync(
+                    candidateAddress,
+                    isReconnectAttempt: false,
+                    CancellationToken.None,
+                    commitTargetOnlyOnSuccess: true).ConfigureAwait(false);
+                if (!ok)
+                {
+                    int remainingMs = (int)Math.Ceiling((scanDeadlineTicks - Stopwatch.GetTimestamp()) * 1000.0 / Stopwatch.Frequency);
+                    bool shouldResumeScan;
+                    lock (_lifecycleLock)
+                    {
+                        if (_disposed || _manualShutdown || IsConnected || _isConnecting || _scanGeneration != scanGeneration)
+                            return;
+
+                        _scanFailedAddresses.Add(candidateAddress);
+                        shouldResumeScan = remainingMs >= 2_000;
+                        if (shouldResumeScan)
+                        {
+                            _autoConnectOnScan = true;
+                        }
+                    }
+
+                    if (shouldResumeScan)
+                    {
+                        try
+                        {
+                            await _scanner.StartScanAsync(
+                                BleDeviceNameFilters.IsTrueGearName,
+                                Math.Clamp(remainingMs, 2_000, 25_000),
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            lock (_lifecycleLock)
+                            {
+                                if (_scanGeneration == scanGeneration)
+                                    _autoConnectOnScan = false;
+                            }
+                            ReportError($"TrueGear BLE scan failed: {ex.Message}");
+                            return;
+                        }
+
+                        if (!_disposed && !_manualShutdown && !IsConnected && !_isConnecting)
+                        {
+                            SchedulePairedFallbackIfAvailable(forceRestart, scanGeneration, scanDeadlineTicks);
+                        }
+                    }
+                }
             }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                lock (_lifecycleLock)
+                {
+                    if (ReferenceEquals(_pairedFallbackCts, cts))
+                        _pairedFallbackCts = null;
+                }
+                try { cts.Dispose(); } catch { }
+            }
+        });
+    }
+
+    private void CancelPairedFallbackLocked()
+    {
+        CancellationTokenSource? cts = _pairedFallbackCts;
+        _pairedFallbackCts = null;
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
         }
     }
 
@@ -360,13 +553,20 @@ public sealed class TrueGearBleBridge : IHardwareBridge
         return ConnectInternalAsync(address, isReconnectAttempt: false, ct);
     }
 
-    private async Task<bool> ConnectInternalAsync(string address, bool isReconnectAttempt, CancellationToken ct)
+    private async Task<bool> ConnectInternalAsync(
+        string address,
+        bool isReconnectAttempt,
+        CancellationToken ct,
+        bool commitTargetOnlyOnSuccess = false)
     {
         if (_disposed || string.IsNullOrWhiteSpace(address))
             return false;
 
         string normalized = address.Trim();
-        TargetDeviceAddress = normalized;
+        if (!commitTargetOnlyOnSuccess)
+        {
+            TargetDeviceAddress = normalized;
+        }
         if (!isReconnectAttempt)
         {
             _manualShutdown = false;
@@ -384,6 +584,12 @@ public sealed class TrueGearBleBridge : IHardwareBridge
             if (_disposed || (isReconnectAttempt && _manualShutdown))
                 return false;
 
+            if (!isReconnectAttempt)
+            {
+                _autoConnectOnScan = false;
+                CancelPairedFallbackLocked();
+            }
+
             try { _connectCts?.Cancel(); } catch { }
             _connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             linkedCts = _connectCts;
@@ -394,45 +600,74 @@ public sealed class TrueGearBleBridge : IHardwareBridge
         {
             await _scanner.StopScanAsync().ConfigureAwait(false);
             bool ok = await _transport.ConnectAsync(normalized, linkedCts.Token).ConfigureAwait(false);
-            if (!ok)
-            {
-                _isConnecting = false;
+            if (!ok || linkedCts.Token.IsCancellationRequested || _disposed || (isReconnectAttempt && _manualShutdown))
                 return false;
-            }
 
             if (!_transport.HasCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid))
             {
                 ReportError($"Connected to {normalized}, but TrueGear RX characteristic was not found.");
                 await _transport.DisconnectAsync().ConfigureAwait(false);
-                _isConnecting = false;
                 return false;
             }
 
-            // Wait for TX notify (0x81 telemetry) CCCD enablement before announcing connected
+            // Wait for TX notify (0x81 telemetry) CCCD enablement before announcing connected.
             if (_transport.HasCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid))
             {
-                await _transport
+                bool notifyOk = await _transport
                     .EnableNotificationsAsync(
                         TrueGearBlePacketEncoder.ServiceUuid,
                         TrueGearBlePacketEncoder.TxCharacteristicUuid,
                         linkedCts.Token)
                     .ConfigureAwait(false);
+
+                if (!notifyOk && _transport.IsConnected && !linkedCts.Token.IsCancellationRequested)
+                {
+                    await Task.Delay(150, linkedCts.Token).ConfigureAwait(false);
+                    notifyOk = await _transport
+                        .EnableNotificationsAsync(
+                            TrueGearBlePacketEncoder.ServiceUuid,
+                            TrueGearBlePacketEncoder.TxCharacteristicUuid,
+                            linkedCts.Token)
+                        .ConfigureAwait(false);
+                }
+
+                if (!notifyOk && _transport.IsConnected)
+                {
+                    ReportError($"Connected to {normalized}, but TrueGear telemetry notifications could not be enabled.");
+                }
             }
 
-            _isConnecting = false;
-            _isConnected = true;
-            ConnectionStateChanged?.Invoke(true);
-            SignalWriter();
+            bool announceConnected = false;
+            lock (_lifecycleLock)
+            {
+                if (!ReferenceEquals(_connectCts, linkedCts) ||
+                    !_transport.IsConnected ||
+                    linkedCts.Token.IsCancellationRequested ||
+                    _disposed ||
+                    (isReconnectAttempt && _manualShutdown))
+                {
+                    return false;
+                }
+
+                TargetDeviceAddress = normalized;
+                _isConnecting = false;
+                _isConnected = true;
+                announceConnected = true;
+            }
+
+            if (announceConnected)
+            {
+                ConnectionStateChanged?.Invoke(true);
+                SignalWriter();
+            }
             return true;
         }
         catch (OperationCanceledException)
         {
-            _isConnecting = false;
             return false;
         }
         catch (Exception ex)
         {
-            _isConnecting = false;
             ReportError($"TrueGear BLE connection to {normalized} failed: {ex.Message}");
             return false;
         }
@@ -441,7 +676,10 @@ public sealed class TrueGearBleBridge : IHardwareBridge
             lock (_lifecycleLock)
             {
                 if (ReferenceEquals(_connectCts, linkedCts))
+                {
+                    _isConnecting = false;
                     _connectCts = null;
+                }
             }
             linkedCts.Dispose();
         }
@@ -717,6 +955,12 @@ public sealed class TrueGearBleBridge : IHardwareBridge
     private Task? ShutdownAndReturnPendingWriter()
     {
         _manualShutdown = true;
+        lock (_lifecycleLock)
+        {
+            _scanGeneration++;
+            _autoConnectOnScan = false;
+            CancelPairedFallbackLocked();
+        }
         CancelReconnectLoop();
         CancelConnectAttempt();
 
@@ -1575,13 +1819,62 @@ public sealed class TrueGearBleBridge : IHardwareBridge
 
     private void OnScannerDeviceDiscovered(DiscoveredBleDevice device)
     {
-        if (BleDeviceNameFilters.IsTrueGearName(device.Name))
+        if (!BleDeviceNameFilters.IsTrueGearName(device.Name))
+            return;
+
+        DeviceDiscovered?.Invoke(device);
+
+        string? autoConnectAddress = null;
+        lock (_lifecycleLock)
         {
-            DeviceDiscovered?.Invoke(device);
+            string addr = device.Address.Trim();
+            if (_autoConnectOnScan &&
+                !_disposed &&
+                !IsConnected &&
+                !_isConnecting &&
+                !_manualShutdown &&
+                !string.IsNullOrWhiteSpace(addr) &&
+                !_scanFailedAddresses.Contains(addr) &&
+                (_autoConnectAllowAnyAddress ||
+                 string.IsNullOrWhiteSpace(TargetDeviceAddress) ||
+                 string.Equals(addr, TargetDeviceAddress, StringComparison.OrdinalIgnoreCase)))
+            {
+                _autoConnectOnScan = false;
+                CancelPairedFallbackLocked();
+                autoConnectAddress = addr;
+            }
+        }
+
+        if (autoConnectAddress != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                bool ok = await ConnectAsync(autoConnectAddress).ConfigureAwait(false);
+                if (!ok && !_disposed && !_manualShutdown)
+                {
+                    lock (_lifecycleLock)
+                    {
+                        _scanFailedAddresses.Add(autoConnectAddress);
+                    }
+                }
+            });
         }
     }
 
-    private void OnScannerStateChanged(bool scanning) => ScanningStateChanged?.Invoke(scanning);
+    private void OnScannerStateChanged(bool scanning)
+    {
+        if (!scanning)
+        {
+            lock (_lifecycleLock)
+            {
+                _autoConnectOnScan = false;
+                CancelPairedFallbackLocked();
+            }
+        }
+        ScanningStateChanged?.Invoke(scanning);
+    }
+
+    private void OnScannerError(string error) => ReportError(error);
 
     private void OnTransportError(string error) => ReportError(error);
 
@@ -1619,6 +1912,12 @@ public sealed class TrueGearBleBridge : IHardwareBridge
         _transport.TransportError -= OnTransportError;
         _scanner.DeviceDiscovered -= OnScannerDeviceDiscovered;
         _scanner.ScanningStateChanged -= OnScannerStateChanged;
+        _scanner.ScannerError -= OnScannerError;
+
+        lock (_lifecycleLock)
+        {
+            CancelPairedFallbackLocked();
+        }
 
         if (_ownsTransport)
             _transport.Dispose();

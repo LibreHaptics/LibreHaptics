@@ -27,6 +27,8 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
     public const int DefaultScanTimeoutMs = 15_000;
     private const long MinFlowControlTicks = TimeSpan.TicksPerMillisecond * TrueGearBlePacketEncoder.MinFlowControlIntervalMs; // 35 ms
     private const int DescriptorHandshakeFallbackMs = 600;
+    private const double ConnectAttemptStaleMs = 30_000.0;
+    private static readonly int[] ReconnectBackoffMs = [3_000, 6_000, 12_000];
 
     private enum TxStage { Idle, Wake, Ems }
 
@@ -39,6 +41,7 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
     private readonly object _txLock = new();
     private readonly object _scanLock = new();
     private readonly object _writerLifecycleLock = new();
+    private readonly object _reconnectLock = new();
 
     private readonly float[] _peakMotorGains = new float[40];
     private readonly float[] _latestMotorGains = new float[40];
@@ -83,7 +86,11 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
     private CancellationTokenSource? _descriptorFallbackCts;
     private CancellationTokenSource? _writerCts;
     private Task? _writerTask;
+    private CancellationTokenSource? _reconnectCts;
     private int _connectHandshakeDone;
+    private long _connectStartTicks;
+    private volatile bool _isConnecting;
+    private volatile bool _manualShutdown;
 
     private long _lastSendTicks;
     private long _lastVibroSendTicks;
@@ -146,18 +153,20 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
     public bool SendWakeBeforeEms { get; set; } = false;
     public TrueGearTelemetry? LastTelemetry { get; private set; }
 
+    public string? TargetDeviceAddress { get; set; }
     public string BridgeId => "lh.bridge.truegear.ble.android";
     public string DeviceName => "TrueGear Vest (BLE Native)";
     public SupportedModalities Modalities => SupportedModalities.Vibration | SupportedModalities.EMS;
     public bool IsConnected { get; private set; }
     public bool IsScanning => _isScanning;
-    public byte BatteryLevelPct { get; private set; } = 100;
+    public byte BatteryLevelPct { get; private set; }
     public byte LastSentVibroIntensity { get; private set; }
 
     public event Action<DiscoveredBleDevice>? DeviceDiscovered;
     public event Action<bool>? ConnectionStateChanged;
     public event Action<TrueGearTelemetry>? TelemetryReceived;
     public event Action<bool>? ScanStateChanged;
+    public event Action<string>? BridgeError;
 
     public AndroidTrueGearBleBridge(Context context)
     {
@@ -190,88 +199,120 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         return new BridgeZoneCoverage(vibro, ems, IsDedicatedAccessory: false);
     }
 
-    /// <summary>
-    /// Próbuje połączyć się bezpośrednio z kamizelką TrueGear sparowaną lub połączoną w systemowym menu Bluetooth Androida
-    /// (`BondedDevices` oraz `GetConnectedDevices(ProfileType.Gatt)`), bez użycia skanera BLE i bez wymogu GPS/Lokalizacji.
-    /// </summary>
     public bool TryConnectFromSystemBluetooth()
+        => TryConnectFromSystemBluetooth(isReconnectAttempt: false, includeBonded: true);
+
+    private bool TryConnectFromSystemBluetooth(bool isReconnectAttempt, bool includeBonded = true)
     {
+        if (_disposed) return false;
         if (IsConnected) return true;
+        if (IsConnectAttemptActive()) return false;
 
         try
         {
             EnsureAdapter();
             if (_adapter == null || !_adapter.IsEnabled) return false;
 
-            // 1. Sprawdź urządzenia aktualnie połączone na poziomie profilu GATT w systemie Android
+            string? targetAddr = TargetDeviceAddress?.Trim();
+
+            // 1. Check devices currently connected at the GATT profile level on Android.
             var gattDevices = _bluetoothManager?.GetConnectedDevices(ProfileType.Gatt);
             if (gattDevices != null)
             {
+                BluetoothDevice? firstMatch = null;
                 foreach (var dev in gattDevices)
                 {
                     string name = dev?.Name ?? string.Empty;
                     if (dev != null && name.Contains(TrueGearBlePacketEncoder.DeviceNamePrefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        StopScan();
-                        return ConnectToDevice(dev);
+                        if (!string.IsNullOrWhiteSpace(targetAddr) &&
+                            string.Equals(dev.Address, targetAddr, StringComparison.OrdinalIgnoreCase))
+                        {
+                            StopScan();
+                            return ConnectToDevice(dev, isReconnectAttempt);
+                        }
+                        firstMatch ??= dev;
                     }
+                }
+                if (firstMatch != null && !isReconnectAttempt)
+                {
+                    StopScan();
+                    return ConnectToDevice(firstMatch, isReconnectAttempt);
                 }
             }
 
-            // 2. Sprawdź urządzenia sparowane w systemowym menu Bluetooth Androida (BondedDevices)
+            if (!includeBonded)
+                return false;
+
+            // 2. Check devices paired in Android system Bluetooth settings (BondedDevices).
             var bonded = _adapter.BondedDevices;
             if (bonded != null)
             {
+                BluetoothDevice? firstMatch = null;
                 foreach (var dev in bonded)
                 {
                     string name = dev?.Name ?? string.Empty;
                     if (dev != null && name.Contains(TrueGearBlePacketEncoder.DeviceNamePrefix, StringComparison.OrdinalIgnoreCase))
                     {
-                        StopScan();
-                        return ConnectToDevice(dev);
+                        if (!string.IsNullOrWhiteSpace(targetAddr) &&
+                            string.Equals(dev.Address, targetAddr, StringComparison.OrdinalIgnoreCase))
+                        {
+                            StopScan();
+                            return ConnectToDevice(dev, isReconnectAttempt);
+                        }
+                        firstMatch ??= dev;
                     }
+                }
+                if (firstMatch != null && !isReconnectAttempt)
+                {
+                    StopScan();
+                    return ConnectToDevice(firstMatch, isReconnectAttempt);
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignorujemy brak uprawnień na emulatorach
+            ReportError($"TrueGear Bluetooth lookup failed: {ex.Message}");
         }
 
         return false;
     }
 
-    /// <summary>
-    /// Łączy z kamizelką TrueGear: najpierw sprawdza urządzenia sparowane w systemie,
-    /// a jeśli nie znaleziono — uruchamia ograniczone czasowo skanowanie BLE LowLatency.
-    /// </summary>
     public void StartScan(bool autoConnect = true, bool forceRestart = false, int timeoutMs = DefaultScanTimeoutMs)
     {
         if (_disposed) return;
         try
         {
-            if (autoConnect && TryConnectFromSystemBluetooth())
+            if (autoConnect && TryConnectFromSystemBluetooth(isReconnectAttempt: false, includeBonded: false))
             {
                 return;
             }
 
             EnsureAdapter();
-            if (_adapter == null || !_adapter.IsEnabled) return;
+            if (_adapter == null || !_adapter.IsEnabled)
+            {
+                ReportError("Bluetooth adapter is disabled or unavailable on this device.");
+                return;
+            }
 
-            // Ochrona przed błędem Androida "scanning too frequently" (max 5 skanów / 30 s)
+            // Protect against Android "scanning too frequently" throttle (max 5 scans / 30 s).
             long now = Stopwatch.GetTimestamp();
             double sinceLastScanSec = _lastScanStartTicks == 0
                 ? 999.0
                 : (now - _lastScanStartTicks) / (double)Stopwatch.Frequency;
             double minIntervalSec = forceRestart ? 1.2 : 4.5;
-            if (sinceLastScanSec < minIntervalSec)
+            if (sinceLastScanSec < minIntervalSec && _isScanning)
             {
                 _autoConnectOnScan = autoConnect;
                 return;
             }
 
             _scanner = _adapter.BluetoothLeScanner;
-            if (_scanner == null) return;
+            if (_scanner == null)
+            {
+                ReportError("Android Bluetooth LE scanner is unavailable.");
+                return;
+            }
 
             int clampedTimeoutMs = Math.Clamp(timeoutMs, 2_000, 25_000);
             CancellationToken timeoutToken;
@@ -290,6 +331,7 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
                     try { _scanner.StopScan(_scanCallback); } catch { }
                 }
 
+                _manualShutdown = false;
                 _autoConnectOnScan = autoConnect;
                 _lastScanStartTicks = now;
 
@@ -316,14 +358,15 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
                         StopScan();
                     }
                 }
-                catch (OperationCanceledException)
+                catch (global::System.OperationCanceledException)
                 {
                 }
             });
         }
-        catch
+        catch (Exception ex)
         {
-            // Brak uprawnień BLUETOOTH_SCAN lub brak modułu BLE (np. emulator/Waydroid)
+            _isScanning = false;
+            ReportError($"TrueGear BLE scan failed: {ex.Message}");
         }
     }
 
@@ -361,8 +404,45 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         return true;
     }
 
-    private bool ConnectToDevice(BluetoothDevice device)
+    private bool ConnectByAddressInternal(bool isReconnectAttempt)
     {
+        if (_disposed || string.IsNullOrWhiteSpace(TargetDeviceAddress))
+            return false;
+
+        try
+        {
+            EnsureAdapter();
+            if (_adapter == null || !_adapter.IsEnabled)
+                return false;
+
+            var device = _adapter.GetRemoteDevice(TargetDeviceAddress.Trim().ToUpperInvariant());
+            if (device == null)
+                return false;
+
+            return ConnectToDevice(device, isReconnectAttempt);
+        }
+        catch (Exception ex)
+        {
+            ReportError($"TrueGear BLE reconnect failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    private bool ConnectToDevice(BluetoothDevice device, bool isReconnectAttempt = false)
+    {
+        if (_disposed)
+            return false;
+
+        if (!isReconnectAttempt)
+        {
+            _manualShutdown = false;
+            CancelAutoReconnect();
+        }
+        else if (_manualShutdown)
+        {
+            return false;
+        }
+
         StopScan();
         try
         {
@@ -372,10 +452,22 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
                 CancelDescriptorFallbackLocked();
                 Interlocked.Exchange(ref _connectHandshakeDone, 0);
                 IsConnected = false;
-                _gatt?.Close();
+                _isConnecting = true;
+                Volatile.Write(ref _connectStartTicks, Stopwatch.GetTimestamp());
+                if (!string.IsNullOrWhiteSpace(device.Address))
+                {
+                    TargetDeviceAddress = device.Address.Trim();
+                }
+
+                try { _gatt?.Disconnect(); } catch { }
+                try { _gatt?.Close(); } catch { }
                 _gattCallback = new TrueGearGattCallback(this);
                 _gatt = device.ConnectGatt(_context, autoConnect: false, _gattCallback, BluetoothTransports.Le);
                 gatt = _gatt;
+                if (gatt == null)
+                {
+                    _isConnecting = false;
+                }
             }
 
             if (gatt != null)
@@ -386,9 +478,110 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
 
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            _isConnecting = false;
+            ReportError($"TrueGear BLE connect failed: {ex.Message}");
             return false;
+        }
+    }
+
+    private bool IsConnectAttemptActive()
+    {
+        if (!_isConnecting)
+            return false;
+
+        long started = Volatile.Read(ref _connectStartTicks);
+        if (started == 0)
+            return false;
+
+        double elapsedMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+        if (elapsedMs >= ConnectAttemptStaleMs)
+        {
+            _isConnecting = false;
+            return false;
+        }
+        return true;
+    }
+
+    private void CancelAutoReconnect()
+    {
+        CancellationTokenSource? cts;
+        lock (_reconnectLock)
+        {
+            cts = _reconnectCts;
+            _reconnectCts = null;
+        }
+        if (cts != null)
+        {
+            try { cts.Cancel(); } catch { }
+        }
+    }
+
+    private void ScheduleAutoReconnect()
+    {
+        if (_manualShutdown || _disposed || IsConnected || string.IsNullOrWhiteSpace(TargetDeviceAddress))
+            return;
+
+        CancellationTokenSource cts;
+        lock (_reconnectLock)
+        {
+            if (_manualShutdown || _disposed || IsConnected || _reconnectCts != null)
+                return;
+
+            cts = new CancellationTokenSource();
+            _reconnectCts = cts;
+        }
+
+        CancellationToken ct = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                for (int i = 0; i < ReconnectBackoffMs.Length; i++)
+                {
+                    await Task.Delay(ReconnectBackoffMs[i], ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested || _manualShutdown || _disposed || IsConnected)
+                        return;
+
+                    bool started = TryConnectFromSystemBluetooth(isReconnectAttempt: true)
+                        || ConnectByAddressInternal(isReconnectAttempt: true);
+
+                    if (started)
+                    {
+                        while (!ct.IsCancellationRequested && !_manualShutdown && !_disposed && !IsConnected && IsConnectAttemptActive())
+                        {
+                            await Task.Delay(250, ct).ConfigureAwait(false);
+                        }
+
+                        if (IsConnected)
+                            return;
+                    }
+                }
+            }
+            catch (global::System.OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+            finally
+            {
+                lock (_reconnectLock)
+                {
+                    if (ReferenceEquals(_reconnectCts, cts))
+                        _reconnectCts = null;
+                }
+                try { cts.Dispose(); } catch { }
+            }
+        });
+    }
+
+    private void ReportError(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+        {
+            BridgeError?.Invoke(message);
         }
     }
 
@@ -399,6 +592,8 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
 
     private Task? ShutdownAndReturnPendingWriter()
     {
+        _manualShutdown = true;
+        CancelAutoReconnect();
         StopScan();
         Task? pendingWriter = StopWriterLoop();
 
@@ -407,7 +602,10 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
             CancelDescriptorFallbackLocked();
             Interlocked.Exchange(ref _connectHandshakeDone, 0);
             IsConnected = false;
+            _isConnecting = false;
             LastSentVibroIntensity = 0;
+            BatteryLevelPct = 0;
+            LastTelemetry = null;
             _rxCharacteristic = null;
             _txCharacteristic = null;
             try
@@ -602,10 +800,13 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         {
             if (_gatt != null && _rxCharacteristic != null)
             {
-                WriteWithoutResponse(_gatt, _rxCharacteristic, frame);
-                if (frame.Length >= 10 && frame[3] == TrueGearBlePacketEncoder.ActionTypeShake)
+                if (WriteWithoutResponse(_gatt, _rxCharacteristic, frame))
                 {
-                    LastSentVibroIntensity = frame[9];
+                    _lastSendTicks = Stopwatch.GetTimestamp();
+                    if (frame.Length >= 10 && frame[3] == TrueGearBlePacketEncoder.ActionTypeShake)
+                    {
+                        LastSentVibroIntensity = frame[9];
+                    }
                 }
             }
         }
@@ -624,8 +825,11 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         {
             lock (_gattLock)
             {
-                if (_gatt != null && _rxCharacteristic != null)
-                    WriteWithoutResponse(_gatt, _rxCharacteristic, TrueGearBlePacketEncoder.EncodeZeroEmsFrame());
+                if (_gatt != null && _rxCharacteristic != null &&
+                    WriteWithoutResponse(_gatt, _rxCharacteristic, TrueGearBlePacketEncoder.EncodeZeroEmsFrame()))
+                {
+                    _lastSendTicks = Stopwatch.GetTimestamp();
+                }
             }
             return;
         }
@@ -643,10 +847,13 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         {
             if (_gatt != null && _rxCharacteristic != null)
             {
-                WriteWithoutResponse(_gatt, _rxCharacteristic, frame);
-                if (frame.Length >= 10 && frame[3] == TrueGearBlePacketEncoder.ActionTypeShake)
+                if (WriteWithoutResponse(_gatt, _rxCharacteristic, frame))
                 {
-                    LastSentVibroIntensity = frame[9];
+                    _lastSendTicks = Stopwatch.GetTimestamp();
+                    if (frame.Length >= 10 && frame[3] == TrueGearBlePacketEncoder.ActionTypeShake)
+                    {
+                        LastSentVibroIntensity = frame[9];
+                    }
                 }
             }
         }
@@ -1179,21 +1386,27 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         return task;
     }
 
-    private void HandleGattDisconnected(BluetoothGatt? gatt)
+    private void HandleGattDisconnected(BluetoothGatt? gatt, bool allowReconnect = true, string? errorMessage = null)
     {
+        bool wasConnected = false;
+        bool shouldReconnect = false;
         lock (_gattLock)
         {
             if (gatt != null && !ReferenceEquals(_gatt, gatt))
             {
-                // Stale callback from previous GATT handle: close without disturbing active session
+                // Stale callback from previous GATT handle: close without disturbing active session.
                 try { gatt.Close(); } catch { }
                 return;
             }
 
             CancelDescriptorFallbackLocked();
             Interlocked.Exchange(ref _connectHandshakeDone, 0);
+            wasConnected = IsConnected;
             IsConnected = false;
+            _isConnecting = false;
             LastSentVibroIntensity = 0;
+            BatteryLevelPct = 0;
+            LastTelemetry = null;
             _rxCharacteristic = null;
             _txCharacteristic = null;
             if (gatt != null)
@@ -1201,6 +1414,16 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
                 try { gatt.Close(); } catch { }
                 _gatt = null;
             }
+
+            shouldReconnect = allowReconnect &&
+                              !_manualShutdown &&
+                              !_disposed &&
+                              !string.IsNullOrWhiteSpace(TargetDeviceAddress);
+        }
+
+        if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            ReportError(errorMessage);
         }
 
         lock (_txLock)
@@ -1231,7 +1454,15 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
         }
 
         StopWriterLoop();
-        ConnectionStateChanged?.Invoke(false);
+        if (wasConnected)
+        {
+            ConnectionStateChanged?.Invoke(false);
+        }
+
+        if (shouldReconnect)
+        {
+            ScheduleAutoReconnect();
+        }
     }
 
     private double GetEffectiveMinErmHoldMsLocked()
@@ -1339,6 +1570,7 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
             CancelDescriptorFallbackLocked();
             if (Interlocked.Exchange(ref _connectHandshakeDone, 1) == 0)
             {
+                _isConnecting = false;
                 IsConnected = true;
                 notifyConnected = true;
             }
@@ -1346,6 +1578,7 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
 
         if (notifyConnected)
         {
+            CancelAutoReconnect();
             SignalWriter();
             ConnectionStateChanged?.Invoke(true);
         }
@@ -1453,6 +1686,11 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
                 // Brak BLUETOOTH_CONNECT w trakcie skanowania nie może zabić procesu
             }
         }
+        public override void OnScanFailed(ScanFailure errorCode)
+        {
+            owner.StopScan();
+            owner.ReportError($"TrueGear BLE scan failed ({errorCode}).");
+        }
     }
 
     private sealed class TrueGearGattCallback(AndroidTrueGearBleBridge owner) : BluetoothGattCallback
@@ -1462,82 +1700,122 @@ public sealed class AndroidTrueGearBleBridge : IHardwareBridge
             if (gatt == null) return;
             try
             {
-                if (newState == ProfileState.Connected)
+                if (status == GattStatus.Success && newState == ProfileState.Connected)
                 {
+                    lock (owner._gattLock)
+                    {
+                        if (!ReferenceEquals(owner._gatt, gatt))
+                        {
+                            try { gatt.Close(); } catch { }
+                            return;
+                        }
+                    }
                     gatt.RequestConnectionPriority(GattConnectionPriority.High);
                     gatt.DiscoverServices();
                 }
-                else if (newState == ProfileState.Disconnected)
+                else
                 {
-                    owner.HandleGattDisconnected(gatt);
+                    string? err = status != GattStatus.Success
+                        ? $"TrueGear BLE connection error (GATT status: {status})."
+                        : null;
+                    owner.HandleGattDisconnected(gatt, allowReconnect: true, errorMessage: err);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                owner.HandleGattDisconnected(gatt);
+                owner.HandleGattDisconnected(gatt, allowReconnect: true, errorMessage: $"TrueGear BLE connection error: {ex.Message}");
             }
         }
 
         public override void OnServicesDiscovered(BluetoothGatt? gatt, GattStatus status)
         {
-            if (gatt == null || status != GattStatus.Success) return;
+            if (gatt == null) return;
 
             try
             {
+                if (status != GattStatus.Success)
+                {
+                    owner.HandleGattDisconnected(gatt, allowReconnect: true, errorMessage: $"TrueGear BLE service discovery failed ({status}).");
+                    return;
+                }
+
                 var service = gatt.GetService(UUID.FromString(TrueGearBlePacketEncoder.ServiceUuid.ToString()));
                 var rxChar = service?.GetCharacteristic(UUID.FromString(TrueGearBlePacketEncoder.RxCharacteristicUuid.ToString()));
                 var txChar = service?.GetCharacteristic(UUID.FromString(TrueGearBlePacketEncoder.TxCharacteristicUuid.ToString()));
 
-                if (rxChar != null)
+                if (rxChar == null)
                 {
-                    bool waitDescriptorCallback = false;
-                    lock (owner._gattLock)
-                    {
-                        if (!ReferenceEquals(owner._gatt, gatt))
-                            return;
+                    owner.HandleGattDisconnected(gatt, allowReconnect: true, errorMessage: "Connected to TrueGear device, but RX characteristic was not found.");
+                    return;
+                }
 
-                        owner._rxCharacteristic = rxChar;
-                        owner._txCharacteristic = txChar;
-                        Interlocked.Exchange(ref owner._connectHandshakeDone, 0);
-                    }
-
-                    if (txChar != null)
+                bool waitDescriptorCallback = false;
+                lock (owner._gattLock)
+                {
+                    if (!ReferenceEquals(owner._gatt, gatt))
                     {
-                        waitDescriptorCallback = EnableTxNotifications(gatt, txChar);
+                        try { gatt.Close(); } catch { }
+                        return;
                     }
 
-                    if (waitDescriptorCallback)
-                    {
-                        owner.ScheduleDescriptorHandshakeFallback(gatt);
-                    }
-                    else
-                    {
-                        owner.CompleteConnectedHandshake(gatt);
-                    }
+                    owner._rxCharacteristic = rxChar;
+                    owner._txCharacteristic = txChar;
+                    Interlocked.Exchange(ref owner._connectHandshakeDone, 0);
+                }
+
+                if (txChar != null)
+                {
+                    waitDescriptorCallback = EnableTxNotifications(gatt, txChar);
+                }
+
+                if (waitDescriptorCallback)
+                {
+                    owner.ScheduleDescriptorHandshakeFallback(gatt);
+                }
+                else
+                {
+                    owner.CompleteConnectedHandshake(gatt);
                 }
             }
-            catch
+            catch (Exception ex)
             {
-                // Isolate GATT/SecurityException errors
+                owner.HandleGattDisconnected(gatt, allowReconnect: true, errorMessage: $"TrueGear BLE service discovery error: {ex.Message}");
             }
         }
 
         public override void OnDescriptorWrite(BluetoothGatt? gatt, BluetoothGattDescriptor? descriptor, GattStatus status)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
             owner.CompleteConnectedHandshake(gatt);
         }
 
         public override void OnCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
             owner.HandleTelemetryBytes(value);
         }
 
 #pragma warning disable CA1422
         public override void OnCharacteristicChanged(BluetoothGatt? gatt, BluetoothGattCharacteristic? characteristic)
         {
+            if (!owner.IsActiveGatt(gatt))
+                return;
             owner.HandleTelemetryBytes(characteristic?.GetValue());
         }
 #pragma warning restore CA1422
+    }
+
+    private bool IsActiveGatt(BluetoothGatt? gatt)
+    {
+        if (gatt == null)
+            return false;
+
+        lock (_gattLock)
+        {
+            return ReferenceEquals(_gatt, gatt);
+        }
     }
 
     public void Dispose()

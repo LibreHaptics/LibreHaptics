@@ -615,6 +615,7 @@ public sealed class TopologyTrajectoryAndWaveformTests
 #pragma warning disable CS0067
         public event Action<DiscoveredBleDevice>? DeviceDiscovered;
         public event Action<bool>? ScanningStateChanged;
+        public event Action<string>? ScannerError;
 #pragma warning restore CS0067
         public Task StartScanAsync(Func<string, bool> nameFilter, int timeoutMs = 12000, CancellationToken ct = default) { IsScanning = true; return Task.CompletedTask; }
         public Task StopScanAsync() { IsScanning = false; return Task.CompletedTask; }

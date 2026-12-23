@@ -527,22 +527,351 @@ public sealed class BleBridgeStateMachineTests
         Assert.Equal(2, transport.Writes.Count);
     }
 
+    [Fact]
+    public async Task TrueGearBridge_StartScanAsync_AutoConnectsOnAsyncDiscoveryAfterStartReturns()
+    {
+        var transport = new FakeBleGattTransport();
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scanner = new FakeBleScanner
+        {
+            EmitAsyncAfterStart = true,
+            AsyncEmitDelayMs = 40,
+            AsyncDevices =
+            [
+                new DiscoveredBleDevice("Truegear-ME02", "TT:AA:BB:CC:DD:01", -60),
+                new DiscoveredBleDevice("Truegear-ME02", "TT:AA:BB:CC:DD:01", -58),
+                new DiscoveredBleDevice("Truegear-ME02", "TT:AA:BB:CC:DD:01", -55)
+            ]
+        };
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            scanner,
+            options: new TrueGearBridgeOptions { PairedScanFallbackDelayMs = 0, ReconnectDelaysMs = [] });
+
+        Assert.True(await bridge.StartScanAsync(autoConnect: true, forceRestart: true));
+        Assert.False(bridge.IsConnected);
+
+        Assert.True(SpinWait.SpinUntil(() => bridge.IsConnected, 2000));
+        await Task.Delay(120);
+        Assert.Equal(1, transport.ConnectCalls);
+        Assert.Equal("TT:AA:BB:CC:DD:01", bridge.TargetDeviceAddress);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_StartScanAsync_PrioritizesConnectedSystemDevice_AndFallsBackToScanWhenFailed()
+    {
+        // A: already connected device is chosen directly without starting an active scan
+        var transportA = new FakeBleGattTransport();
+        transportA.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transportA.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scannerA = new FakeBleScanner
+        {
+            ConnectedDevices = [new DiscoveredBleDevice("Truegear-Connected", "TT:CC:00:00:00:01", -45)]
+        };
+
+        using (var bridgeA = new TrueGearBleBridge(
+                   transportA,
+                   scannerA,
+                   options: new TrueGearBridgeOptions { ReconnectDelaysMs = [] }))
+        {
+            Assert.True(await bridgeA.StartScanAsync(autoConnect: true));
+            Assert.True(bridgeA.IsConnected);
+            Assert.Equal(0, scannerA.StartScanCalls);
+            Assert.Equal(1, transportA.ConnectCalls);
+        }
+
+        // B: failed connected device falls back to active scan and forceRestart allows connecting to a different MAC
+        var transportB = new FakeBleGattTransport { FailNextConnects = 1 };
+        transportB.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transportB.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scannerB = new FakeBleScanner
+        {
+            ConnectedDevices = [new DiscoveredBleDevice("Truegear-Old", "TT:CC:00:00:00:02", -45)],
+            EmitAsyncAfterStart = true,
+            AsyncEmitDelayMs = 40,
+            AsyncDevices =
+            [
+                new DiscoveredBleDevice("Truegear-Old", "TT:CC:00:00:00:02", -50),
+                new DiscoveredBleDevice("Truegear-New", "TT:NEW:00:00:00:03", -50)
+            ]
+        };
+
+        using var bridgeB = new TrueGearBleBridge(
+            transportB,
+            scannerB,
+            targetDeviceAddress: "TT:OLD:00:00:00:01",
+            options: new TrueGearBridgeOptions { PairedScanFallbackDelayMs = 0, ReconnectDelaysMs = [] });
+
+        Assert.True(await bridgeB.StartScanAsync(autoConnect: true, forceRestart: true));
+        Assert.Equal(1, scannerB.StartScanCalls);
+        Assert.True(SpinWait.SpinUntil(() => bridgeB.IsConnected, 2000));
+        Assert.Equal("TT:NEW:00:00:00:03", transportB.ConnectedAddress);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_StartScanAsync_PairedFallbackRunsWhenNoAdvertisementArrives()
+    {
+        var transport = new FakeBleGattTransport();
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scanner = new FakeBleScanner
+        {
+            EmitKnownOnStart = false,
+            KnownDevices = [new DiscoveredBleDevice("Truegear-Paired", "TT:PA:00:00:00:01", -55)]
+        };
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            scanner,
+            options: new TrueGearBridgeOptions { PairedScanFallbackDelayMs = 40, ReconnectDelaysMs = [] });
+
+        Assert.True(await bridge.StartScanAsync(autoConnect: true));
+        Assert.True(SpinWait.SpinUntil(() => bridge.IsConnected, 2000));
+        Assert.Equal("TT:PA:00:00:00:01", transport.ConnectedAddress);
+    }
+
+    [Fact]
+    public async Task BleBridges_DoNotAnnounceConnectedWhenTransportDropsDuringHandshake()
+    {
+        // TrueGear drops during EnableNotificationsAsync
+        var tgTransport = new FakeBleGattTransport { DisconnectDuringEnableNotifications = true };
+        tgTransport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        tgTransport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        using var tgBridge = new TrueGearBleBridge(
+            tgTransport,
+            new FakeBleScanner(),
+            options: new TrueGearBridgeOptions { ReconnectDelaysMs = [] });
+        bool tgAnnouncedConnected = false;
+        tgBridge.ConnectionStateChanged += connected => { if (connected) tgAnnouncedConnected = true; };
+
+        Assert.False(await tgBridge.ConnectAsync("TT:DR:00:00:00:01"));
+        Assert.False(tgBridge.IsConnected);
+        Assert.False(tgAnnouncedConnected);
+
+        // bHaptics drops during battery notification setup
+        var bhTransport = new FakeBleGattTransport { DisconnectDuringEnableNotifications = true };
+        bhTransport.AddCharacteristic(BhapticsGattProfile.DefaultNordicUart.ServiceUuid, BhapticsGattProfile.DefaultNordicUart.TxCharacteristicUuid);
+        bhTransport.AddCharacteristic(BhapticsGattProfile.DefaultNordicUart.ServiceUuid, BhapticsGattProfile.BhapticsBatteryCharacteristicUuid);
+
+        using var bhBridge = new BhapticsBleBridge(
+            bhTransport,
+            new FakeBleScanner(),
+            BhapticsDeviceModel.TactSuitX16,
+            options: new BhapticsBridgeOptions { ReconnectDelaysMs = [] });
+        bool bhAnnouncedConnected = false;
+        bhBridge.ConnectionStateChanged += connected => { if (connected) bhAnnouncedConnected = true; };
+
+        Assert.False(await bhBridge.ConnectAsync("AA:DR:00:00:00:01"));
+        Assert.False(bhBridge.IsConnected);
+        Assert.False(bhAnnouncedConnected);
+    }
+
+    [Fact]
+    public async Task BleBridges_SupersededConnectAttemptDoesNotClearIsConnecting()
+    {
+        var attempt1Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempt2Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAttempt1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAttempt2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callNumber = 0;
+
+        var tgTransport = new FakeBleGattTransport
+        {
+            OnConnectAsync = async (addr, ct) =>
+            {
+                int n = Interlocked.Increment(ref callNumber);
+                if (n == 1)
+                {
+                    attempt1Entered.TrySetResult();
+                    await releaseAttempt1.Task;
+                    ct.ThrowIfCancellationRequested();
+                    return false;
+                }
+
+                attempt2Entered.TrySetResult();
+                await releaseAttempt2.Task;
+                return !ct.IsCancellationRequested;
+            }
+        };
+        tgTransport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        tgTransport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var tgScanner = new FakeBleScanner
+        {
+            ConnectedDevices = [new DiscoveredBleDevice("Truegear-ME02", "TT:02:00:00:00:02", -50)]
+        };
+
+        using var tgBridge = new TrueGearBleBridge(
+            tgTransport,
+            tgScanner,
+            options: new TrueGearBridgeOptions { ReconnectDelaysMs = [] });
+
+        Task<bool> first = tgBridge.ConnectAsync("TT:01:00:00:00:01");
+        await attempt1Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Task<bool> second = tgBridge.ConnectAsync("TT:02:00:00:00:02");
+        await attempt2Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        releaseAttempt1.TrySetResult();
+        Assert.False(await first.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        // If the superseded first attempt had cleared _isConnecting, TryConnectFromSystemBluetooth would trigger a 3rd connect call.
+        Assert.False(tgBridge.TryConnectFromSystemBluetooth());
+        Assert.Equal(2, tgTransport.ConnectCalls);
+
+        releaseAttempt2.TrySetResult();
+        Assert.True(await second.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.True(tgBridge.IsConnected);
+    }
+
+    [Fact]
+    public void BleBridges_PropagateScannerErrorToBridgeError()
+    {
+        var tgScanner = new FakeBleScanner();
+        using var tgBridge = new TrueGearBleBridge(new FakeBleGattTransport(), tgScanner);
+        string? tgError = null;
+        tgBridge.BridgeError += err => tgError = err;
+
+        tgScanner.RaiseScannerError("RadioNotAvailable");
+        Assert.Equal("RadioNotAvailable", tgError);
+        Assert.Equal("RadioNotAvailable", tgBridge.LastError);
+
+        var bhScanner = new FakeBleScanner();
+        using var bhBridge = new BhapticsBleBridge(new FakeBleGattTransport(), bhScanner);
+        string? bhError = null;
+        bhBridge.BridgeError += err => bhError = err;
+
+        bhScanner.RaiseScannerError("Bluetooth disabled");
+        Assert.Equal("Bluetooth disabled", bhError);
+        Assert.Equal("Bluetooth disabled", bhBridge.LastError);
+    }
+
+    [Fact]
+    public async Task BhapticsBridge_StartScanAsync_EmitsKnownSystemDevices()
+    {
+        var scanner = new FakeBleScanner
+        {
+            EmitKnownOnStart = false,
+            KnownDevices = [new DiscoveredBleDevice("TactSuit X40", "AA:BB:CC:DD:EE:40", -55)]
+        };
+
+        using var bridge = new BhapticsBleBridge(new FakeBleGattTransport(), scanner, BhapticsDeviceModel.TactSuitX40);
+        DiscoveredBleDevice? discovered = null;
+        bridge.DeviceDiscovered += dev => discovered = dev;
+
+        Assert.True(await bridge.StartScanAsync());
+        Assert.NotNull(discovered);
+        Assert.Equal("AA:BB:CC:DD:EE:40", discovered!.Address);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_StartScanAsync_FailedConnectedSystemDevice_DoesNotPolluteTargetOrBlockActiveScan()
+    {
+        var transport = new FakeBleGattTransport { FailNextConnects = 1 };
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scanner = new FakeBleScanner
+        {
+            ConnectedDevices = [new DiscoveredBleDevice("Truegear-Stale", "TT:ST:00:00:00:01", -50)],
+            EmitAsyncAfterStart = true,
+            AsyncEmitDelayMs = 40,
+            AsyncDevices = [new DiscoveredBleDevice("Truegear-Live", "TT:LV:00:00:00:02", -48)]
+        };
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            scanner,
+            targetDeviceAddress: null,
+            options: new TrueGearBridgeOptions { PairedScanFallbackDelayMs = 0, ReconnectDelaysMs = [] });
+
+        Assert.True(await bridge.StartScanAsync(autoConnect: true, forceRestart: false));
+        Assert.Equal(1, scanner.StartScanCalls);
+        Assert.True(SpinWait.SpinUntil(() => bridge.IsConnected, 2000));
+        Assert.Equal("TT:LV:00:00:00:02", transport.ConnectedAddress);
+        Assert.Equal("TT:LV:00:00:00:02", bridge.TargetDeviceAddress);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_StartScanAsync_FailedPairedFallback_ResumesScanAndConnectsLiveAd()
+    {
+        var transport = new FakeBleGattTransport { FailNextConnects = 1 };
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        var scanner = new FakeBleScanner
+        {
+            EmitKnownOnStart = false,
+            KnownDevices = [new DiscoveredBleDevice("Truegear-Offline", "TT:OF:00:00:00:01", -60)],
+            EmitAsyncAfterStart = true,
+            EmitAsyncFromScanCall = 2,
+            AsyncEmitDelayMs = 40,
+            AsyncDevices = [new DiscoveredBleDevice("Truegear-Live", "TT:LV:00:00:00:09", -46)]
+        };
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            scanner,
+            options: new TrueGearBridgeOptions { PairedScanFallbackDelayMs = 40, ReconnectDelaysMs = [] });
+
+        Assert.True(await bridge.StartScanAsync(autoConnect: true, timeoutMs: 5_000));
+        Assert.True(SpinWait.SpinUntil(() => bridge.IsConnected, 2500));
+        Assert.True(scanner.StartScanCalls >= 2);
+        Assert.Equal("TT:LV:00:00:00:09", transport.ConnectedAddress);
+        Assert.Equal("TT:LV:00:00:00:09", bridge.TargetDeviceAddress);
+    }
+
     private sealed class FakeBleScanner : IBleScanner
     {
         public bool IsScanning { get; private set; }
-        public List<DiscoveredBleDevice> KnownDevices { get; } = new();
+        public int StartScanCalls { get; private set; }
+        public bool EmitKnownOnStart { get; set; } = true;
+        public bool EmitAsyncAfterStart { get; set; }
+        public int EmitAsyncFromScanCall { get; set; } = 1;
+        public int AsyncEmitDelayMs { get; set; } = 30;
+        public List<DiscoveredBleDevice> ConnectedDevices { get; set; } = new();
+        public List<DiscoveredBleDevice> KnownDevices { get; set; } = new();
+        public List<DiscoveredBleDevice> AsyncDevices { get; set; } = new();
 
         public event Action<DiscoveredBleDevice>? DeviceDiscovered;
         public event Action<bool>? ScanningStateChanged;
+        public event Action<string>? ScannerError;
 
         public Task StartScanAsync(Func<string, bool> nameFilter, int timeoutMs = 12000, CancellationToken ct = default)
         {
+            int callNum = ++StartScanCalls;
             IsScanning = true;
             ScanningStateChanged?.Invoke(true);
-            foreach (var d in KnownDevices)
+            if (EmitKnownOnStart)
             {
-                if (nameFilter(d.Name))
-                    DeviceDiscovered?.Invoke(d);
+                foreach (var d in KnownDevices)
+                {
+                    if (nameFilter(d.Name))
+                        DeviceDiscovered?.Invoke(d);
+                }
+            }
+            if (EmitAsyncAfterStart && callNum >= EmitAsyncFromScanCall && AsyncDevices.Count > 0)
+            {
+                var snapshot = AsyncDevices.ToList();
+                int delayMs = AsyncEmitDelayMs;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                    foreach (var d in snapshot)
+                    {
+                        if (!IsScanning)
+                            break;
+                        if (nameFilter(d.Name))
+                            DeviceDiscovered?.Invoke(d);
+                    }
+                });
             }
             return Task.CompletedTask;
         }
@@ -557,8 +886,13 @@ public sealed class BleBridgeStateMachineTests
             return Task.CompletedTask;
         }
 
+        public IReadOnlyList<DiscoveredBleDevice> GetConnectedSystemDevices(Func<string, bool> nameFilter)
+            => ConnectedDevices.Where(d => nameFilter(d.Name)).ToList();
+
         public IReadOnlyList<DiscoveredBleDevice> GetKnownSystemDevices(Func<string, bool> nameFilter)
             => KnownDevices.Where(d => nameFilter(d.Name)).ToList();
+
+        public void RaiseScannerError(string message) => ScannerError?.Invoke(message);
 
         public void Dispose() => IsScanning = false;
     }
@@ -571,6 +905,8 @@ public sealed class BleBridgeStateMachineTests
         public ConcurrentQueue<(Guid CharUuid, byte[] Payload, long TimestampTicks)> Writes { get; } = new();
         public Dictionary<Guid, byte[]> ReadResponses { get; } = new();
         public bool EnableNotificationsResult { get; set; } = true;
+        public bool DisconnectDuringEnableNotifications { get; set; }
+        public Func<string, CancellationToken, Task<bool>>? OnConnectAsync { get; set; }
         public int FailNextWrites { get; set; }
         public int FailNextConnects { get; set; }
         public int WriteDelayMs { get; set; }
@@ -590,7 +926,7 @@ public sealed class BleBridgeStateMachineTests
 
         public void AddCharacteristic(Guid serviceUuid, Guid charUuid) => _chars.Add((serviceUuid, charUuid));
 
-        public Task<bool> ConnectAsync(string address, CancellationToken ct = default)
+        public async Task<bool> ConnectAsync(string address, CancellationToken ct = default)
         {
             if (ct.IsCancellationRequested)
             {
@@ -599,17 +935,30 @@ public sealed class BleBridgeStateMachineTests
             }
 
             ConnectCalls++;
+            if (OnConnectAsync != null)
+            {
+                bool customOk = await OnConnectAsync(address, ct).ConfigureAwait(false);
+                if (!customOk)
+                    return false;
+
+                ConnectedAddress = address;
+                ConnectedName = "FakeBle";
+                _connected = true;
+                ConnectionStateChanged?.Invoke(true);
+                return true;
+            }
+
             if (FailNextConnects > 0)
             {
                 FailNextConnects--;
-                return Task.FromResult(false);
+                return false;
             }
 
             ConnectedAddress = address;
             ConnectedName = "FakeBle";
             _connected = true;
             ConnectionStateChanged?.Invoke(true);
-            return Task.FromResult(true);
+            return true;
         }
 
         public Task DisconnectAsync()
@@ -678,7 +1027,14 @@ public sealed class BleBridgeStateMachineTests
             Guid serviceUuid,
             Guid characteristicUuid,
             CancellationToken ct = default)
-            => Task.FromResult(EnableNotificationsResult);
+        {
+            if (DisconnectDuringEnableNotifications)
+            {
+                SimulateUnexpectedDisconnect();
+                return Task.FromResult(false);
+            }
+            return Task.FromResult(EnableNotificationsResult);
+        }
 
         public void RaiseNotification(Guid charUuid, byte[] payload)
             => CharacteristicNotificationReceived?.Invoke(charUuid, payload);

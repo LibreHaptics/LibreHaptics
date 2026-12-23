@@ -645,7 +645,27 @@ public sealed class MainActivity : AvaloniaMainActivity<App>, IPlatformHost, ILo
         base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == PermissionRequestCode)
         {
-            EnsureLoomServiceStarted();
+            bool btGranted = false;
+            for (int i = 0; i < permissions.Length && i < grantResults.Length; i++)
+            {
+                if (grantResults[i] == Permission.Granted &&
+                    (permissions[i] == Manifest.Permission.BluetoothConnect ||
+                     permissions[i] == Manifest.Permission.BluetoothScan ||
+                     permissions[i] == Manifest.Permission.AccessFineLocation))
+                {
+                    btGranted = true;
+                    break;
+                }
+            }
+
+            if (btGranted)
+            {
+                SendCommandToService(LoomIpcContract.ActionReloadConfig);
+            }
+            else
+            {
+                EnsureLoomServiceStarted();
+            }
         }
         else if (requestCode == RecordAudioPermissionRequestCode)
         {

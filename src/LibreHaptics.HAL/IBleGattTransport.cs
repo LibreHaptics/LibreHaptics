@@ -38,10 +38,14 @@ public interface IBleScanner : IDisposable
 
     event Action<DiscoveredBleDevice>? DeviceDiscovered;
     event Action<bool>? ScanningStateChanged;
+    event Action<string>? ScannerError;
 
     Task StartScanAsync(Func<string, bool> nameFilter, int timeoutMs = 12000, CancellationToken ct = default);
     Task StopScanAsync();
     IReadOnlyList<DiscoveredBleDevice> GetKnownSystemDevices(Func<string, bool> nameFilter);
+
+    IReadOnlyList<DiscoveredBleDevice> GetConnectedSystemDevices(Func<string, bool> nameFilter)
+        => Array.Empty<DiscoveredBleDevice>();
 }
 
 /// <summary>
