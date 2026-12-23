@@ -96,7 +96,7 @@ try {
                         $FileName = [System.IO.Path]::GetFileName($RelProp.Name)
                         $Ver = if ($RelProp.Value.assemblyVersion) { $RelProp.Value.assemblyVersion }
                                elseif ($RelProp.Value.fileVersion) { $RelProp.Value.fileVersion }
-                               else { $PkgProp.Name }
+                               else { ($PkgProp.Name -split '/', 2)[-1] }
                         if (-not $AsmMap.ContainsKey($FileName)) { $AsmMap[$FileName] = @{} }
                         $AsmMap[$FileName][$DepsName] = "$Ver ($($PkgProp.Name))"
                     }

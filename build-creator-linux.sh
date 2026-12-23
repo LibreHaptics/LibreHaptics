@@ -181,7 +181,7 @@ for df in deps_files:
             for section in ("runtime", "native"):
                 for rel, meta in (info.get(section) or {}).items():
                     fname = rel.split("/")[-1]
-                    ver = meta.get("assemblyVersion") or meta.get("fileVersion") or pkg
+                    ver = meta.get("assemblyVersion") or meta.get("fileVersion") or pkg.split("/", 1)[-1]
                     per_file.setdefault(fname, set()).add((pkg, ver))
     asm_vers[df.name] = per_file
 
