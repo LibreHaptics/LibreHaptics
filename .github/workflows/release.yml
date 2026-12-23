@@ -424,6 +424,7 @@ jobs:
             sha256sum -c "LibreHapticsCreator-${VERSION}-x86_64.AppImage.sha256"
           )
 
+          APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --check-runtime
           APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --lh-tool --help
           ls -lh "${OUT_DIR}"
 

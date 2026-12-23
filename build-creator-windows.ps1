@@ -61,9 +61,9 @@ try {
     New-Item -ItemType Directory -Force -Path $PubApp, $PubTool, $PubMcp, $BundleDir | Out-Null
 
     foreach ($Item in @(
-        @{ Proj = $AppCsproj; Out = $PubApp },
+        @{ Proj = $McpCsproj; Out = $PubMcp },
         @{ Proj = $ToolCsproj; Out = $PubTool },
-        @{ Proj = $McpCsproj; Out = $PubMcp }
+        @{ Proj = $AppCsproj; Out = $PubApp }
     )) {
         & dotnet publish $Item.Proj `
             -c $Configuration `
@@ -78,6 +78,44 @@ try {
         }
         Copy-Item -Path (Join-Path $Item.Out "*") -Destination $BundleDir -Recurse -Force
     }
+
+    $DepsNames = @("LibreHaptics.Creator.App.deps.json", "lh-tool.deps.json", "lh-mcp.deps.json")
+    $AsmMap = @{}
+    foreach ($DepsName in $DepsNames) {
+        $DepsPath = Join-Path $BundleDir $DepsName
+        if (-not (Test-Path $DepsPath)) { throw "Missing deps.json in merged bundle: $DepsPath" }
+        $Data = Get-Content -Path $DepsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($TargetProp in $Data.targets.PSObject.Properties) {
+            if ($TargetProp.Name -notlike "*/*") { continue }
+            foreach ($PkgProp in $TargetProp.Value.PSObject.Properties) {
+                if ($PkgProp.Name -like "*.Reference/*") { continue }
+                foreach ($Section in @("runtime", "native")) {
+                    $SecObj = $PkgProp.Value.$Section
+                    if ($null -eq $SecObj) { continue }
+                    foreach ($RelProp in $SecObj.PSObject.Properties) {
+                        $FileName = [System.IO.Path]::GetFileName($RelProp.Name)
+                        $Ver = if ($RelProp.Value.assemblyVersion) { $RelProp.Value.assemblyVersion }
+                               elseif ($RelProp.Value.fileVersion) { $RelProp.Value.fileVersion }
+                               else { $PkgProp.Name }
+                        if (-not $AsmMap.ContainsKey($FileName)) { $AsmMap[$FileName] = @{} }
+                        $AsmMap[$FileName][$DepsName] = "$Ver ($($PkgProp.Name))"
+                    }
+                }
+            }
+        }
+    }
+    $Conflicts = @()
+    foreach ($FileName in ($AsmMap.Keys | Sort-Object)) {
+        $UniqueVers = $AsmMap[$FileName].Values | ForEach-Object { ($_ -split ' ', 2)[0] } | Select-Object -Unique
+        if ($UniqueVers.Count -gt 1) {
+            $Details = ($AsmMap[$FileName].GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ", "
+            $Conflicts += "${FileName}: $Details"
+        }
+    }
+    if ($Conflicts.Count -gt 0) {
+        throw "Merged Creator bundle has conflicting assembly versions:`n  " + ($Conflicts -join "`n  ")
+    }
+    Write-Host "[OK] Verified .deps.json assembly version parity across Creator.App, lh-tool, and lh-mcp."
 
     foreach ($Req in @(
         "LibreHaptics.Creator.App.exe",

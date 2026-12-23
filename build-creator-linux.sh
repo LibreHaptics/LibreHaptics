@@ -154,9 +154,52 @@ dotnet publish "$TOOL_CSPROJ" "${COMMON_PROPS[@]}" -o "$PUB_TOOL"
 dotnet publish "$MCP_CSPROJ" "${COMMON_PROPS[@]}" -o "$PUB_MCP"
 
 mkdir -p "$BUNDLE_DIR"
-cp -a "$PUB_APP/." "$BUNDLE_DIR/"
-cp -a "$PUB_TOOL/." "$BUNDLE_DIR/"
 cp -a "$PUB_MCP/." "$BUNDLE_DIR/"
+cp -a "$PUB_TOOL/." "$BUNDLE_DIR/"
+cp -a "$PUB_APP/." "$BUNDLE_DIR/"
+
+python3 - "$BUNDLE_DIR" <<'PY'
+import json, pathlib, sys
+bundle = pathlib.Path(sys.argv[1])
+deps_files = [
+    bundle / "LibreHaptics.Creator.App.deps.json",
+    bundle / "lh-tool.deps.json",
+    bundle / "lh-mcp.deps.json",
+]
+asm_vers = {}
+for df in deps_files:
+    if not df.is_file():
+        sys.exit(f"Missing deps.json in merged bundle: {df}")
+    data = json.loads(df.read_text(encoding="utf-8"))
+    per_file = {}
+    for tkey, pkgs in data.get("targets", {}).items():
+        if "/" not in tkey:
+            continue
+        for pkg, info in pkgs.items():
+            if ".Reference/" in pkg:
+                continue
+            for section in ("runtime", "native"):
+                for rel, meta in (info.get(section) or {}).items():
+                    fname = rel.split("/")[-1]
+                    ver = meta.get("assemblyVersion") or meta.get("fileVersion") or pkg
+                    per_file.setdefault(fname, set()).add((pkg, ver))
+    asm_vers[df.name] = per_file
+
+all_files = set().union(*(d.keys() for d in asm_vers.values()))
+conflicts = []
+for f in sorted(all_files):
+    vers = set()
+    for d in asm_vers.values():
+        for _, v in d.get(f, set()):
+            vers.add(v)
+    if len(vers) > 1:
+        details = ", ".join(f"{name}={sorted(d[f])}" for name, d in sorted(asm_vers.items()) if f in d)
+        conflicts.append(f"{f}: {details}")
+
+if conflicts:
+    sys.exit("Merged Creator bundle has conflicting assembly versions:\n  " + "\n  ".join(conflicts))
+print("[OK] Verified .deps.json assembly version parity across Creator.App, lh-tool, and lh-mcp.")
+PY
 
 for req in \
   "LibreHaptics.Creator.App" \
@@ -177,7 +220,8 @@ cp -f "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$SCRIPT_DIR/README.md" "$BUNDL
 [[ -f "$SCRIPT_DIR/mcp-server.example.json" ]] && cp -f "$SCRIPT_DIR/mcp-server.example.json" "$BUNDLE_DIR/"
 
 if [[ "$SMOKE_TEST" == "true" ]]; then
-  echo ">>> Running Creator CLI smoke test..."
+  echo ">>> Running Creator runtime & CLI smoke test..."
+  "$BUNDLE_DIR/LibreHaptics.Creator.App" --check-runtime
   "$BUNDLE_DIR/lh-tool" --help >/dev/null
   HASH_OUT="$("$BUNDLE_DIR/lh-tool" hash Flashlight)"
   if ! grep -qi "0xE7060113" <<<"$HASH_OUT"; then
@@ -202,7 +246,7 @@ if [[ "$SMOKE_TEST" == "true" ]]; then
 JSON
   "$BUNDLE_DIR/lh-tool" validate --input "$SMOKE_LHFX"
   "$BUNDLE_DIR/lh-tool" simulate --input "$SMOKE_LHFX" --overlay truegear_vest >/dev/null
-  echo "[OK] Creator smoke test passed (help, hash, validate, simulate)."
+  echo "[OK] Creator smoke test passed (runtime check, help, hash, validate, simulate)."
 fi
 
 # 1) Build portable .tar.gz archive
@@ -316,8 +360,20 @@ cp -f "$SCRIPT_DIR/README.md" "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/NOTICE" "$APPDI
 [[ -f "$SCRIPT_DIR/README_MCP.md" ]] && cp -f "$SCRIPT_DIR/README_MCP.md" "$APPDIR/usr/share/doc/librehaptics-creator/"
 [[ -f "$SCRIPT_DIR/mcp-server.example.json" ]] && cp -f "$SCRIPT_DIR/mcp-server.example.json" "$APPDIR/usr/share/doc/librehaptics-creator/"
 
+chmod -R a+rX "$APPDIR"
 rm -f "$OUT_APPIMAGE" "$OUT_APPIMAGE.sha256"
 ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" --no-appstream "$APPDIR" "$OUT_APPIMAGE"
 chmod +x "$OUT_APPIMAGE"
 (cd "$OUT_DIR" && sha256sum "$APPIMAGE_NAME" > "$APPIMAGE_NAME.sha256")
 echo "Created Creator AppImage: $OUT_APPIMAGE"
+
+if [[ "$SMOKE_TEST" == "true" ]]; then
+  echo ">>> Running Creator AppImage smoke test..."
+  APPIMAGE_EXTRACT_AND_RUN=1 "$OUT_APPIMAGE" --check-runtime
+  APP_HASH_OUT="$(APPIMAGE_EXTRACT_AND_RUN=1 "$OUT_APPIMAGE" --lh-tool hash Flashlight)"
+  if ! grep -qi "0xE7060113" <<<"$APP_HASH_OUT"; then
+    echo "AppImage smoke test failed: unexpected hash output: $APP_HASH_OUT" >&2
+    exit 1
+  fi
+  echo "[OK] Creator AppImage smoke test passed (--check-runtime, --lh-tool hash)."
+fi

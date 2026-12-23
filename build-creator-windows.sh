@@ -111,9 +111,52 @@ dotnet publish "$TOOL_CSPROJ" "${COMMON_PROPS[@]}" -o "$PUB_TOOL"
 dotnet publish "$MCP_CSPROJ" "${COMMON_PROPS[@]}" -o "$PUB_MCP"
 
 mkdir -p "$BUNDLE_DIR"
-cp -a "$PUB_APP/." "$BUNDLE_DIR/"
-cp -a "$PUB_TOOL/." "$BUNDLE_DIR/"
 cp -a "$PUB_MCP/." "$BUNDLE_DIR/"
+cp -a "$PUB_TOOL/." "$BUNDLE_DIR/"
+cp -a "$PUB_APP/." "$BUNDLE_DIR/"
+
+python3 - "$BUNDLE_DIR" <<'PY'
+import json, pathlib, sys
+bundle = pathlib.Path(sys.argv[1])
+deps_files = [
+    bundle / "LibreHaptics.Creator.App.deps.json",
+    bundle / "lh-tool.deps.json",
+    bundle / "lh-mcp.deps.json",
+]
+asm_vers = {}
+for df in deps_files:
+    if not df.is_file():
+        sys.exit(f"Missing deps.json in merged bundle: {df}")
+    data = json.loads(df.read_text(encoding="utf-8"))
+    per_file = {}
+    for tkey, pkgs in data.get("targets", {}).items():
+        if "/" not in tkey:
+            continue
+        for pkg, info in pkgs.items():
+            if ".Reference/" in pkg:
+                continue
+            for section in ("runtime", "native"):
+                for rel, meta in (info.get(section) or {}).items():
+                    fname = rel.split("/")[-1]
+                    ver = meta.get("assemblyVersion") or meta.get("fileVersion") or pkg
+                    per_file.setdefault(fname, set()).add((pkg, ver))
+    asm_vers[df.name] = per_file
+
+all_files = set().union(*(d.keys() for d in asm_vers.values()))
+conflicts = []
+for f in sorted(all_files):
+    vers = set()
+    for d in asm_vers.values():
+        for _, v in d.get(f, set()):
+            vers.add(v)
+    if len(vers) > 1:
+        details = ", ".join(f"{name}={sorted(d[f])}" for name, d in sorted(asm_vers.items()) if f in d)
+        conflicts.append(f"{f}: {details}")
+
+if conflicts:
+    sys.exit("Merged Creator bundle has conflicting assembly versions:\n  " + "\n  ".join(conflicts))
+print("[OK] Verified .deps.json assembly version parity across Creator.App, lh-tool, and lh-mcp.")
+PY
 
 for req in \
   "LibreHaptics.Creator.App.exe" \
