@@ -70,6 +70,7 @@
                     <MenuItem Header="{Binding [menu.preview], Source={x:Static loc:LocalizationService.Instance}}">
                         <MenuItem Header="{Binding [menu.preview_play_pause], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.TogglePlayCommand}" ToolTip.Tip="tip.menu.preview_play" />
                         <MenuItem Header="{Binding [menu.preview_stop], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding TimelineVM.StopCommand}" ToolTip.Tip="tip.menu.preview_stop" />
+                        <MenuItem Header="{Binding [menu.preview_live_edit], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ToggleLiveAuditionOnEditCommand}" ToolTip.Tip="tip.preview_live_edit" />
                         <Separator/>
                         <MenuItem Header="{Binding [preview.mode_auto], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="AutoShmThenUdp" ToolTip.Tip="tip.preview_transport_mode" />
                         <MenuItem Header="{Binding [preview.mode_shm], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectPreviewModeCommand}" CommandParameter="ShmOnly" ToolTip.Tip="tip.preview_transport_mode" />
@@ -151,8 +152,13 @@
                     <TextBlock Text="{Binding LiveTelemetrySummary}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="10"/>
                 </Border>
 
-                <!-- Live Preview Transport: Auto / SHM 128KB / UDP PlayerLite + Host:Port + ActiveGameId -->
+                <!-- Live Preview Transport: Auto / SHM 128KB / UDP PlayerLite + Host:Port + Live Edit + ActiveGameId -->
                 <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <ToggleButton Content="{Binding [preview.live_edit], Source={x:Static loc:LocalizationService.Instance}}"
+                                  IsChecked="{Binding LiveAuditionOnEdit}"
+                                  ToolTip.Tip="tip.preview_live_edit"
+                                  Height="22" Padding="7,1" FontSize="10" VerticalAlignment="Center"
+                                  Background="#1B2029" BorderBrush="#353D4E" Foreground="#C5CCD9"/>
                     <TextBlock Text="{Binding [preview.mode_label], Source={x:Static loc:LocalizationService.Instance}}"
                                Foreground="#8B92A2" FontSize="10.5" VerticalAlignment="Center"/>
                     <ComboBox ItemsSource="{Binding AvailableLivePreviewModes}"

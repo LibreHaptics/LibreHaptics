@@ -170,6 +170,7 @@ namespace LibreHaptics.Tests
             {
                 using var client = new SafeHapticIpcClient(shmPath);
                 using var vm = new MainWindowViewModel(client);
+                vm.LiveAuditionOnEdit = true;
                 var layer = vm.TimelineVM.Layers[0];
                 layer.Parameters["wave_shape"] = "square";
                 layer.Parameters["freq_glide_hz"] = -45.0f;

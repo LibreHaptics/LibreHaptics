@@ -219,6 +219,7 @@ namespace LibreHaptics.Tests
         {
             var recorder = new RecordingDispatcher();
             using var mainVm = new MainWindowViewModel(recorder);
+            mainVm.LiveAuditionOnEdit = true;
             var primaryLayer = mainVm.TimelineVM.Layers[0];
             uint primaryHash = SafeHapticIpcClient.ComputePreviewLayerHash(primaryLayer.Id);
 

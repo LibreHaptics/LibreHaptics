@@ -193,6 +193,7 @@ namespace LibreHaptics.Creator.App.ViewModels
     public sealed partial class ViewportViewModel : ViewModelBase
     {
         public event EventHandler? ViewportParametersChanged;
+        public event EventHandler? HitPointInteracted;
         public event EventHandler<string>? CameraPresetRequested;
         public event EventHandler? DemoCutRequested;
         public event EventHandler<SimpleMotorsCommitEventArgs>? SimpleMotorsCommitRequested;
@@ -631,6 +632,20 @@ namespace LibreHaptics.Creator.App.ViewModels
         }
 
         private bool _isBatchUpdating;
+        private bool _suppressHitAudition;
+
+        public void SetSpreadRadiusSilent(float value)
+        {
+            _suppressHitAudition = true;
+            try
+            {
+                SpreadRadius = value;
+            }
+            finally
+            {
+                _suppressHitAudition = false;
+            }
+        }
 
         partial void OnHitXChanged(float value)
         {
@@ -652,7 +667,14 @@ namespace LibreHaptics.Creator.App.ViewModels
             OnPropertyChanged(nameof(Is3DMode));
         }
 
-        partial void OnSpreadRadiusChanged(float value) => ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+        partial void OnSpreadRadiusChanged(float value)
+        {
+            ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+            if (!_suppressHitAudition)
+            {
+                HitPointInteracted?.Invoke(this, EventArgs.Empty);
+            }
+        }
         partial void OnSelectedOverlayIdChanged(string value)
         {
             if (HasSecondaryOverlay && string.Equals(SelectedSecondaryOverlayId, value, StringComparison.OrdinalIgnoreCase))
@@ -718,6 +740,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             var tcs = new TcsVector3(HitX, HitY, HitZ);
             ActiveZoneName = tcs.DetermineZoneHint().ToString();
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+            if (!_suppressHitAudition)
+            {
+                HitPointInteracted?.Invoke(this, EventArgs.Empty);
+            }
         }
 
         public Vector3 GetHitPosition() => new(HitX, HitY, HitZ);
@@ -725,7 +751,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         /// <summary>
         /// Sets hit coordinates atomically without intermediate change events, preventing re-entrancy loops.
         /// </summary>
-        public void SetHitPosition(Vector3 p, bool triggerTrajectoryNode = false)
+        public void SetHitPosition(Vector3 p, bool triggerTrajectoryNode = false, bool notifyAudition = true)
         {
             _isBatchUpdating = true;
             try
@@ -752,6 +778,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
 
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
+            if (notifyAudition && !_suppressHitAudition)
+            {
+                HitPointInteracted?.Invoke(this, EventArgs.Empty);
+            }
         }
 
         public void SetHitFrom3D(Vector3 p)
@@ -988,7 +1018,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 Vector3 avg = Vector3.Zero;
                 foreach (var a in actuators) avg += a.PositionTcs;
                 avg /= actuators.Count;
-                SetHitPosition(avg);
+                SetHitPosition(avg, triggerTrajectoryNode: false, notifyAudition: false);
             }
 
             SelectedSimpleMotorCount = 0;
@@ -1080,8 +1110,8 @@ namespace LibreHaptics.Creator.App.ViewModels
                     float d = Vector3.Distance(centroid, m.PositionTcs);
                     if (d > maxDist) maxDist = d;
                 }
-                SpreadRadius = Math.Clamp(maxDist, 0.08f, 0.50f);
-                SetHitPosition(centroid);
+                SetSpreadRadiusSilent(Math.Clamp(maxDist, 0.08f, 0.50f));
+                SetHitPosition(centroid, triggerTrajectoryNode: false, notifyAudition: false);
             }
         }
 

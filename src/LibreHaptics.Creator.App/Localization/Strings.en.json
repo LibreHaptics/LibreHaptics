@@ -25,6 +25,8 @@
   "menu.audio_remove": "✕ Remove Audio Track",
   "menu.preview_play_pause": "Play / Pause (Space)",
   "menu.preview_stop": "Stop",
+  "menu.preview_live_edit": "Toggle Live Edit Audition",
+  "preview.live_edit": "Live Edit",
   "menu.help_open": "Help (F1)",
   "killswitch.stop": "● KILL-SWITCH STOP",
   "killswitch.reset": "Reset Kill-Switch",
@@ -497,5 +499,6 @@
   "tip.inspector_ems_charge": "Estimated EMS Charge (Q)\nApproximate pulse charge Q = (intensity × 100 mA × pulse_width_us) / 1000. Software limit caps pulses at 25.0 µC reference.",
   "tip.telemetry_bind_energy": "Bind Formula to Asset\nValidates the Formula Editor expression and saves it as telemetry_bindings['dynamic_energy'] on the active .lhfx effect.",
   "tip.timeline_loop_start": "Loop Start (ms)\nStart boundary of the playback loop region in milliseconds.",
-  "tip.timeline_loop_end": "Loop End (ms)\nEnd boundary of the playback loop region in milliseconds."
+  "tip.timeline_loop_end": "Loop End (ms)\nEnd boundary of the playback loop region in milliseconds.",
+  "tip.preview_live_edit": "Live Edit Audition (Default: Off)\nWhen off, hardware only plays during timeline playback (Play / Space), keeping editing silent. Enable to audition while scrubbing or dragging the 3D hit point when paused."
 }

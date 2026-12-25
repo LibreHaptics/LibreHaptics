@@ -221,6 +221,7 @@ namespace LibreHaptics.Tests
         {
             var recorder = new RecordingDispatcher();
             using var vm = new MainWindowViewModel(recorder);
+            vm.LiveAuditionOnEdit = true;
 
             // Switch telemetry simulator to Full HP preset (CalculatedEnergy drops to 0.20).
             vm.TelemetryVM.ApplyPresetFullHealth();
@@ -276,6 +277,7 @@ namespace LibreHaptics.Tests
         {
             var recorder = new RecordingDispatcher();
             using var vm = new MainWindowViewModel(recorder);
+            vm.LiveAuditionOnEdit = true;
 
             // 1. EMS layer at 20 uC stays unclipped; 400 us clamps to 0.625 (25 uC cap).
             var ems = new LhfxLayer
@@ -490,6 +492,125 @@ namespace LibreHaptics.Tests
             Assert.NotNull(tplResp);
             using var tplDoc = JsonDocument.Parse(tplResp!);
             Assert.Equal(0, tplDoc.RootElement.GetProperty("result").GetProperty("resourceTemplates").GetArrayLength());
+        }
+
+        [Fact]
+        public void MainWindowViewModel_StoppedEditing_NeverDispatchesHardwarePacketsByDefault()
+        {
+            var recorder = new RecordingDispatcher();
+            using var vm = new MainWindowViewModel(recorder);
+            Assert.False(vm.LiveAuditionOnEdit);
+
+            recorder.Packets.Clear();
+
+            // Inspector edits while stopped
+            vm.InspectorVM.Intensity = 0.65f;
+            vm.InspectorVM.DecayMs = 150f;
+            vm.InspectorVM.BaseFreqHz = 215f;
+            vm.InspectorVM.LayerId = "edited_layer";
+            vm.InspectorVM.ZoneHint = "Head";
+            vm.InspectorVM.FlushPendingHistoryCommand();
+
+            // Timeline layer mutations & Undo/Redo while stopped
+            vm.TimelineVM.AddNewVibroLayer();
+            var added = vm.TimelineVM.SelectedLayer!;
+            vm.TimelineVM.CommitLayerMoveUndoable(added, added.TimeOffsetMs, 120f);
+            vm.TimelineVM.CommitLayerResizeUndoable(added, added.Envelope.DecayMs, added.Envelope.ReleaseMs, 260f, 30f);
+            vm.TimelineVM.DeleteLayer(added);
+            vm.Undo();
+            vm.Redo();
+
+            // Viewport, overlay, gizmo, ortho, hit-point & spread edits while stopped
+            vm.ViewportVM.SelectedOverlayId = "truegear_vest";
+            vm.ViewportVM.ShowBallisticTrajectory = false;
+            vm.ViewportVM.IsOrthographic = true;
+            vm.ViewportVM.SetHitPosition(new Vector3(0.25f, 0.35f, 1.0f));
+            vm.ViewportVM.SpreadRadius = 0.45f;
+            vm.ViewportVM.CreateDemoCutTrajectory();
+
+            // Telemetry edits & bindings while stopped
+            vm.TelemetryVM.LastDamage = 90f;
+            vm.TelemetryVM.CustomFormulaInput = "Clamp($energy * 0.8, 0.1, 1.5)";
+            vm.TelemetryVM.BindCustomFormulaAsDynamicEnergy();
+
+            // Transport jumps & stop while stopped
+            vm.TimelineVM.JumpToEnd();
+            vm.TimelineVM.JumpToStart();
+            vm.TimelineVM.Stop();
+
+            Assert.Empty(recorder.Packets);
+            Assert.InRange(vm.ViewportVM.CurrentEnergy, 0f, 2f);
+        }
+
+        [Fact]
+        public void MainWindowViewModel_PlaybackStartAndStop_DispatchesOnlyWhilePlayingWithoutGhostPulse()
+        {
+            var recorder = new RecordingDispatcher();
+            using var vm = new MainWindowViewModel(recorder);
+            var layer = vm.TimelineVM.Layers[0];
+            layer.TimeOffsetMs = 0f;
+            layer.Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 250f, SustainLevel = 1f, ReleaseMs = 0f, CurveType = "linear" };
+            layer.Parameters["intensity"] = 0.8f;
+            vm.InspectorVM.BindLayer(layer);
+            uint layerHash = SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id);
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.JumpToStart();
+            Assert.Empty(recorder.Packets);
+
+            // Starting playback immediately emits active layer packet at t=0.
+            vm.TimelineVM.TogglePlay();
+            Assert.True(vm.TimelineVM.IsPlaying);
+            var startPkt = recorder.Packets.Last(p => p.effect_hash == layerHash && !p.flags.HasFlag(LH_Flags.StopByHash));
+            Assert.Equal(0.8f, startPkt.energy, 2);
+
+            // Editing intensity while playing updates live output immediately.
+            recorder.Packets.Clear();
+            vm.InspectorVM.Intensity = 0.45f;
+            var liveUpdatedPkt = recorder.Packets.Last(p => p.effect_hash == layerHash && !p.flags.HasFlag(LH_Flags.StopByHash));
+            Assert.Equal(0.45f, liveUpdatedPkt.energy, 2);
+
+            // Stopping playback emits StopByHash ONLY — zero trailing fallback packets.
+            recorder.Packets.Clear();
+            vm.TimelineVM.Stop();
+            Assert.False(vm.TimelineVM.IsPlaying);
+            Assert.NotEmpty(recorder.Packets);
+            Assert.All(recorder.Packets, p => Assert.True(p.flags.HasFlag(LH_Flags.StopByHash)));
+            Assert.Contains(recorder.Packets, p => p.effect_hash == layerHash);
+        }
+
+        [Fact]
+        public void MainWindowViewModel_LiveAuditionOnEdit_AuditionsHitPointAndScrub_SilentOnNonAuditionEdits()
+        {
+            var recorder = new RecordingDispatcher();
+            using var vm = new MainWindowViewModel(recorder);
+            var layer = vm.TimelineVM.Layers[0];
+            layer.TimeOffsetMs = 0f;
+            layer.Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 200f, SustainLevel = 1f, ReleaseMs = 0f, CurveType = "linear" };
+            uint layerHash = SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id);
+
+            vm.LiveAuditionOnEdit = true;
+            recorder.Packets.Clear();
+
+            // Non-audition edits remain silent even when Live Edit is enabled.
+            vm.ViewportVM.SelectedOverlayId = "bhaptics_x16";
+            vm.ViewportVM.ShowSplineTrajectory = false;
+            vm.ViewportVM.IsOrthographic = true;
+            vm.InspectorVM.Intensity = 0.7f;
+            Assert.Empty(recorder.Packets);
+
+            // Direct hit-point drag and scrubbing DO audition when Live Edit is enabled.
+            vm.ViewportVM.SetHitPosition(new Vector3(0f, 0.3f, 1.0f));
+            Assert.Contains(recorder.Packets, p => !p.flags.HasFlag(LH_Flags.StopByHash));
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.ScrubTo(20f);
+            Assert.Contains(recorder.Packets, p => p.effect_hash == layerHash && !p.flags.HasFlag(LH_Flags.StopByHash));
+
+            // Disabling Live Edit while stopped emits StopByHash cleanly for active audition voices.
+            recorder.Packets.Clear();
+            vm.LiveAuditionOnEdit = false;
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == layerHash);
         }
     }
 }

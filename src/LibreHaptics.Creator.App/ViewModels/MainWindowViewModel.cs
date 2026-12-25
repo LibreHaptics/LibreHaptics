@@ -164,6 +164,20 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private long _shmDroppedPackets;
 
+        [ObservableProperty]
+        private bool _liveAuditionOnEdit;
+
+        partial void OnLiveAuditionOnEditChanged(bool value)
+        {
+            if (!value && !TimelineVM.IsPlaying)
+            {
+                StopAllActivePreviewLayers();
+            }
+        }
+
+        [RelayCommand]
+        public void ToggleLiveAuditionOnEdit() => LiveAuditionOnEdit = !LiveAuditionOnEdit;
+
         public IReadOnlyList<LivePreviewTransportMode> AvailableLivePreviewModes { get; } =
             new[]
             {
@@ -242,6 +256,10 @@ namespace LibreHaptics.Creator.App.ViewModels
             _currentProject = LhfxProjectDocument.CreateDefault();
             TimelineVM.LoadLayers(_currentProject.Asset.Layers);
             InspectorVM.BindAssetMetadata(_currentProject.Asset);
+            if (TimelineVM.SelectedLayer != null)
+            {
+                InspectorVM.BindLayer(TimelineVM.SelectedLayer);
+            }
 
             _safetyInterceptor.SafetyWarningRaised += (s, msg) =>
             {
@@ -328,7 +346,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             TimelineVM.PlayheadScrubbed += (s, timeMs) =>
             {
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying || LiveAuditionOnEdit, allowStoppedPointFallback: false);
             };
 
             InspectorVM.LayerIdChanged += (s, layer) =>
@@ -355,7 +373,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                 MarkDirty();
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
             };
 
             ViewportVM.TrajectoryPoints.CollectionChanged += (s, e) =>
@@ -370,9 +388,16 @@ namespace LibreHaptics.Creator.App.ViewModels
                 }
             };
 
+            ViewportVM.HitPointInteracted += (s, e) =>
+            {
+                SendPreviewFrame(
+                    dispatchToHardware: TimelineVM.IsPlaying || LiveAuditionOnEdit,
+                    allowStoppedPointFallback: LiveAuditionOnEdit && !TimelineVM.IsPlaying);
+            };
+
             ViewportVM.ViewportParametersChanged += (s, e) =>
             {
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: false, allowStoppedPointFallback: false);
             };
 
             ViewportVM.DemoCutRequested += (s, e) =>
@@ -391,7 +416,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 {
                     InspectorVM.BindLayer(layer);
                 }
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
             };
 
             TimelineVM.PropertyChanged += (s, e) =>
@@ -401,17 +426,23 @@ namespace LibreHaptics.Creator.App.ViewModels
                     if (TimelineVM.IsPlaying)
                     {
                         _safetyInterceptor.ResetWatchdog();
+                        _lastPreviewTimeMs = TimelineVM.CurrentTimeMs;
+                        SendPreviewFrame(dispatchToHardware: true, allowStoppedPointFallback: false);
                     }
-                    else if (_activePreviewLayerZones.Count > 0 && _ipcClient.IsConnected)
+                    else
                     {
-                        StopAllActivePreviewLayers();
+                        if (_activePreviewLayerZones.Count > 0 && _ipcClient.IsConnected)
+                        {
+                            StopAllActivePreviewLayers();
+                        }
+                        SendPreviewFrame(dispatchToHardware: false, allowStoppedPointFallback: false);
                     }
                 }
             };
 
             TelemetryVM.TelemetryChanged += (s, ctx) =>
             {
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
             };
 
             InspectorVM.LayerModified += (s, e) =>
@@ -430,7 +461,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                 TimelineVM.NotifyLayerVisualChanged();
                 MarkDirty();
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
             };
 
             _history.HistoryChanged += (s, e) =>
@@ -456,7 +487,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                     ViewportVM.ClearActiveEffectSteps();
                 }
                 RefreshSimpleTargetTrackState();
-                SendPreviewFrame();
+                SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
             };
 
             IsIpcConnected = _ipcClient.TryConnect();
@@ -889,11 +920,11 @@ namespace LibreHaptics.Creator.App.ViewModels
             if (ViewportVM.TrajectoryPoints.Count >= 2)
             {
                 var startPos = CatmullRomSpline.EvaluatePath(ViewportVM.TrajectoryPoints, 0.0f);
-                ViewportVM.SetHitPosition(startPos);
+                ViewportVM.SetHitPosition(startPos, triggerTrajectoryNode: false, notifyAudition: false);
             }
 
             _safetyInterceptor.ResetWatchdog();
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         /// <summary>
@@ -1222,7 +1253,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                     args.SelectedMotors.Count,
                     primaryTouchedLayer?.TimeOffsetMs ?? TimelineVM.CurrentTimeMs);
             }
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         private void UpdateSelectedSimpleClipFromGrid(SimpleMotorsCommitEventArgs args)
@@ -1311,7 +1342,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             RefreshSimpleTargetTrackState();
             StatusMessage = string.Format(L10n.Get("msg.simple_updated_step"), frameIdx + 1, target.Id, matchingMotors.Count);
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         private void DeleteSimpleStepFromLayer(int frameIndex)
@@ -1359,7 +1390,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
 
             RefreshSimpleTargetTrackState();
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         private void ResizeSimpleStepDuration(int frameIndex, float newDurationMs)
@@ -1421,7 +1452,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             RefreshSimpleTargetTrackState();
             StatusMessage = string.Format(L10n.Get("msg.simple_step_resized"), frameIndex + 1, clampedDur, SimpleMotorFrameCodec.ComputeTotalDurationMs(newFramesSnapshot));
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         private void ApplySimpleTransitionSettings(string mode, float transitionMs)
@@ -1483,7 +1514,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _isCommittingSimpleMotors = false;
             }
 
-            SendPreviewFrame();
+            SendPreviewFrame(dispatchToHardware: TimelineVM.IsPlaying, allowStoppedPointFallback: false);
         }
 
         private static Dictionary<string, object> CloneParametersDictionary(Dictionary<string, object>? source)
@@ -1515,18 +1546,20 @@ namespace LibreHaptics.Creator.App.ViewModels
             };
         }
 
-        private void SendPreviewFrame()
+        private void SendPreviewFrame(bool dispatchToHardware = false, bool allowStoppedPointFallback = false)
         {
             if (_isUpdatingPreview || _safetyInterceptor.IsEmergencyStopped) return;
             _isUpdatingPreview = true;
             try
             {
+                bool shouldDispatch = dispatchToHardware && _ipcClient.IsConnected;
+
                 if (ViewportVM.TrajectoryPoints.Count >= 2 && (TimelineVM.IsPlaying || TimelineVM.CurrentTimeMs > 0))
                 {
                     float pathDurationMs = ResolveSpatialPathDurationMs();
                     float progress = pathDurationMs > 0 ? Math.Clamp(TimelineVM.CurrentTimeMs / pathDurationMs, 0f, 1f) : 0f;
                     var animPos = CatmullRomSpline.EvaluatePath(ViewportVM.TrajectoryPoints, progress);
-                    ViewportVM.SetHitPosition(animPos);
+                    ViewportVM.SetHitPosition(animPos, triggerTrajectoryNode: false, notifyAudition: false);
                 }
 
                 // Evaluate multi-step frames for 2D grid live preview highlight.
@@ -1536,8 +1569,8 @@ namespace LibreHaptics.Creator.App.ViewModels
                     liveOverlayMotors = frameMotors;
                     if (TimelineVM.IsPlaying)
                     {
-                        ViewportVM.SetHitPosition(framePos);
-                        ViewportVM.SpreadRadius = frameSpread;
+                        ViewportVM.SetHitPosition(framePos, triggerTrajectoryNode: false, notifyAudition: false);
+                        ViewportVM.SetSpreadRadiusSilent(frameSpread);
                     }
                 }
 
@@ -1767,7 +1800,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                     uint layerHash = SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id);
                     currentFrameActive[layerHash] = layerZone;
 
-                    if (_ipcClient.IsConnected)
+                    if (shouldDispatch)
                     {
                         if (_activePreviewLayerZones.TryGetValue(layerHash, out var prevZone) && prevZone != layerZone)
                         {
@@ -1792,8 +1825,8 @@ namespace LibreHaptics.Creator.App.ViewModels
                     }
                 }
 
-                // Stopped single-point drag fallback when playhead sits outside active clips.
-                if (currentFrameActive.Count == 0 && !TimelineVM.IsPlaying && safeEnergy > 0.001f)
+                // Stopped single-point drag fallback runs ONLY when explicitly auditioning while paused.
+                if (shouldDispatch && allowStoppedPointFallback && currentFrameActive.Count == 0 && !TimelineVM.IsPlaying && safeEnergy > 0.001f)
                 {
                     var sel = TimelineVM.SelectedLayer;
                     var selParams = sel?.Parameters;
@@ -1856,48 +1889,48 @@ namespace LibreHaptics.Creator.App.ViewModels
                     uint fallbackHash = SafeHapticIpcClient.CreatorPreviewEffectHash;
                     currentFrameActive[fallbackHash] = previewZone;
 
-                    if (_ipcClient.IsConnected)
+                    if (_activePreviewLayerZones.TryGetValue(fallbackHash, out var prevZone) && prevZone != previewZone)
                     {
-                        if (_activePreviewLayerZones.TryGetValue(fallbackHash, out var prevZone) && prevZone != previewZone)
-                        {
-                            var stopPrev = LH_EventPacket.CreateStopByHash(fallbackHash, asControlPacket: false);
-                            _ipcClient.SendPacket(in stopPrev);
-                        }
-
-                        var packet = LH_EventPacket.CreateKinetic(
-                            hitPos,
-                            fbEnergy,
-                            fbSharpness,
-                            fbFreq,
-                            decayMs: 45f,
-                            spreadRadius: ViewportVM.SpreadRadius,
-                            bus: LH_BusID.UiFeedback,
-                            zone: previewZone,
-                            flags: LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | modalityFlags,
-                            effectHash: fallbackHash);
-                        packet.freq_glide_hz = fbGlide;
-                        packet.wave_shape = fbWaveShape;
-                        _ipcClient.SendPacket(in packet);
+                        var stopPrev = LH_EventPacket.CreateStopByHash(fallbackHash, asControlPacket: false);
+                        _ipcClient.SendPacket(in stopPrev);
                     }
+
+                    var packet = LH_EventPacket.CreateKinetic(
+                        hitPos,
+                        fbEnergy,
+                        fbSharpness,
+                        fbFreq,
+                        decayMs: 45f,
+                        spreadRadius: ViewportVM.SpreadRadius,
+                        bus: LH_BusID.UiFeedback,
+                        zone: previewZone,
+                        flags: LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | modalityFlags,
+                        effectHash: fallbackHash);
+                    packet.freq_glide_hz = fbGlide;
+                    packet.wave_shape = fbWaveShape;
+                    _ipcClient.SendPacket(in packet);
                 }
 
-                // Stop any previously active layer voices that ended, were muted, or were soloed out.
-                if (_ipcClient.IsConnected && _activePreviewLayerZones.Count > 0)
+                // Stop any previously dispatched layer voices that ended, were muted, or were soloed out.
+                if (shouldDispatch)
                 {
-                    foreach (var staleHash in _activePreviewLayerZones.Keys.ToList())
+                    if (_activePreviewLayerZones.Count > 0)
                     {
-                        if (!currentFrameActive.ContainsKey(staleHash))
+                        foreach (var staleHash in _activePreviewLayerZones.Keys.ToList())
                         {
-                            var stopStale = LH_EventPacket.CreateStopByHash(staleHash, asControlPacket: false);
-                            _ipcClient.SendPacket(in stopStale);
+                            if (!currentFrameActive.ContainsKey(staleHash))
+                            {
+                                var stopStale = LH_EventPacket.CreateStopByHash(staleHash, asControlPacket: false);
+                                _ipcClient.SendPacket(in stopStale);
+                            }
                         }
                     }
-                }
 
-                _activePreviewLayerZones.Clear();
-                foreach (var kv in currentFrameActive)
-                {
-                    _activePreviewLayerZones[kv.Key] = kv.Value;
+                    _activePreviewLayerZones.Clear();
+                    foreach (var kv in currentFrameActive)
+                    {
+                        _activePreviewLayerZones[kv.Key] = kv.Value;
+                    }
                 }
 
                 // Mirror live modality flags & sharpness into the 3D Multi-Device Routing preview.
@@ -2304,6 +2337,12 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                     TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
 
+                    float projDur = ResolveSpatialPathDurationMs();
+                    if (projDur > TimelineVM.TotalDurationMs)
+                    {
+                        TimelineVM.TotalDurationMs = Math.Clamp(projDur, 100f, 10000f);
+                    }
+
                     HasUnsavedChanges = false;
                     SetBaseWindowTitle($"LibreHaptics Creator - [{Path.GetFileName(filePath)}]");
                     StatusMessage = string.Format(L10n.Get("msg.project_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
@@ -2335,14 +2374,14 @@ namespace LibreHaptics.Creator.App.ViewModels
                     _spatialPathDurationMs = kfEnd;
                 }
                 ViewportVM.ShowSplineTrajectory = true;
-                ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z));
+                ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z), triggerTrajectoryNode: false, notifyAudition: false);
             }
             else if (asset.Spatial?.DefaultPosition is { } pos)
             {
-                ViewportVM.SetHitPosition(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z));
+                ViewportVM.SetHitPosition(new System.Numerics.Vector3(pos.X, pos.Y, pos.Z), triggerTrajectoryNode: false, notifyAudition: false);
             }
 
-            ViewportVM.SpreadRadius = Math.Clamp(asset.Spatial?.SpreadRadius ?? 0.08f, 0.01f, 2.50f);
+            ViewportVM.SetSpreadRadiusSilent(Math.Clamp(asset.Spatial?.SpreadRadius ?? 0.08f, 0.01f, 2.50f));
         }
 
         [RelayCommand]
@@ -2368,6 +2407,12 @@ namespace LibreHaptics.Creator.App.ViewModels
                     InspectorVM.BindAssetMetadata(_currentProject.Asset);
                     RestoreSpatialFromAsset(asset);
                     TelemetryVM.LoadBindingsFromAsset(asset);
+
+                    float assetDur = ResolveSpatialPathDurationMs();
+                    if (assetDur > TimelineVM.TotalDurationMs)
+                    {
+                        TimelineVM.TotalDurationMs = Math.Clamp(assetDur, 100f, 10000f);
+                    }
 
                     if (asset.TelemetryBindings != null &&
                         asset.TelemetryBindings.TryGetValue("dynamic_energy", out string? expr) &&

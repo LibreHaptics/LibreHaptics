@@ -463,19 +463,22 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         private void OnPlaybackTimerTick(object? sender, EventArgs e)
         {
-            if (_transport.IsPlaying)
+            if (!_transport.IsPlaying) return;
+
+            float time = _transport.CurrentTimeMs;
+            bool stillPlaying = _transport.IsPlaying;
+            _isUpdatingFromTransport = true;
+            try
             {
-                float time = _transport.CurrentTimeMs;
-                _isUpdatingFromTransport = true;
-                try
-                {
-                    CurrentTimeMs = time;
-                }
-                finally
-                {
-                    _isUpdatingFromTransport = false;
-                }
-                UpdateActiveLiveEnergy();
+                CurrentTimeMs = time;
+            }
+            finally
+            {
+                _isUpdatingFromTransport = false;
+            }
+            UpdateActiveLiveEnergy();
+            if (stillPlaying)
+            {
                 PlayheadScrubbed?.Invoke(this, time);
             }
         }
@@ -936,15 +939,33 @@ namespace LibreHaptics.Creator.App.ViewModels
         [RelayCommand]
         public void JumpToStart()
         {
-            CurrentTimeMs = 0.0f;
-            FlushScrub();
+            _isUpdatingFromTransport = true;
+            try
+            {
+                _transport.CurrentTimeMs = 0.0f;
+                CurrentTimeMs = 0.0f;
+            }
+            finally
+            {
+                _isUpdatingFromTransport = false;
+            }
+            UpdateActiveLiveEnergy();
         }
 
         [RelayCommand]
         public void JumpToEnd()
         {
-            CurrentTimeMs = TotalDurationMs;
-            FlushScrub();
+            _isUpdatingFromTransport = true;
+            try
+            {
+                _transport.CurrentTimeMs = TotalDurationMs;
+                CurrentTimeMs = TotalDurationMs;
+            }
+            finally
+            {
+                _isUpdatingFromTransport = false;
+            }
+            UpdateActiveLiveEnergy();
         }
 
         /// <summary>

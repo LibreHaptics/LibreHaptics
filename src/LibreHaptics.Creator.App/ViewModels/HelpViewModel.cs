@@ -151,7 +151,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             ("tip.menu.preview_ballistic_shot", "help.group_export"), ("tip.menu.preview_set_game", "help.group_export"),
             ("tip.menu.preview_stop_hash", "help.group_export"), ("tip.menu.preview_udp_localhost", "help.group_export"),
             ("tip.preview_udp_endpoint", "help.group_export"), ("tip.preview_reconnect", "help.group_export"),
-            ("tip.preview_active_game", "help.group_export"),
+            ("tip.preview_active_game", "help.group_export"), ("tip.preview_live_edit", "help.group_export"),
             ("tip.statusbar_telemetry", "help.group_export"), ("tip.statusbar_engine_info", "help.group_export"),
             ("tip.tab_inspector", "help.group_inspector"), ("tip.tab_telemetry", "help.group_telemetry"),
             ("tip.killswitch_stop", "help.group_export"),
