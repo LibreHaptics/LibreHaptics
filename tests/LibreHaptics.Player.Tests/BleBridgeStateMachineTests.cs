@@ -441,21 +441,22 @@ public sealed class BleBridgeStateMachineTests
             options: new TrueGearBridgeOptions
             {
                 FlowControlMs = 20.0,
-                RefreshIntervalMs = 1000.0,
+                RefreshIntervalMs = TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
                 VibroIntensityDeadband = 5,
                 ReconnectDelaysMs = []
             });
 
         Assert.True(await bridge.ConnectAsync("TT:ST:11:22:33:44"));
+        Assert.InRange(TrueGearBlePacketEncoder.DefaultVibroDurationMs, (ushort)100, (ushort)180);
 
-        float[] wobbleLevels = [0.30f, 0.28f, 0.32f, 0.29f, 0.31f, 0.30f];
+        float[] wobbleLevels = [0.30f, 0.28f, 0.32f, 0.29f];
         var softHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.15f, DominantFreqHz: 100f);
         foreach (float level in wobbleLevels)
         {
             float[] frame = new float[42];
             frame[0] = level;
             bridge.SubmitFrame(frame, null, in softHints);
-            await Task.Delay(25);
+            await Task.Delay(20);
         }
 
         Assert.Single(transport.Writes);
@@ -492,7 +493,7 @@ public sealed class BleBridgeStateMachineTests
             options: new TrueGearBridgeOptions
             {
                 FlowControlMs = 20.0,
-                RefreshIntervalMs = 1000.0,
+                RefreshIntervalMs = TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
                 VibroIntensityDeadband = 5,
                 ReconnectDelaysMs = []
             });
@@ -503,7 +504,7 @@ public sealed class BleBridgeStateMachineTests
         steady[0] = 0.50f;
         var sharpHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.95f, DominantFreqHz: 140f);
 
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 5; i++)
         {
             bridge.SubmitFrame(steady, null, in sharpHints);
             await Task.Delay(20);
@@ -518,13 +519,67 @@ public sealed class BleBridgeStateMachineTests
         Assert.Equal(initial[1].Payload[9], initial[1].Payload[10]);
         Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(initial[1].Payload));
 
-        // Additional 100 ms of identical steady frames must not trigger a 3rd write
-        for (int i = 0; i < 5; i++)
+        // Additional 60 ms of identical steady frames must not trigger a 3rd write (well below 115 ms refresh)
+        for (int i = 0; i < 3; i++)
         {
             bridge.SubmitFrame(steady, null, in sharpHints);
             await Task.Delay(20);
         }
         Assert.Equal(2, transport.Writes.Count);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_SpatialSweepAndStop_CapsPacketDurationAndStopsCleanly()
+    {
+        var transport = new FakeBleGattTransport();
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            new FakeBleScanner(),
+            options: new TrueGearBridgeOptions
+            {
+                FlowControlMs = 20.0,
+                ReconnectDelaysMs = []
+            })
+        {
+            VestIntensityPct = 63
+        };
+
+        Assert.True(await bridge.ConnectAsync("TT:SW:11:22:33:44"));
+
+        int[] sweepRows = [0, 4, 8, 16];
+        var hints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.75f, DominantFreqHz: 115f);
+        foreach (int startMotor in sweepRows)
+        {
+            float[] frame = new float[42];
+            frame[startMotor] = 0.45f;
+            frame[startMotor + 1] = 0.45f;
+            bridge.SubmitFrame(frame, null, in hints);
+            await Task.Delay(40);
+        }
+
+        bridge.SubmitFrame(new float[42], null, VibroFrameHints.Default);
+        Assert.True(SpinWait.SpinUntil(
+            () => transport.Writes.Any(w =>
+                w.Payload[3] == TrueGearBlePacketEncoder.ActionTypeShake &&
+                w.Payload[9] == 0 &&
+                w.Payload[10] == 0),
+            800));
+
+        int writesAtStop = transport.Writes.Count;
+        await Task.Delay(200);
+        Assert.Equal(writesAtStop, transport.Writes.Count);
+
+        var activeWrites = transport.Writes
+            .Where(w => w.Payload[3] == TrueGearBlePacketEncoder.ActionTypeShake && w.Payload[9] > 0)
+            .ToArray();
+        Assert.NotEmpty(activeWrites);
+        Assert.All(activeWrites, w =>
+            Assert.True(
+                TrueGearBlePacketEncoder.ExtractDurationMs(w.Payload) <= TrueGearBlePacketEncoder.DefaultVibroDurationMs,
+                $"Expected duration <= {TrueGearBlePacketEncoder.DefaultVibroDurationMs} ms, got {TrueGearBlePacketEncoder.ExtractDurationMs(w.Payload)} ms"));
     }
 
     [Fact]

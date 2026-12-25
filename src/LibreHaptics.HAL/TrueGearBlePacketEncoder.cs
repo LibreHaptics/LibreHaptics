@@ -30,18 +30,18 @@ public enum TrueGearBleEmsType : byte
 
 /// <summary>
 /// Pure, testable 20-byte BLE packet encoder and 0x81 telemetry parser for TrueGear (ME02 / NUS).
-/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 1200 ms steady window, 35 ms flow control,
-/// 1000 ms refresh, 0..100 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
+/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 150 ms steady window, 35 ms flow control,
+/// 115 ms refresh, 0..100 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
 /// </summary>
 public sealed class TrueGearBlePacketEncoder
 {
     public const string DeviceNamePrefix = "Truegear";
     public const int PacketLength = 20;
     public const int MinFlowControlIntervalMs = 35;
-    public const int VibroRefreshIntervalMs = 1000;
+    public const int VibroRefreshIntervalMs = 115;
     public const int MinErmHoldMs = 55;
     public const int ActiveBrakingMinErmHoldMs = 35;
-    public const ushort DefaultVibroDurationMs = 1200;
+    public const ushort DefaultVibroDurationMs = 150;
     public const int MaxVibroHardwareScale = 100;
     public const int MinKickHardwareScale = 10;
     public const float VibroGamma = 0.90f;

@@ -427,6 +427,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                     {
                         _safetyInterceptor.ResetWatchdog();
                         _lastPreviewTimeMs = TimelineVM.CurrentTimeMs;
+                        _smoothedPlaybackStepMs = 35.0f;
                         SendPreviewFrame(dispatchToHardware: true, allowStoppedPointFallback: false);
                     }
                     else
@@ -772,6 +773,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         private bool _isUpdatingPreview;
         private bool _isCommittingSimpleMotors;
         private float _lastPreviewTimeMs;
+        private float _smoothedPlaybackStepMs = 35.0f;
         private readonly Dictionary<uint, LH_ZoneHint> _activePreviewLayerZones = new();
 
         /// <summary>
@@ -1605,7 +1607,12 @@ namespace LibreHaptics.Creator.App.ViewModels
                     }
                     else
                     {
-                        deltaMs = Math.Clamp(TimelineVM.CurrentTimeMs - _lastPreviewTimeMs, 0.0f, 50.0f);
+                        float rawStepMs = TimelineVM.CurrentTimeMs - _lastPreviewTimeMs;
+                        deltaMs = Math.Clamp(rawStepMs, 0.0f, 50.0f);
+                        if (rawStepMs >= 5.0f && rawStepMs <= 200.0f)
+                        {
+                            _smoothedPlaybackStepMs = (_smoothedPlaybackStepMs * 0.7f) + (Math.Clamp(rawStepMs, 16.0f, 80.0f) * 0.3f);
+                        }
                     }
                 }
                 _lastPreviewTimeMs = TimelineVM.CurrentTimeMs;
@@ -1671,7 +1678,16 @@ namespace LibreHaptics.Creator.App.ViewModels
                             if (mv > peakMotor) peakMotor = mv;
                         }
                         layerEnergy = peakMotor * dynamicEnergyMult;
-                        resolvedDecayMs = 45f;
+                        if (TimelineVM.IsPlaying)
+                        {
+                            float remainingFrameMs = Math.Max(10f, frameDur - localTime);
+                            float streamingDecayMs = Math.Clamp(_smoothedPlaybackStepMs * 1.5f, 25f, 75f);
+                            resolvedDecayMs = Math.Clamp(Math.Min(streamingDecayMs, remainingFrameMs + 10f), 20f, 75f);
+                        }
+                        else
+                        {
+                            resolvedDecayMs = 45f;
+                        }
 
                         string matchOverlay = layer.DeviceFilter?.FirstOrDefault() ?? ViewportVM.SelectedOverlayId;
                         var topology = HardwareOverlayDefinitions.CreateById(matchOverlay);
@@ -1722,7 +1738,16 @@ namespace LibreHaptics.Creator.App.ViewModels
                             releaseMs,
                             EnvelopeCalculator.ParseCurveType(env.CurveType));
                         layerEnergy = baseIntensity * adsrGain * dynamicEnergyMult;
-                        resolvedDecayMs = Math.Clamp(decayMs, 25f, 120f);
+                        if (TimelineVM.IsPlaying)
+                        {
+                            float remainingLayerMs = Math.Max(10f, envDur - localTime);
+                            float streamingDecayMs = Math.Clamp(_smoothedPlaybackStepMs * 1.5f, 25f, 75f);
+                            resolvedDecayMs = Math.Clamp(Math.Min(streamingDecayMs, remainingLayerMs + 10f), 20f, 75f);
+                        }
+                        else
+                        {
+                            resolvedDecayMs = Math.Clamp(decayMs, 25f, 120f);
+                        }
 
                         if (p != null && (p.ContainsKey("pos_x") || p.ContainsKey("pos_y") || p.ContainsKey("pos_z")))
                         {

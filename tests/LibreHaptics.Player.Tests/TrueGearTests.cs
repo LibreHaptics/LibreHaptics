@@ -277,6 +277,10 @@ public sealed class TrueGearTests
             isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 80.5, refreshIntervalMs: 80.0));
 
         // 6b. Packet-duration effective refresh & independent vibro timer (EMS write must not reset vibro refresh)
+        Assert.Equal(115.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(
+            TrueGearBlePacketEncoder.DefaultVibroDurationMs,
+            TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
+            35.0), 3);
         Assert.Equal(1000.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(1200, 1000.0, 35.0), 3);
         Assert.Equal(85.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(110, 1000.0, 35.0), 3);
         Assert.Equal(55.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(80, 1000.0, 35.0), 3);

@@ -1140,7 +1140,7 @@ public sealed class TrueGearBleBridge : IHardwareBridge
                     continue;
                 }
 
-                // 3. Flow-control (35 ms) / packet-duration refresh (1000 ms steady) / ERM hold / fair ERM-EMS alternation
+                // 3. Flow-control (35 ms) / packet-duration refresh (115 ms steady) / ERM hold / fair ERM-EMS alternation
                 long now = Stopwatch.GetTimestamp();
                 double elapsedMs = _lastSendTicks == 0
                     ? _options.FlowControlMs

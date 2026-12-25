@@ -612,5 +612,120 @@ namespace LibreHaptics.Tests
             vm.LiveAuditionOnEdit = false;
             Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == layerHash);
         }
+
+        [Fact]
+        public void MainWindow_PlaybackStreaming_BoundsDecayMsNearLayerEndAndStopsCleanlyAfterLastLayer()
+        {
+            var recorder = new RecordingDispatcher();
+            using var vm = new MainWindowViewModel(recorder);
+            vm.TimelineVM.TotalDurationMs = 2000f;
+            vm.TimelineVM.LoadLayers(new[]
+            {
+                new LhfxLayer
+                {
+                    Id = "layer_early",
+                    Modality = "vibro",
+                    Enabled = true,
+                    TimeOffsetMs = 0f,
+                    Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 340f, SustainLevel = 1f, ReleaseMs = 0f, CurveType = "linear" },
+                    Parameters = new Dictionary<string, object> { ["intensity"] = 0.8f, ["base_freq_hz"] = 180f }
+                },
+                new LhfxLayer
+                {
+                    Id = "layer_late",
+                    Modality = "vibro",
+                    Enabled = true,
+                    TimeOffsetMs = 40f,
+                    Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 380f, SustainLevel = 1f, ReleaseMs = 300f, CurveType = "linear" },
+                    Parameters = new Dictionary<string, object> { ["intensity"] = 0.9f, ["base_freq_hz"] = 115f }
+                }
+            });
+
+            uint hashEarly = SafeHapticIpcClient.ComputePreviewLayerHash("layer_early");
+            uint hashLate = SafeHapticIpcClient.ComputePreviewLayerHash("layer_late");
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.JumpToStart();
+            vm.TimelineVM.TogglePlay();
+            Assert.True(vm.TimelineVM.IsPlaying);
+
+            vm.TimelineVM.ScrubTo(100f);
+            var activeAt100 = recorder.Packets.Where(p => !p.flags.HasFlag(LH_Flags.StopByHash)).ToList();
+            Assert.NotEmpty(activeAt100);
+            Assert.All(activeAt100, p => Assert.InRange(p.decay_ms, 20f, 75f));
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.ScrubTo(350f);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashEarly);
+            Assert.Contains(recorder.Packets, p => !p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashLate && p.decay_ms <= 75f);
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.ScrubTo(700f);
+            var lateTailPkt = recorder.Packets.Last(p => !p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashLate);
+            Assert.True(lateTailPkt.decay_ms <= 35f, $"Expected bounded tail decay <= 35 ms at t=700 ms, got {lateTailPkt.decay_ms} ms");
+
+            recorder.Packets.Clear();
+            vm.TimelineVM.ScrubTo(750f);
+            Assert.Contains(recorder.Packets, p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashLate);
+            Assert.DoesNotContain(recorder.Packets, p => !p.flags.HasFlag(LH_Flags.StopByHash));
+
+            vm.TimelineVM.Stop();
+        }
+
+        [Fact]
+        public async Task LivePreviewRunner_MultiLayerStaggeredEffect_KeepsPerLayerHashesAndStopsFinishedLayerMidEffect()
+        {
+            var asset = new LhfxAsset
+            {
+                LhfxVersion = "1.1",
+                Metadata = new LhfxMetadata { Id = "staggered_preview_test", TargetBus = "CRITICAL_IMPACT" },
+                Spatial = new LhfxSpatial { DefaultPosition = new LhfxPosition(0f, 0.2f, 1.0f), SpreadRadius = 0.25f },
+                Layers = new List<LhfxLayer>
+                {
+                    new()
+                    {
+                        Id = "layer_a",
+                        Modality = "vibro",
+                        ZoneHint = "Torso",
+                        Enabled = true,
+                        TimeOffsetMs = 0f,
+                        Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 60f, SustainLevel = 1f, ReleaseMs = 0f, CurveType = "linear" },
+                        Parameters = new Dictionary<string, object> { ["intensity"] = 0.7f, ["base_freq_hz"] = 180f }
+                    },
+                    new()
+                    {
+                        Id = "layer_b",
+                        Modality = "vibro",
+                        ZoneHint = "Torso",
+                        Enabled = true,
+                        TimeOffsetMs = 40f,
+                        Envelope = new LhfxEnvelope { AttackMs = 0f, DecayMs = 100f, SustainLevel = 1f, ReleaseMs = 0f, CurveType = "linear" },
+                        Parameters = new Dictionary<string, object> { ["intensity"] = 0.8f, ["base_freq_hz"] = 90f }
+                    }
+                }
+            };
+
+            var recorder = new RecordingDispatcher();
+            var runner = new LivePreviewRunner((_, _, _, _) => recorder);
+            var res = await runner.PlayAsync(asset, transport: "udp", maxDurationMs: 500);
+            Assert.True(res.StoppedCleanly);
+
+            uint hashA = SafeHapticIpcClient.ComputePreviewLayerHash("layer_a");
+            uint hashB = SafeHapticIpcClient.ComputePreviewLayerHash("layer_b");
+
+            var activePackets = recorder.Packets.Where(p => !p.flags.HasFlag(LH_Flags.StopByHash)).ToList();
+            Assert.NotEmpty(activePackets);
+            Assert.DoesNotContain(activePackets, p => p.effect_hash == SafeHapticIpcClient.CreatorPreviewEffectHash);
+            Assert.Contains(activePackets, p => p.effect_hash == hashA);
+            Assert.Contains(activePackets, p => p.effect_hash == hashB);
+            Assert.All(activePackets, p => Assert.InRange(p.decay_ms, 16f, 40f));
+
+            int firstStopAIdx = recorder.Packets.FindIndex(p => p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashA);
+            int lastActiveBIdx = recorder.Packets.FindLastIndex(p => !p.flags.HasFlag(LH_Flags.StopByHash) && p.effect_hash == hashB);
+            Assert.True(firstStopAIdx >= 0, "Expected StopByHash for layer_a");
+            Assert.True(lastActiveBIdx >= 0, "Expected active packets for layer_b");
+            Assert.True(firstStopAIdx < lastActiveBIdx,
+                $"Expected layer_a StopByHash (idx {firstStopAIdx}) before last layer_b active packet (idx {lastActiveBIdx})");
+        }
     }
 }
