@@ -382,6 +382,54 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
         }
 
+        public decimal? EditableTempoBpm
+        {
+            get => (decimal)MathF.Round(TempoBpm, 0);
+            set
+            {
+                if (value.HasValue)
+                {
+                    TempoBpm = Math.Clamp((float)value.Value, 20.0f, 300.0f);
+                }
+            }
+        }
+
+        public decimal? EditableLoopStartMs
+        {
+            get => (decimal)MathF.Round(LoopStartMs, 0);
+            set
+            {
+                if (value.HasValue)
+                {
+                    float maxStart = Math.Max(0.0f, LoopEndMs - 10.0f);
+                    LoopStartMs = Math.Clamp((float)value.Value, 0.0f, maxStart);
+                }
+            }
+        }
+
+        public decimal? EditableLoopEndMs
+        {
+            get => (decimal)MathF.Round(LoopEndMs, 0);
+            set
+            {
+                if (value.HasValue)
+                {
+                    float minEnd = Math.Min(TotalDurationMs, LoopStartMs + 10.0f);
+                    LoopEndMs = Math.Clamp((float)value.Value, minEnd, Math.Max(10.0f, TotalDurationMs));
+                }
+            }
+        }
+
+        partial void OnTempoBpmChanged(float value)
+        {
+            float clamped = Math.Clamp(value, 20.0f, 300.0f);
+            if (MathF.Abs(clamped - value) > 0.01f)
+            {
+                _tempoBpm = clamped;
+            }
+            OnPropertyChanged(nameof(EditableTempoBpm));
+        }
+
         partial void OnIsLoopingChanged(bool value)
         {
             _transport.IsLooping = value;
@@ -389,12 +437,26 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         partial void OnLoopStartMsChanged(float value)
         {
-            _transport.LoopStartMs = value;
+            float maxStart = Math.Max(0.0f, Math.Min(TotalDurationMs, LoopEndMs) - 10.0f);
+            float clamped = Math.Clamp(value, 0.0f, maxStart);
+            if (MathF.Abs(clamped - value) > 0.01f)
+            {
+                _loopStartMs = clamped;
+            }
+            _transport.LoopStartMs = _loopStartMs;
+            OnPropertyChanged(nameof(EditableLoopStartMs));
         }
 
         partial void OnLoopEndMsChanged(float value)
         {
-            _transport.LoopEndMs = value;
+            float minEnd = Math.Min(TotalDurationMs, LoopStartMs + 10.0f);
+            float clamped = Math.Clamp(value, minEnd, Math.Max(10.0f, TotalDurationMs));
+            if (MathF.Abs(clamped - value) > 0.01f)
+            {
+                _loopEndMs = clamped;
+            }
+            _transport.LoopEndMs = _loopEndMs;
+            OnPropertyChanged(nameof(EditableLoopEndMs));
         }
 
         private bool _isUpdatingFromTransport;
@@ -932,6 +994,102 @@ namespace LibreHaptics.Creator.App.ViewModels
             RebuildTracks();
             UpdateActiveLiveEnergy();
             LayerDurationResized?.Invoke(this, layer);
+        }
+
+        public static List<SimpleMotorFrame> CloneSimpleMotorFrames(IEnumerable<SimpleMotorFrame> frames)
+        {
+            var copy = new List<SimpleMotorFrame>();
+            foreach (var f in frames)
+            {
+                copy.Add(new SimpleMotorFrame
+                {
+                    StartMs = f.StartMs,
+                    DurationMs = f.DurationMs,
+                    MotorIntensities = new Dictionary<string, float>(f.MotorIntensities, StringComparer.OrdinalIgnoreCase)
+                });
+            }
+            return copy;
+        }
+
+        public void CommitLayerMoveUndoable(LhfxLayer layer, float oldOffsetMs, float newOffsetMs)
+        {
+            ArgumentNullException.ThrowIfNull(layer);
+            if (MathF.Abs(newOffsetMs - oldOffsetMs) < 0.01f) return;
+
+            // Restore pre-drag state before registering command so Undo/Redo transitions cleanly.
+            layer.TimeOffsetMs = oldOffsetMs;
+            var cmd = new DelegateCommand(
+                $"Move layer {layer.Id}",
+                execute: () =>
+                {
+                    layer.TimeOffsetMs = newOffsetMs;
+                    UpdateActiveLiveEnergy();
+                    LayerVisualChanged?.Invoke(this, EventArgs.Empty);
+                },
+                undo: () =>
+                {
+                    layer.TimeOffsetMs = oldOffsetMs;
+                    UpdateActiveLiveEnergy();
+                    LayerVisualChanged?.Invoke(this, EventArgs.Empty);
+                });
+            _history.ExecuteCommand(cmd);
+        }
+
+        public void CommitLayerResizeUndoable(
+            LhfxLayer layer,
+            float oldDecayMs,
+            float oldReleaseMs,
+            float newDecayMs,
+            float newReleaseMs,
+            List<SimpleMotorFrame>? oldFrames = null,
+            List<SimpleMotorFrame>? newFrames = null)
+        {
+            ArgumentNullException.ThrowIfNull(layer);
+            bool decayChanged = MathF.Abs(newDecayMs - oldDecayMs) >= 0.01f;
+            bool releaseChanged = MathF.Abs(newReleaseMs - oldReleaseMs) >= 0.01f;
+            bool framesChanged = oldFrames != null && newFrames != null &&
+                                 (oldFrames.Count != newFrames.Count ||
+                                  oldFrames.Zip(newFrames).Any(p => MathF.Abs(p.First.DurationMs - p.Second.DurationMs) >= 0.01f));
+            if (!decayChanged && !releaseChanged && !framesChanged) return;
+
+            var oldFramesCopy = oldFrames != null ? CloneSimpleMotorFrames(oldFrames) : null;
+            var newFramesCopy = newFrames != null ? CloneSimpleMotorFrames(newFrames) : null;
+
+            layer.Envelope ??= new LhfxEnvelope();
+            layer.Envelope.DecayMs = oldDecayMs;
+            layer.Envelope.ReleaseMs = oldReleaseMs;
+            if (oldFramesCopy != null)
+            {
+                SimpleMotorFrameCodec.ApplyFramesToLayer(layer, CloneSimpleMotorFrames(oldFramesCopy));
+            }
+
+            var cmd = new DelegateCommand(
+                $"Resize layer {layer.Id}",
+                execute: () =>
+                {
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.DecayMs = newDecayMs;
+                    layer.Envelope.ReleaseMs = newReleaseMs;
+                    if (newFramesCopy != null)
+                    {
+                        SimpleMotorFrameCodec.ApplyFramesToLayer(layer, CloneSimpleMotorFrames(newFramesCopy));
+                    }
+                    NotifyLayerDurationResized(layer);
+                    LayerVisualChanged?.Invoke(this, EventArgs.Empty);
+                },
+                undo: () =>
+                {
+                    layer.Envelope ??= new LhfxEnvelope();
+                    layer.Envelope.DecayMs = oldDecayMs;
+                    layer.Envelope.ReleaseMs = oldReleaseMs;
+                    if (oldFramesCopy != null)
+                    {
+                        SimpleMotorFrameCodec.ApplyFramesToLayer(layer, CloneSimpleMotorFrames(oldFramesCopy));
+                    }
+                    NotifyLayerDurationResized(layer);
+                    LayerVisualChanged?.Invoke(this, EventArgs.Empty);
+                });
+            _history.ExecuteCommand(cmd);
         }
 
         /// <summary>

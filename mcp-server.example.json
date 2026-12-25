@@ -1,6 +1,12 @@
 {
   "mcpServers": {
     "librehaptics-creator": {
+      "command": "/path/to/LibreHapticsCreator-0.5.6-x86_64.AppImage",
+      "args": [
+        "--lh-mcp"
+      ]
+    },
+    "librehaptics-creator-source": {
       "command": "dotnet",
       "args": [
         "run",

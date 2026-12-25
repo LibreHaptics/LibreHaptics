@@ -117,7 +117,7 @@ public sealed class LibreHapticsMcpTools
         registry.RegisterTool(
             "lhfx_preview_live",
             "Streams a live haptic preview over LibreHaptics 128 KB SHM or UDP PlayerLite with Wave 6 modality flags (PreferEms|SuppressVibro for EMS-only), reserved Creator preview hash (ReplaceByHash/StopByHash), software EMS charge capping (Q <= 25 uC reference inspired by IEC 60601-2-10), and a strict <= 5000 ms duration cap.",
-            """{"type":"object","properties":{"filePath":{"type":"string"},"lhfxJson":{"type":"string"},"transport":{"type":"string","enum":["auto","shm","udp"],"default":"auto"},"udpHost":{"type":"string","default":"127.0.0.1"},"udpPort":{"type":"integer","default":19800},"customShmFilePath":{"type":"string"},"maxDurationMs":{"type":"integer","minimum":20,"maximum":5000,"default":2000},"incomingPosition":{"description":"Optional incoming TCS vector [x,y,z]."},"telemetryOverrides":{"type":"object","additionalProperties":{"type":"number"}}}}""",
+            """{"type":"object","properties":{"filePath":{"type":"string"},"lhfxJson":{"type":"string"},"transport":{"type":"string","enum":["auto","shm","udp"],"default":"auto"},"udpHost":{"type":"string","default":"127.0.0.1"},"udpPort":{"type":"integer","default":19800},"customShmFilePath":{"type":"string"},"maxDurationMs":{"type":"integer","minimum":20,"maximum":5000,"default":2000},"incomingPosition":{"description":"Optional incoming TCS vector [x,y,z]."},"packetTelemetry":{"type":"object","properties":{"energy":{"type":"number"},"sharpness":{"type":"number"},"spread":{"type":"number"},"decayMs":{"type":"number"},"baseFreqHz":{"type":"number"},"freqGlideHz":{"type":"number"},"posX":{"type":"number"},"posY":{"type":"number"},"posZ":{"type":"number"},"zoneHint":{"type":"string"},"busId":{"type":"string"}},"description":"Optional synthetic LH_EventPacket values populating $energy, $sharpness, $spread, $decay_ms, $base_freq_hz, $freq_glide_hz, $pos_x/y/z."},"telemetryOverrides":{"type":"object","additionalProperties":{"type":"number"}}}}""",
             HandlePreviewLive);
 
         registry.RegisterTool(
@@ -902,6 +902,7 @@ public sealed class LibreHapticsMcpTools
         string? customShm = McpArg.GetString(args, "customShmFilePath");
         int maxDurationMs = McpArg.GetInt(args, "maxDurationMs", 2000);
         Vector3? incomingPos = ParseVector3Property(args, "incomingPosition");
+        LH_EventPacket? incomingPacket = ParsePacketTelemetry(args, incomingPos);
         var telemetry = McpArg.GetFloatDictionary(args, "telemetryOverrides");
 
         var res = await _previewRunner.PlayAsync(
@@ -913,7 +914,8 @@ public sealed class LibreHapticsMcpTools
             maxDurationMs,
             incomingPos,
             telemetry,
-            ct);
+            ct,
+            incomingPacket);
 
         return McpToolCallResult.OkJson(res);
     }

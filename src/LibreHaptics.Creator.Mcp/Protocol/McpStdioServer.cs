@@ -22,7 +22,8 @@ public sealed class McpStdioServer
     private static readonly HashSet<string> SupportedProtocolVersions = new(StringComparer.Ordinal)
     {
         "2024-11-05",
-        "2025-03-26"
+        "2025-03-26",
+        "2025-06-18"
     };
 
     private readonly McpServerRegistry _registry;
@@ -133,6 +134,7 @@ public sealed class McpStdioServer
                     "tools/list" => new { tools = _registry.ListTools() },
                     "tools/call" => await HandleToolCallAsync(@params, ct),
                     "resources/list" => new { resources = _registry.ListResources() },
+                    "resources/templates/list" => new { resourceTemplates = Array.Empty<object>() },
                     "resources/read" => await HandleResourceReadAsync(@params, ct),
                     "prompts/list" => new { prompts = _registry.ListPrompts() },
                     "prompts/get" => await HandlePromptGetAsync(@params, ct),

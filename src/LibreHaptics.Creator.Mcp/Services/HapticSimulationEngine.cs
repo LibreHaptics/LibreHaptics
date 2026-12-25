@@ -800,7 +800,7 @@ public sealed class HapticSimulationEngine
         };
     }
 
-    private static LH_ZoneHint ResolveLayerZone(LhfxLayer layer, Vector3 pos)
+    internal static LH_ZoneHint ResolveLayerZone(LhfxLayer layer, Vector3 pos)
     {
         if (!string.IsNullOrWhiteSpace(layer.ZoneHint) &&
             Enum.TryParse<LH_ZoneHint>(layer.ZoneHint.Trim(), ignoreCase: true, out var parsed) &&
@@ -857,7 +857,7 @@ public sealed class HapticSimulationEngine
         Vector3? incomingPosition) =>
         ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, incomingPosition, null, null, null);
 
-    private static Vector3 ResolveSpatialPosition(
+    internal static Vector3 ResolveSpatialPosition(
         LhfxAsset asset,
         LhfxLayer? layer,
         float tMs,

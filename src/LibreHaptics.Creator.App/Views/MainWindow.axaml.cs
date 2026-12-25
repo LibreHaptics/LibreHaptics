@@ -3,9 +3,14 @@
 // Additional attribution, origin, and trademark terms apply: see NOTICE.
 
 using System;
+using System.IO;
+using System.Text.Json;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using LibreHaptics.Creator.App.Localization;
 
 namespace LibreHaptics.Creator.App.Views;
@@ -18,6 +23,10 @@ public partial class MainWindow : Window
         // MenuItem.Click does not exist in Avalonia 12: attach handlers in code-behind.
         if (this.FindControl<MenuItem>("MenuOpenProject") is { } open)
             open.Click += OnFileOpenClicked;
+        if (this.FindControl<MenuItem>("MenuSaveProject") is { } save)
+            save.Click += OnFileSaveClicked;
+        if (this.FindControl<MenuItem>("MenuSaveProjectAs") is { } saveAs)
+            saveAs.Click += OnFileSaveAsClicked;
         if (this.FindControl<MenuItem>("MenuImportTact") is { } tact)
             tact.Click += OnImportTactClicked;
         if (this.FindControl<MenuItem>("MenuImportOwo") is { } owo)
@@ -32,6 +41,8 @@ public partial class MainWindow : Window
             pack.Click += OnPackageClicked;
         if (this.FindControl<MenuItem>("MenuHelp") is { } help)
             help.Click += (s, e) => OpenHelpWindow();
+        if (this.FindControl<MenuItem>("MenuCopyMcpConfig") is { } mcpCfg)
+            mcpCfg.Click += OnCopyMcpConfigClicked;
         if (this.FindControl<MenuItem>("MenuModelCredits") is { } credits)
             credits.Click += (s, e) => OpenModelCreditsWindow();
 
@@ -60,24 +71,143 @@ public partial class MainWindow : Window
         credits.ShowDialog(this);
     }
 
+    private bool IsTextInputFocused(KeyEventArgs e)
+    {
+        static bool IsEditableInput(Visual? visual)
+        {
+            while (visual != null)
+            {
+                if (visual is TextBox or NumericUpDown or AutoCompleteBox)
+                    return true;
+                visual = visual.GetVisualParent();
+            }
+            return false;
+        }
+
+        if (IsEditableInput(e.Source as Visual)) return true;
+        var focused = TopLevel.GetTopLevel(this)?.FocusManager?.GetFocusedElement() as Visual;
+        return IsEditableInput(focused);
+    }
+
     private void OnGlobalKeyDown(object? sender, KeyEventArgs e)
     {
         if (DataContext is not LibreHaptics.Creator.App.ViewModels.MainWindowViewModel vm) return;
         bool ctrl = (e.KeyModifiers & KeyModifiers.Control) != 0;
-        if (ctrl && e.Key == Key.S) vm.SaveProjectCommand.Execute(null);
-        else if (ctrl && e.Key == Key.O) OnFileOpenClicked(sender, e);
-        else if (ctrl && e.Key == Key.Z) vm.UndoCommand.Execute(null);
+        bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+
+        // Global safety and file commands always work even when editing text inputs.
+        if (e.Key == Key.Escape) { vm.EmergencyKillSwitchCommand.Execute(null); e.Handled = true; return; }
+        if (e.Key == Key.F1) { OpenHelpWindow(); e.Handled = true; return; }
+        if (ctrl && shift && e.Key == Key.S) { OnFileSaveAsClicked(sender, e); e.Handled = true; return; }
+        if (ctrl && e.Key == Key.S) { OnFileSaveClicked(sender, e); e.Handled = true; return; }
+        if (ctrl && e.Key == Key.O) { OnFileOpenClicked(sender, e); e.Handled = true; return; }
+        if (ctrl && e.Key == Key.N) { vm.NewProjectCommand.Execute(null); e.Handled = true; return; }
+
+        // Never hijack typing, spacebar, numpad digits, delete, or text undo/redo inside input controls.
+        if (IsTextInputFocused(e)) return;
+
+        if (ctrl && e.Key == Key.Z) vm.UndoCommand.Execute(null);
         else if (ctrl && e.Key == Key.Y) vm.RedoCommand.Execute(null);
         else if (e.Key == Key.Space) vm.TimelineVM.TogglePlayCommand.Execute(null);
+        else if (e.Key == Key.Delete && vm.TimelineVM.SelectedLayer != null) vm.TimelineVM.DeleteLayerCommand.Execute(vm.TimelineVM.SelectedLayer);
         else if (ctrl && e.Key == Key.NumPad1) vm.ViewportVM.CameraBackCommand.Execute(null);
         else if (e.Key == Key.NumPad1) vm.ViewportVM.CameraFrontCommand.Execute(null);
         else if (e.Key == Key.NumPad3) vm.ViewportVM.CameraRightCommand.Execute(null);
         else if (e.Key == Key.NumPad7) vm.ViewportVM.CameraTopCommand.Execute(null);
         else if (e.Key == Key.NumPad5) vm.ViewportVM.ToggleProjectionCommand.Execute(null);
-        else if (e.Key == Key.Escape) vm.EmergencyKillSwitchCommand.Execute(null);
-        else if (e.Key == Key.F1) OpenHelpWindow();
         else return;
         e.Handled = true;
+    }
+
+    private void OnFileSaveClicked(object? sender, System.EventArgs e)
+    {
+        if (DataContext is not LibreHaptics.Creator.App.ViewModels.MainWindowViewModel vm) return;
+        if (vm.HasSavedProjectPath)
+        {
+            vm.SaveProjectCommand.Execute(null);
+        }
+        else
+        {
+            OnFileSaveAsClicked(sender, e);
+        }
+    }
+
+    private async void OnFileSaveAsClicked(object? sender, System.EventArgs e)
+    {
+        if (DataContext is not LibreHaptics.Creator.App.ViewModels.MainWindowViewModel vm) return;
+
+        var path = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = LocalizationService.Instance.Get("menu.file_save_as"),
+            SuggestedFileName = "HapticProject.lhfxproj",
+            DefaultExtension = "lhfxproj",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType(LocalizationService.Instance.Get("dialog.filetype_lhfxproj"))
+                {
+                    Patterns = new[] { "*.lhfxproj" },
+                    MimeTypes = new[] { "application/json" }
+                }
+            }
+        });
+
+        if (path != null)
+        {
+            vm.SaveProject(path.Path.LocalPath);
+        }
+    }
+
+    private async void OnCopyMcpConfigClicked(object? sender, System.EventArgs e)
+    {
+        if (DataContext is not LibreHaptics.Creator.App.ViewModels.MainWindowViewModel vm) return;
+        try
+        {
+            string? appImagePath = Environment.GetEnvironmentVariable("APPIMAGE");
+            string command;
+            string[] args;
+            if (!string.IsNullOrWhiteSpace(appImagePath) && File.Exists(appImagePath))
+            {
+                command = appImagePath;
+                args = new[] { "--lh-mcp" };
+            }
+            else
+            {
+                string adjacent = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "lh-mcp.exe" : "lh-mcp");
+                command = File.Exists(adjacent) ? adjacent : "dotnet";
+                args = File.Exists(adjacent)
+                    ? Array.Empty<string>()
+                    : new[] { "run", "--project", "src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj", "-c", "Release" };
+            }
+
+            var snippet = new
+            {
+                mcpServers = new
+                {
+                    librehaptics_creator = new
+                    {
+                        command,
+                        args
+                    }
+                }
+            };
+            string json = JsonSerializer.Serialize(snippet, new JsonSerializerOptions { WriteIndented = true })
+                .Replace("\"librehaptics_creator\"", "\"librehaptics-creator\"");
+
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard != null)
+            {
+                await clipboard.SetTextAsync(json);
+                vm.StatusMessage = string.Format(LocalizationService.Instance.Get("msg.mcp_config_copied"), command);
+            }
+            else
+            {
+                vm.StatusMessage = string.Format(LocalizationService.Instance.Get("msg.mcp_config_copy_error"), "Clipboard unavailable");
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = string.Format(LocalizationService.Instance.Get("msg.mcp_config_copy_error"), ex.Message);
+        }
     }
 
     private async void OnFileOpenClicked(object? sender, System.EventArgs e)

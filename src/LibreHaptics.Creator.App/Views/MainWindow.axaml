@@ -8,7 +8,7 @@
         mc:Ignorable="d" d:DesignWidth="1360" d:DesignHeight="820"
         x:Class="LibreHaptics.Creator.App.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Icon="/Assets/avalonia-logo.ico"
+        Icon="/Assets/librehaptics-icon.ico"
         Title="{Binding WindowTitle}"
         Background="#14161A"
         WindowState="Maximized">
@@ -17,7 +17,14 @@
         <vm:MainWindowViewModel/>
     </Design.DataContext>
 
-    <Grid RowDefinitions="Auto,*,4,Auto,Auto">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*" MinHeight="220"/>
+            <RowDefinition Height="4"/>
+            <RowDefinition Height="260" MinHeight="150" MaxHeight="520"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
         <!-- 1. Menu Bar and Emergency Kill-Switch -->
         <Border Grid.Row="0" Background="#1D2026" BorderBrush="#2F333D" BorderThickness="0,0,0,1">
             <Grid ColumnDefinitions="*,Auto">
@@ -25,7 +32,8 @@
                     <MenuItem Header="{Binding [menu.file], Source={x:Static loc:LocalizationService.Instance}}">
                         <MenuItem x:Name="MenuNewProject" Header="{Binding [menu.file_new], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_new" Command="{Binding NewProjectCommand}"/>
                         <MenuItem x:Name="MenuOpenProject" Header="{Binding [menu.file_open], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_open" />
-                        <MenuItem x:Name="MenuSaveProject" Header="{Binding [menu.file_save], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_save" Command="{Binding SaveProjectCommand}"/>
+                        <MenuItem x:Name="MenuSaveProject" Header="{Binding [menu.file_save], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_save" />
+                        <MenuItem x:Name="MenuSaveProjectAs" Header="{Binding [menu.file_save_as], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.file_save_as" />
                         <Separator/>
                         <MenuItem x:Name="MenuImportTact" Header="{Binding [menu.import_tact], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_tact" />
                         <MenuItem x:Name="MenuImportOwo" Header="{Binding [menu.import_owo], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.import_owo" />
@@ -74,6 +82,7 @@
                     </MenuItem>
                     <MenuItem Header="{Binding [menu.help], Source={x:Static loc:LocalizationService.Instance}}">
                         <MenuItem x:Name="MenuHelp" Header="{Binding [menu.help_open], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.help_open" />
+                        <MenuItem x:Name="MenuCopyMcpConfig" Header="{Binding [menu.copy_mcp_config], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.menu.copy_mcp_config" />
                         <MenuItem x:Name="MenuModelCredits" Header="{Binding [menu.help.model_credits], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.help.model_credits" />
                     </MenuItem>
                 </Menu>
@@ -124,14 +133,14 @@
 
         <GridSplitter Grid.Row="2" Background="#262932" ResizeDirection="Rows"/>
 
-        <!-- 3. Bottom Workspace: Full-Width DAW Timeline (100% window width) -->
-        <Grid Grid.Row="3" Height="260">
+        <!-- 3. Bottom Workspace: Full-Width DAW Timeline (100% window width, resizable via Row 2 GridSplitter) -->
+        <Grid Grid.Row="3">
             <views:TimelineView DataContext="{Binding TimelineVM}"/>
         </Grid>
 
         <!-- 4. Status Bar with IPC connection LED, SHM feedback telemetry, and Live Preview transport selector -->
-        <Border Grid.Row="4" Background="#101216" Padding="12,3" BorderBrush="#20232B" BorderThickness="0,1,0,0">
-            <Grid ColumnDefinitions="Auto,*,Auto,12,Auto,12,Auto">
+        <Border Grid.Row="4" Background="#101216" Padding="10,3" BorderBrush="#20232B" BorderThickness="0,1,0,0">
+            <Grid ColumnDefinitions="Auto,*,Auto,8,Auto,8,Auto">
                 <Ellipse Grid.Column="0" Width="8" Height="8" Margin="0,0,8,0" VerticalAlignment="Center"
                          Fill="{Binding IsIpcConnected, Converter={StaticResource BoolToIpcStatusBrush}}"/>
                 <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" Foreground="#9AA2B2" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
@@ -142,7 +151,7 @@
                     <TextBlock Text="{Binding LiveTelemetrySummary}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="10"/>
                 </Border>
 
-                <!-- Live Preview Transport: Auto / SHM 128KB / UDP PlayerLite + Host:Port -->
+                <!-- Live Preview Transport: Auto / SHM 128KB / UDP PlayerLite + Host:Port + ActiveGameId -->
                 <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                     <TextBlock Text="{Binding [preview.mode_label], Source={x:Static loc:LocalizationService.Instance}}"
                                Foreground="#8B92A2" FontSize="10.5" VerticalAlignment="Center"/>
@@ -159,19 +168,32 @@
                     <TextBox Text="{Binding UdpPreviewEndpoint}"
                              IsVisible="{Binding IsUdpEndpointEditable}"
                              ToolTip.Tip="tip.preview_udp_endpoint"
-                             Width="124" Height="22" MinHeight="22" Padding="5,1" FontSize="10.5"
+                             Width="122" Height="22" MinHeight="22" Padding="5,1" FontSize="10.5"
                              FontFamily="Consolas, monospace" VerticalContentAlignment="Center"/>
                     <Button Content="↻" Command="{Binding ReconnectLivePreviewCommand}"
                             ToolTip.Tip="tip.preview_reconnect"
                             Background="#20242E" BorderBrush="#353D4E" Foreground="#D4DEEC"
                             Padding="6,1" Height="22" FontSize="10.5" VerticalAlignment="Center"/>
+
+                    <TextBlock Text="{Binding [preview.game_id_label], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#8B92A2" FontSize="10.5" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                    <TextBox Text="{Binding ActiveGameId}"
+                             ToolTip.Tip="tip.preview_active_game"
+                             Width="105" Height="22" MinHeight="22" Padding="5,1" FontSize="10.5"
+                             FontFamily="Consolas, monospace" VerticalContentAlignment="Center"/>
+                    <Button Content="{Binding [preview.game_id_set], Source={x:Static loc:LocalizationService.Instance}}"
+                            Command="{Binding SendSetActiveGameCommand}"
+                            ToolTip.Tip="tip.menu.preview_set_game"
+                            Background="#1B2636" BorderBrush="#354B6A" Foreground="#D4DEEC"
+                            Padding="6,1" Height="22" FontSize="10" VerticalAlignment="Center"/>
                 </StackPanel>
 
-                <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding [statusbar.safety], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#4CAF50" FontSize="11"/>
-                    <TextBlock Text="{Binding [statusbar.standard], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#00E5FF" FontSize="11"/>
-                    <TextBlock Text="{Binding [statusbar.engine], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#FFD600" FontSize="11"/>
-                </StackPanel>
+                <!-- Compact engine & safety badge -->
+                <Border Grid.Column="6" Background="#161D22" BorderBrush="#2A3A36" BorderThickness="1" CornerRadius="3" Padding="7,1"
+                        ToolTip.Tip="tip.statusbar_engine_info" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding [statusbar.engine_compact], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#6FE095" FontSize="10" FontWeight="SemiBold"/>
+                </Border>
             </Grid>
         </Border>
     </Grid>

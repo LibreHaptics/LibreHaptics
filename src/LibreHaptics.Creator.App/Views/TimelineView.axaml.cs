@@ -5,6 +5,7 @@
 using System;
 using System.ComponentModel;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -30,12 +31,58 @@ namespace LibreHaptics.Creator.App.Views
             var btnZoomOut = this.FindControl<Button>("BtnZoomOut");
             var btnZoomFit = this.FindControl<Button>("BtnZoomFit");
             var canvas = this.FindControl<HapticTimelineControl>("TimelineCanvas");
+            var hScroll = this.FindControl<ScrollBar>("TimelineHorizontalScroll");
+            bool syncingScroll = false;
+
+            void SyncScrollBarFromCanvas()
+            {
+                if (canvas == null || hScroll == null || syncingScroll) return;
+                syncingScroll = true;
+                try
+                {
+                    float maxScroll = canvas.MaxHorizontalScrollOffset;
+                    hScroll.IsVisible = canvas.ZoomFactor > 1.01f && maxScroll > 1.0f;
+                    hScroll.Maximum = Math.Max(0.0, maxScroll);
+                    hScroll.ViewportSize = Math.Max(1.0, canvas.Bounds.Width);
+                    hScroll.Value = Math.Clamp(canvas.HorizontalScrollOffset, 0.0, Math.Max(0.0, maxScroll));
+                }
+                finally
+                {
+                    syncingScroll = false;
+                }
+            }
+
+            if (canvas != null)
+            {
+                canvas.ScrollStateChanged += (_, _) => SyncScrollBarFromCanvas();
+            }
+
+            if (hScroll != null && canvas != null)
+            {
+                hScroll.PropertyChanged += (_, args) =>
+                {
+                    if (args.Property == Avalonia.Controls.Primitives.RangeBase.ValueProperty && !syncingScroll)
+                    {
+                        syncingScroll = true;
+                        try
+                        {
+                            canvas.HorizontalScrollOffset = (float)hScroll.Value;
+                            canvas.InvalidateVisual();
+                        }
+                        finally
+                        {
+                            syncingScroll = false;
+                        }
+                    }
+                };
+            }
 
             if (btnZoomIn != null && canvas != null)
             {
                 btnZoomIn.Click += (s, e) =>
                 {
                     canvas.ZoomFactor = Math.Min(canvas.ZoomFactor * 1.30f, 6.0f);
+                    SyncScrollBarFromCanvas();
                     canvas.InvalidateVisual();
                 };
             }
@@ -45,6 +92,7 @@ namespace LibreHaptics.Creator.App.Views
                 btnZoomOut.Click += (s, e) =>
                 {
                     canvas.ZoomFactor = Math.Max(canvas.ZoomFactor / 1.30f, 0.5f);
+                    SyncScrollBarFromCanvas();
                     canvas.InvalidateVisual();
                 };
             }
@@ -55,6 +103,7 @@ namespace LibreHaptics.Creator.App.Views
                 {
                     canvas.ZoomFactor = 1.0f;
                     canvas.HorizontalScrollOffset = 0.0f;
+                    SyncScrollBarFromCanvas();
                     canvas.InvalidateVisual();
                 };
             }

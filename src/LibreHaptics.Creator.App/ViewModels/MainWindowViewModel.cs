@@ -44,6 +44,9 @@ namespace LibreHaptics.Creator.App.ViewModels
         private readonly bool _persistSettings;
         private readonly List<string> _recentUdpEndpoints = new();
         private bool _isLoadingSettings;
+        private bool _suppressDirtyTracking;
+        private float? _spatialPathDurationMs;
+        private string _baseWindowTitle = "LibreHaptics Creator - [New Project.lhfxproj]";
         private bool _disposed;
 
         public ViewportViewModel ViewportVM { get; }
@@ -56,6 +59,65 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         [ObservableProperty]
         private string _windowTitle = "LibreHaptics Creator - [New Project.lhfxproj]";
+
+        [ObservableProperty]
+        private bool _hasUnsavedChanges;
+
+        public bool HasSavedProjectPath => !string.IsNullOrWhiteSpace(_currentFilePath);
+
+        private void SetBaseWindowTitle(string title)
+        {
+            _baseWindowTitle = title;
+            UpdateWindowTitle();
+        }
+
+        private void UpdateWindowTitle()
+        {
+            WindowTitle = HasUnsavedChanges ? $"{_baseWindowTitle} *" : _baseWindowTitle;
+        }
+
+        private void MarkDirty()
+        {
+            if (_suppressDirtyTracking || _isLoadingSettings) return;
+            if (!HasUnsavedChanges)
+            {
+                HasUnsavedChanges = true;
+            }
+        }
+
+        partial void OnHasUnsavedChangesChanged(bool value) => UpdateWindowTitle();
+
+        private float ResolveSpatialPathDurationMs()
+        {
+            if (_spatialPathDurationMs.HasValue && _spatialPathDurationMs.Value > 1.0f)
+            {
+                return _spatialPathDurationMs.Value;
+            }
+
+            float maxLayerEnd = 0f;
+            foreach (var layer in TimelineVM.Layers)
+            {
+                if (!layer.Enabled || layer.IsMuted) continue;
+                float layerLen;
+                if (SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var frames))
+                {
+                    layerLen = SimpleMotorFrameCodec.ComputeTotalDurationMs(frames);
+                }
+                else
+                {
+                    var env = layer.Envelope ?? new LhfxEnvelope();
+                    layerLen = Math.Max(1f, env.AttackMs + env.DecayMs + env.ReleaseMs);
+                }
+                maxLayerEnd = Math.Max(maxLayerEnd, layer.TimeOffsetMs + layerLen);
+            }
+
+            if (maxLayerEnd > 1.0f)
+            {
+                return Math.Clamp(maxLayerEnd, 50.0f, Math.Max(50.0f, TimelineVM.TotalDurationMs));
+            }
+
+            return Math.Max(50.0f, TimelineVM.TotalDurationMs);
+        }
 
         [ObservableProperty]
         private string _statusMessage = "Ready (Creator-First Standalone Mode)";
@@ -284,10 +346,28 @@ namespace LibreHaptics.Creator.App.ViewModels
                 TriggerBallisticTestShot();
             };
 
+            InspectorVM.AssetMetadataModified += (s, e) =>
+            {
+                MarkDirty();
+            };
+
             TelemetryVM.TelemetryBindingsChanged += (s, e) =>
             {
                 TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
+                MarkDirty();
                 SendPreviewFrame();
+            };
+
+            ViewportVM.TrajectoryPoints.CollectionChanged += (s, e) =>
+            {
+                if (!_suppressDirtyTracking)
+                {
+                    if (ViewportVM.TrajectoryPoints.Count < 2)
+                    {
+                        _spatialPathDurationMs = null;
+                    }
+                    MarkDirty();
+                }
             };
 
             ViewportVM.ViewportParametersChanged += (s, e) =>
@@ -349,6 +429,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 }
 
                 TimelineVM.NotifyLayerVisualChanged();
+                MarkDirty();
                 SendPreviewFrame();
             };
 
@@ -356,6 +437,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 CanUndo = _history.CanUndo;
                 CanRedo = _history.CanRedo;
+                MarkDirty();
                 // After Undo/Redo or flushing slider history, refresh tracks, Inspector, and Simple Mode steps.
                 TimelineVM.RebuildTracks();
                 if (TimelineVM.SelectedLayer != null)
@@ -753,6 +835,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         private void SetupDemoCutOnTimeline()
         {
             const float DemoClipDurationMs = 180.0f;
+            _spatialPathDurationMs = DemoClipDurationMs;
             TimelineVM.TotalDurationMs = 1000.0f;
             TimelineVM.LoopStartMs = 0.0f;
             TimelineVM.LoopEndMs = 1000.0f;
@@ -1440,7 +1523,8 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 if (ViewportVM.TrajectoryPoints.Count >= 2 && (TimelineVM.IsPlaying || TimelineVM.CurrentTimeMs > 0))
                 {
-                    float progress = TimelineVM.TotalDurationMs > 0 ? Math.Clamp(TimelineVM.CurrentTimeMs / TimelineVM.TotalDurationMs, 0f, 1f) : 0f;
+                    float pathDurationMs = ResolveSpatialPathDurationMs();
+                    float progress = pathDurationMs > 0 ? Math.Clamp(TimelineVM.CurrentTimeMs / pathDurationMs, 0f, 1f) : 0f;
                     var animPos = CatmullRomSpline.EvaluatePath(ViewportVM.TrajectoryPoints, progress);
                     ViewportVM.SetHitPosition(animPos);
                 }
@@ -1463,8 +1547,20 @@ namespace LibreHaptics.Creator.App.ViewModels
                 }
 
                 var hitPos = ViewportVM.GetHitPosition();
+
+                // Build live TelemetryContext (game + packet variables + current TCS hit point + asset bindings).
+                var evalCtx = new TelemetryContext();
+                TelemetryVM.CopyContextInto(evalCtx);
+                evalCtx.SetVariable("pos_x", hitPos.X);
+                evalCtx.SetVariable("pos_y", hitPos.Y);
+                evalCtx.SetVariable("pos_z", hitPos.Z);
+                var evaluatedBindings = EvaluatePreviewBindings(_currentProject.Asset, evalCtx);
+                float dynamicEnergyMult = evaluatedBindings.TryGetValue("dynamic_energy", out float de)
+                    ? Math.Clamp(de, 0.0f, 2.0f)
+                    : 1.0f;
+
                 float rawEnergy = (TimelineVM.IsPlaying ? TimelineVM.ActiveLiveEnergy : (TimelineVM.ActiveLiveEnergy > 0.001f ? TimelineVM.ActiveLiveEnergy : 1.0f))
-                                   * TelemetryVM.CalculatedEnergy;
+                                   * dynamicEnergyMult;
 
                 // Watchdog accumulates only actual elapsed playback time; loop wrap resets the cycle.
                 float deltaMs = 0.0f;
@@ -1486,14 +1582,6 @@ namespace LibreHaptics.Creator.App.ViewModels
                 {
                     TimelineVM.Stop();
                 }
-
-                // Build live TelemetryContext (game + packet variables + current TCS hit point + asset bindings).
-                var evalCtx = new TelemetryContext();
-                TelemetryVM.CopyContextInto(evalCtx);
-                evalCtx.SetVariable("pos_x", hitPos.X);
-                evalCtx.SetVariable("pos_y", hitPos.Y);
-                evalCtx.SetVariable("pos_z", hitPos.Z);
-                var evaluatedBindings = EvaluatePreviewBindings(_currentProject.Asset, evalCtx);
 
                 float fallbackSharpness = TelemetryVM.CalculatedSharpness;
                 float fallbackFreq = TelemetryVM.CalculatedFreq;
@@ -1532,10 +1620,13 @@ namespace LibreHaptics.Creator.App.ViewModels
                     float resolvedDecayMs = 45f;
                     System.Numerics.Vector3 layerPos = hitPos;
                     float layerSpread = ViewportVM.SpreadRadius;
+                    bool isMotorFrameLayer = false;
+                    LH_ZoneHint? motorClusterZone = null;
                     LH_ZoneHint layerZone;
 
                     if (SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var frames))
                     {
+                        isMotorFrameLayer = true;
                         float frameDur = SimpleMotorFrameCodec.ComputeTotalDurationMs(frames);
                         if (localTime > frameDur + 0.01f) continue;
                         if (!SimpleMotorFrameCodec.EvaluateMotorsAtLocalTime(layer, localTime, out var motorMap) || motorMap.Count == 0)
@@ -1546,7 +1637,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                         {
                             if (mv > peakMotor) peakMotor = mv;
                         }
-                        layerEnergy = peakMotor * TelemetryVM.CalculatedEnergy;
+                        layerEnergy = peakMotor * dynamicEnergyMult;
                         resolvedDecayMs = 45f;
 
                         string matchOverlay = layer.DeviceFilter?.FirstOrDefault() ?? ViewportVM.SelectedOverlayId;
@@ -1554,15 +1645,31 @@ namespace LibreHaptics.Creator.App.ViewModels
                         var byIdx = topology.ToDictionary(a => a.Index);
                         System.Numerics.Vector3 sum = System.Numerics.Vector3.Zero;
                         float wSum = 0f;
+                        var matchedActuators = new List<LibreHaptics.Loom.HVBAP.ActuatorDefinition>(motorMap.Count);
                         foreach (var kv in motorMap)
                         {
                             if (kv.Value > 0.005f && byIdx.TryGetValue(kv.Key, out var act))
                             {
                                 sum += act.PositionTcs * kv.Value;
                                 wSum += kv.Value;
+                                matchedActuators.Add(act);
                             }
                         }
-                        if (wSum > 0f) layerPos = sum / wSum;
+                        if (wSum > 0f)
+                        {
+                            layerPos = sum / wSum;
+                            float maxDist = 0.12f;
+                            foreach (var act in matchedActuators)
+                            {
+                                float d = System.Numerics.Vector3.Distance(layerPos, act.PositionTcs);
+                                if (d > maxDist) maxDist = d;
+                            }
+                            layerSpread = Math.Clamp(maxDist, 0.08f, 0.50f);
+                            if (matchedActuators.Select(a => a.Zone).Distinct().Count() == 1)
+                            {
+                                motorClusterZone = matchedActuators[0].Zone;
+                            }
+                        }
                     }
                     else
                     {
@@ -1581,7 +1688,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                             env.SustainLevel,
                             releaseMs,
                             EnvelopeCalculator.ParseCurveType(env.CurveType));
-                        layerEnergy = baseIntensity * adsrGain * TelemetryVM.CalculatedEnergy;
+                        layerEnergy = baseIntensity * adsrGain * dynamicEnergyMult;
                         resolvedDecayMs = Math.Clamp(decayMs, 25f, 120f);
 
                         if (p != null && (p.ContainsKey("pos_x") || p.ContainsKey("pos_y") || p.ContainsKey("pos_z")))
@@ -1608,9 +1715,13 @@ namespace LibreHaptics.Creator.App.ViewModels
                         anyActiveVibro = true;
                     }
 
-                    layerSpread = Math.Clamp(
-                        ResolvePreviewParam(layer.Id, p, "spread_radius", "spread", ViewportVM.SpreadRadius, evalCtx, evaluatedBindings),
-                        0.01f, 2.50f);
+                    bool hasExplicitSpreadParam = p != null && (p.ContainsKey("spread_radius") || p.ContainsKey("spread"));
+                    if (!isMotorFrameLayer || hasExplicitSpreadParam)
+                    {
+                        layerSpread = Math.Clamp(
+                            ResolvePreviewParam(layer.Id, p, "spread_radius", "spread", isMotorFrameLayer ? layerSpread : ViewportVM.SpreadRadius, evalCtx, evaluatedBindings),
+                            0.01f, 2.50f);
+                    }
                     float layerSharpness = Math.Clamp(
                         ResolvePreviewParam(layer.Id, p, "sharpness", null, fallbackSharpness, evalCtx, evaluatedBindings),
                         0f, 1f);
@@ -1629,6 +1740,10 @@ namespace LibreHaptics.Creator.App.ViewModels
                         Enum.IsDefined(explicitZone))
                     {
                         layerZone = explicitZone;
+                    }
+                    else if (motorClusterZone.HasValue)
+                    {
+                        layerZone = motorClusterZone.Value;
                     }
                     else
                     {
@@ -1680,11 +1795,63 @@ namespace LibreHaptics.Creator.App.ViewModels
                 // Stopped single-point drag fallback when playhead sits outside active clips.
                 if (currentFrameActive.Count == 0 && !TimelineVM.IsPlaying && safeEnergy > 0.001f)
                 {
-                    LH_ZoneHint previewZone = new LibreHaptics.Common.Coordinates.TcsVector3(
-                        hitPos.X, hitPos.Y, hitPos.Z).DetermineZoneHint();
-                    LH_Flags modalityFlags = ResolvePreviewModalityFlags();
+                    var sel = TimelineVM.SelectedLayer;
+                    var selParams = sel?.Parameters;
+                    bool selIsEms = sel != null && string.Equals(sel.Modality, "ems", StringComparison.OrdinalIgnoreCase);
+
+                    LH_ZoneHint previewZone;
+                    if (sel != null &&
+                        !string.IsNullOrWhiteSpace(sel.ZoneHint) &&
+                        Enum.TryParse<LH_ZoneHint>(sel.ZoneHint.Trim(), ignoreCase: true, out var selZone) &&
+                        Enum.IsDefined(selZone))
+                    {
+                        previewZone = selZone;
+                    }
+                    else
+                    {
+                        previewZone = new LibreHaptics.Common.Coordinates.TcsVector3(
+                            hitPos.X, hitPos.Y, hitPos.Z).DetermineZoneHint();
+                    }
+
+                    float fbEnergy = safeEnergy;
+                    float fbSharpness = sel != null
+                        ? Math.Clamp(ResolvePreviewParam(sel.Id, selParams, "sharpness", null, fallbackSharpness, evalCtx, evaluatedBindings), 0f, 1f)
+                        : fallbackSharpness;
+                    float fbFreq = sel != null
+                        ? Math.Clamp(ResolvePreviewParam(sel.Id, selParams, "base_freq_hz", "frequency_hz", fallbackFreq, evalCtx, evaluatedBindings), 10f, 400f)
+                        : fallbackFreq;
+                    float fbGlide = sel != null
+                        ? Math.Clamp(ResolvePreviewParam(sel.Id, selParams, "freq_glide_hz", null, 0f, evalCtx, evaluatedBindings), -300f, 300f)
+                        : 0f;
+                    LH_WaveShape fbWaveShape = ParseWaveShapeParam(selParams);
+                    bool fbActiveBraking = ReadBoolParam(selParams, "active_braking", fallback: true);
+                    bool fbAllowEms = ReadBoolParam(selParams, "allow_ems", fallback: false);
+
+                    LH_Flags modalityFlags;
+                    if (sel != null)
+                    {
+                        if (selIsEms)
+                        {
+                            int pwUs = Math.Clamp((int)MathF.Round(ResolvePreviewParam(sel.Id, selParams, "pulse_width_us", null, 180f, evalCtx, evaluatedBindings)), 20, 500);
+                            var (safeFbEms, _, _) = _safetyInterceptor.ValidateEmsPulse(fbEnergy, pwUs);
+                            fbEnergy = safeFbEms;
+                            modalityFlags = LH_Flags.PreferEms | LH_Flags.SuppressVibro;
+                        }
+                        else
+                        {
+                            modalityFlags = (fbActiveBraking ? LH_Flags.ActiveBraking : LH_Flags.None) |
+                                            (fbAllowEms ? LH_Flags.PreferEms : LH_Flags.SuppressEms);
+                        }
+                    }
+                    else
+                    {
+                        modalityFlags = LH_Flags.ActiveBraking | ResolvePreviewModalityFlags();
+                    }
+
+                    if (previewZone == LH_ZoneHint.Head) modalityFlags |= LH_Flags.Headshot;
                     if ((modalityFlags & LH_Flags.PreferEms) != 0) anyActiveEms = true;
                     else anyActiveVibro = true;
+                    peakActiveSharpness = Math.Max(peakActiveSharpness, fbSharpness);
 
                     uint fallbackHash = SafeHapticIpcClient.CreatorPreviewEffectHash;
                     currentFrameActive[fallbackHash] = previewZone;
@@ -1699,15 +1866,17 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                         var packet = LH_EventPacket.CreateKinetic(
                             hitPos,
-                            safeEnergy,
-                            fallbackSharpness,
-                            fallbackFreq,
+                            fbEnergy,
+                            fbSharpness,
+                            fbFreq,
                             decayMs: 45f,
                             spreadRadius: ViewportVM.SpreadRadius,
                             bus: LH_BusID.UiFeedback,
                             zone: previewZone,
-                            flags: LH_Flags.BypassLimiter | LH_Flags.ActiveBraking | LH_Flags.ReplaceByHash | modalityFlags,
+                            flags: LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | modalityFlags,
                             effectHash: fallbackHash);
+                        packet.freq_glide_hz = fbGlide;
+                        packet.wave_shape = fbWaveShape;
                         _ipcClient.SendPacket(in packet);
                     }
                 }
@@ -2034,17 +2203,27 @@ namespace LibreHaptics.Creator.App.ViewModels
         [RelayCommand]
         public void NewProject()
         {
-            _currentProject = LhfxProjectDocument.CreateDefault();
-            _currentFilePath = null;
-            _lastOpenedLhfxPath = null;
-            TimelineVM.RemoveAudioTrack();
-            TimelineVM.LoadLayers(_currentProject.Asset.Layers);
-            InspectorVM.BindAssetMetadata(_currentProject.Asset);
-            ViewportVM.TrajectoryPoints.Clear();
-            ViewportVM.ApplyCameraSettings(_currentProject.Camera);
-            TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
-            WindowTitle = L10n.Get("app.title_new");
-            StatusMessage = L10n.Get("msg.project_new");
+            _suppressDirtyTracking = true;
+            try
+            {
+                _currentProject = LhfxProjectDocument.CreateDefault();
+                _currentFilePath = null;
+                _lastOpenedLhfxPath = null;
+                _spatialPathDurationMs = null;
+                TimelineVM.RemoveAudioTrack();
+                TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+                InspectorVM.BindAssetMetadata(_currentProject.Asset);
+                ViewportVM.TrajectoryPoints.Clear();
+                ViewportVM.ApplyCameraSettings(_currentProject.Camera);
+                TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
+                HasUnsavedChanges = false;
+                SetBaseWindowTitle(L10n.Get("app.title_new"));
+                StatusMessage = L10n.Get("msg.project_new");
+            }
+            finally
+            {
+                _suppressDirtyTracking = false;
+            }
         }
 
         [RelayCommand]
@@ -2053,13 +2232,14 @@ namespace LibreHaptics.Creator.App.ViewModels
             try
             {
                 string targetPath = filePath ?? _currentFilePath ?? Path.Combine(Directory.GetCurrentDirectory(), "HapticProject.lhfxproj");
+                float pathDurationMs = ResolveSpatialPathDurationMs();
                 _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
                 TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                 _currentProject.SyncSpatialFromTrajectory(
                     ViewportVM.TrajectoryPoints,
                     ViewportVM.GetHitPosition(),
                     ViewportVM.SpreadRadius,
-                    pathDurationMs: 180.0f,
+                    pathDurationMs: pathDurationMs,
                     inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
                 _currentProject.Camera = ViewportVM.ExportCameraSettings();
                 _currentProject.TempoBpm = TimelineVM.TempoBpm;
@@ -2074,7 +2254,8 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _currentProject.SaveToFile(targetPath);
                 _currentFilePath = targetPath;
 
-                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(targetPath)}]";
+                HasUnsavedChanges = false;
+                SetBaseWindowTitle($"LibreHaptics Creator - [{Path.GetFileName(targetPath)}]");
                 StatusMessage = string.Format(L10n.Get("msg.project_saved"), Path.GetFileName(targetPath));
             }
             catch (Exception ex)
@@ -2094,34 +2275,43 @@ namespace LibreHaptics.Creator.App.ViewModels
                     return;
                 }
 
-                _currentProject = LhfxProjectDocument.LoadFromFile(filePath);
-                _currentFilePath = filePath;
-                _lastOpenedLhfxPath = null;
-                TimelineVM.LoadLayers(_currentProject.Asset.Layers);
-                InspectorVM.BindAssetMetadata(_currentProject.Asset);
-                RestoreSpatialFromAsset(_currentProject.Asset);
-                ViewportVM.ApplyCameraSettings(_currentProject.Camera);
-
-                TimelineVM.TempoBpm = Math.Clamp(_currentProject.TempoBpm, 20.0f, 300.0f);
-                TimelineVM.SetSnapIntervalMs(_currentProject.SnapIntervalMs);
-                TimelineVM.IsLooping = _currentProject.LoopEnabled;
-                TimelineVM.LoopStartMs = Math.Max(0.0f, _currentProject.LoopStartMs);
-                TimelineVM.LoopEndMs = Math.Max(TimelineVM.LoopStartMs + 10.0f, _currentProject.LoopEndMs);
-
-                if (!string.IsNullOrWhiteSpace(_currentProject.AudioReference?.FilePath) &&
-                    File.Exists(_currentProject.AudioReference.FilePath))
+                _suppressDirtyTracking = true;
+                try
                 {
-                    TimelineVM.LoadAudioFile(_currentProject.AudioReference.FilePath);
+                    _currentProject = LhfxProjectDocument.LoadFromFile(filePath);
+                    _currentFilePath = filePath;
+                    _lastOpenedLhfxPath = null;
+                    TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+                    InspectorVM.BindAssetMetadata(_currentProject.Asset);
+                    RestoreSpatialFromAsset(_currentProject.Asset);
+                    ViewportVM.ApplyCameraSettings(_currentProject.Camera);
+
+                    TimelineVM.TempoBpm = Math.Clamp(_currentProject.TempoBpm, 20.0f, 300.0f);
+                    TimelineVM.SetSnapIntervalMs(_currentProject.SnapIntervalMs);
+                    TimelineVM.IsLooping = _currentProject.LoopEnabled;
+                    TimelineVM.LoopStartMs = Math.Max(0.0f, _currentProject.LoopStartMs);
+                    TimelineVM.LoopEndMs = Math.Max(TimelineVM.LoopStartMs + 10.0f, _currentProject.LoopEndMs);
+
+                    if (!string.IsNullOrWhiteSpace(_currentProject.AudioReference?.FilePath) &&
+                        File.Exists(_currentProject.AudioReference.FilePath))
+                    {
+                        TimelineVM.LoadAudioFile(_currentProject.AudioReference.FilePath);
+                    }
+                    else
+                    {
+                        TimelineVM.RemoveAudioTrack();
+                    }
+
+                    TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
+
+                    HasUnsavedChanges = false;
+                    SetBaseWindowTitle($"LibreHaptics Creator - [{Path.GetFileName(filePath)}]");
+                    StatusMessage = string.Format(L10n.Get("msg.project_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
                 }
-                else
+                finally
                 {
-                    TimelineVM.RemoveAudioTrack();
+                    _suppressDirtyTracking = false;
                 }
-
-                TelemetryVM.LoadBindingsFromAsset(_currentProject.Asset);
-
-                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(filePath)}]";
-                StatusMessage = string.Format(L10n.Get("msg.project_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
             }
             catch (Exception ex)
             {
@@ -2132,11 +2322,17 @@ namespace LibreHaptics.Creator.App.ViewModels
         private void RestoreSpatialFromAsset(LhfxAsset asset)
         {
             ViewportVM.TrajectoryPoints.Clear();
+            _spatialPathDurationMs = null;
             if (asset.Spatial?.Keyframes is { Count: >= 2 } kfs)
             {
                 foreach (var kf in kfs)
                 {
                     ViewportVM.TrajectoryPoints.Add(new System.Numerics.Vector3(kf.Position.X, kf.Position.Y, kf.Position.Z));
+                }
+                float kfEnd = kfs.Max(k => k.TimeMs);
+                if (kfEnd > 1.0f)
+                {
+                    _spatialPathDurationMs = kfEnd;
                 }
                 ViewportVM.ShowSplineTrajectory = true;
                 ViewportVM.SetHitPosition(new System.Numerics.Vector3(kfs[0].Position.X, kfs[0].Position.Y, kfs[0].Position.Z));
@@ -2160,33 +2356,42 @@ namespace LibreHaptics.Creator.App.ViewModels
                     return;
                 }
 
-                var asset = LhfxSerializer.DeserializeFromFile(filePath);
-                _currentProject = LhfxProjectDocument.FromLhfxAsset(asset, filePath);
-                _currentFilePath = null;
-                _lastOpenedLhfxPath = filePath;
-
-                TimelineVM.LoadLayers(_currentProject.Asset.Layers);
-                InspectorVM.BindAssetMetadata(_currentProject.Asset);
-                RestoreSpatialFromAsset(asset);
-                TelemetryVM.LoadBindingsFromAsset(asset);
-
-                if (asset.TelemetryBindings != null &&
-                    asset.TelemetryBindings.TryGetValue("dynamic_energy", out string? expr) &&
-                    !string.IsNullOrWhiteSpace(expr))
+                _suppressDirtyTracking = true;
+                try
                 {
-                    try
-                    {
-                        _ = new LibreHaptics.Core.LHFX.Compiler.FastFormulaCompiler().Compile(expr);
-                        TelemetryVM.CustomFormulaInput = expr;
-                    }
-                    catch
-                    {
-                        // Preserve complex telemetry_bindings in the project model without triggering a single-expression UI error.
-                    }
-                }
+                    var asset = LhfxSerializer.DeserializeFromFile(filePath);
+                    _currentProject = LhfxProjectDocument.FromLhfxAsset(asset, filePath);
+                    _currentFilePath = null;
+                    _lastOpenedLhfxPath = filePath;
 
-                WindowTitle = $"LibreHaptics Creator - [{Path.GetFileName(filePath)}]";
-                StatusMessage = string.Format(L10n.Get("msg.lhfx_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
+                    TimelineVM.LoadLayers(_currentProject.Asset.Layers);
+                    InspectorVM.BindAssetMetadata(_currentProject.Asset);
+                    RestoreSpatialFromAsset(asset);
+                    TelemetryVM.LoadBindingsFromAsset(asset);
+
+                    if (asset.TelemetryBindings != null &&
+                        asset.TelemetryBindings.TryGetValue("dynamic_energy", out string? expr) &&
+                        !string.IsNullOrWhiteSpace(expr))
+                    {
+                        try
+                        {
+                            _ = new LibreHaptics.Core.LHFX.Compiler.FastFormulaCompiler().Compile(expr);
+                            TelemetryVM.CustomFormulaInput = expr;
+                        }
+                        catch
+                        {
+                            // Preserve complex telemetry_bindings in the project model without triggering a single-expression UI error.
+                        }
+                    }
+
+                    HasUnsavedChanges = false;
+                    SetBaseWindowTitle($"LibreHaptics Creator - [{Path.GetFileName(filePath)}]");
+                    StatusMessage = string.Format(L10n.Get("msg.lhfx_loaded"), Path.GetFileName(filePath), _currentProject.Asset.Layers.Count);
+                }
+                finally
+                {
+                    _suppressDirtyTracking = false;
+                }
             }
             catch (Exception ex)
             {
@@ -2199,6 +2404,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             try
             {
+                float pathDurationMs = ResolveSpatialPathDurationMs();
                 _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
                 TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                 bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
@@ -2206,7 +2412,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                     ViewportVM.TrajectoryPoints,
                     ViewportVM.GetHitPosition(),
                     ViewportVM.SpreadRadius,
-                    pathDurationMs: 180.0f,
+                    pathDurationMs: pathDurationMs,
                     inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
                 string json = _currentProject.ExportToLhfx(indented: true, allowMuteOverride: allowMuteOverride);
 
@@ -2232,6 +2438,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                 try
                 {
+                    float pathDurationMs = ResolveSpatialPathDurationMs();
                     _currentProject.Asset.Layers = TimelineVM.Layers.ToList();
                     TelemetryVM.SyncBindingsToAsset(_currentProject.Asset);
                     bool allowMuteOverride = TimelineVM.Layers.Count > 0 && TimelineVM.Layers.All(l => !l.Enabled || l.IsMuted);
@@ -2239,7 +2446,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                         ViewportVM.TrajectoryPoints,
                         ViewportVM.GetHitPosition(),
                         ViewportVM.SpreadRadius,
-                        pathDurationMs: 180.0f,
+                        pathDurationMs: pathDurationMs,
                         inheritIncomingPosition: InspectorVM.InheritIncomingPosition);
                     string effectJson = _currentProject.ExportToLhfx(indented: true, allowMuteOverride: allowMuteOverride);
                     string effectFileName = $"{_currentProject.Asset.Metadata.Id}.lhfx";

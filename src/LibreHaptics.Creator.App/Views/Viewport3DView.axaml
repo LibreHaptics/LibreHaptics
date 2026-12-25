@@ -59,11 +59,11 @@
     </UserControl.Resources>
 
     <Grid RowDefinitions="Auto,Auto,*,Auto">
-        <!-- 1. Viewport Toolbar (3D / Simple 2D toggle + Overlay + Grouped tools) -->
+        <!-- 1. Viewport Toolbar (3D / Simple 2D toggle + Overlay + Grouped tools, wraps cleanly on 1280px) -->
         <Border Grid.Row="0" Background="#1D2026" Padding="8,5" BorderBrush="#2F333D" BorderThickness="0,0,0,1">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-                <!-- Left side: Mode toggle (3D / 2D Grid) + Hardware overlay + Zone -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- Left group: Mode toggle (3D / 2D Grid) + Hardware overlay + Zone -->
+                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,2,10,2" VerticalAlignment="Center">
                     <!-- Segmented mode toggle -->
                     <Border Background="#111318" BorderBrush="#2E3442" BorderThickness="1" CornerRadius="5" Padding="2">
                         <StackPanel Orientation="Horizontal" Spacing="2">
@@ -83,7 +83,7 @@
                     <Border Classes="toolbarDivider"/>
 
                     <TextBlock Text="{Binding [viewport.overlay_label], Source={x:Static loc:LocalizationService.Instance}}" VerticalAlignment="Center" Foreground="#8E95A5" FontSize="11"/>
-                    <ComboBox ItemsSource="{Binding AvailableOverlays}" SelectedItem="{Binding SelectedOverlayId}" ToolTip.Tip="tip.viewport_overlay_desc" Width="210" Height="26" FontSize="11">
+                    <ComboBox ItemsSource="{Binding AvailableOverlays}" SelectedItem="{Binding SelectedOverlayId}" ToolTip.Tip="tip.viewport_overlay_desc" Width="195" Height="26" FontSize="11">
                         <ComboBox.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding Converter={StaticResource OverlayIdToLabel}}" FontSize="11" TextTrimming="CharacterEllipsis"/>
@@ -96,35 +96,34 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Right side (3D Mode): 3 distinct groups separated by dividers -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" IsVisible="{Binding Is3DMode}" VerticalAlignment="Center">
-                    <!-- Group 1: Spline path tools -->
+                <!-- Right group (3D Mode): Spline path tools -->
+                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,8,2" IsVisible="{Binding Is3DMode}" VerticalAlignment="Center">
                     <Button Content="{Binding [viewport.btn_add_node], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding AddTrajectoryKeyframeCommand}" ToolTip.Tip="tip.viewport_add_node" Background="#1565C0" BorderBrush="#2196F3" Foreground="White" Padding="7,4" FontSize="11"/>
                     <ToggleButton Content="{Binding [viewport.tgl_pathmode], Source={x:Static loc:LocalizationService.Instance}}" IsChecked="{Binding IsTrajectoryMode}" ToolTip.Tip="tip.viewport_pathmode" Background="#252932" Padding="7,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.btn_demo_cut], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CreateDemoCutTrajectoryCommand}" ToolTip.Tip="tip.viewport_demo_cut" Background="#252932" Padding="7,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.btn_clear], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ClearTrajectoryCommand}" ToolTip.Tip="tip.viewport_clear" Background="#252932" Padding="7,4" FontSize="11"/>
+                </StackPanel>
 
-                    <Border Classes="toolbarDivider"/>
-
-                    <!-- Group 2: Camera presets -->
+                <!-- Right group (3D Mode): Camera presets -->
+                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,8,2" IsVisible="{Binding Is3DMode}" VerticalAlignment="Center">
                     <Button Content="{Binding [viewport.cam_front], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CameraFrontCommand}" ToolTip.Tip="tip.viewport_cam_front" Background="#252932" Padding="6,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.cam_back], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CameraBackCommand}" ToolTip.Tip="tip.viewport_cam_back" Background="#252932" Padding="6,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.cam_right], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CameraRightCommand}" ToolTip.Tip="tip.viewport_cam_right" Background="#252932" Padding="6,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.cam_top], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CameraTopCommand}" ToolTip.Tip="tip.viewport_cam_top" Background="#252932" Padding="6,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.cam_ortho], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding ToggleProjectionCommand}" ToolTip.Tip="tip.viewport_cam_ortho" Background="#252932" Padding="6,4" FontSize="11"/>
                     <Button Content="{Binding [viewport.cam_reset], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding CameraResetCommand}" ToolTip.Tip="tip.viewport_cam_reset" Background="#323846" Padding="6,4" FontSize="11"/>
+                </StackPanel>
 
-                    <Border Classes="toolbarDivider"/>
-
-                    <!-- Group 3: Gizmo layer visibility -->
+                <!-- Right group (3D Mode): Gizmo layer visibility -->
+                <StackPanel Orientation="Horizontal" Spacing="4" Margin="0,2,0,2" IsVisible="{Binding Is3DMode}" VerticalAlignment="Center">
                     <ToggleButton Content="{Binding [viewport.tgl_path], Source={x:Static loc:LocalizationService.Instance}}" IsChecked="{Binding ShowSplineTrajectory}" ToolTip.Tip="tip.viewport_show_path" Background="#252932" Padding="6,4" FontSize="11"/>
                     <ToggleButton Content="{Binding [viewport.tgl_ballistic], Source={x:Static loc:LocalizationService.Instance}}" IsChecked="{Binding ShowBallisticTrajectory}" ToolTip.Tip="tip.viewport_ballistic" Background="#252932" Padding="6,4" FontSize="11"/>
                     <ToggleButton Content="{Binding [viewport.tgl_gizmo], Source={x:Static loc:LocalizationService.Instance}}" IsChecked="{Binding ShowSpreadRadiusGizmo}" ToolTip.Tip="tip.viewport_gizmo" Background="#252932" Padding="6,4" FontSize="11"/>
                     <ToggleButton Content="{Binding [viewport.tgl_actuator], Source={x:Static loc:LocalizationService.Instance}}" IsChecked="{Binding ShowActuatorCrosshairs}" ToolTip.Tip="tip.viewport_actuator" Background="#252932" Padding="6,4" FontSize="11"/>
                 </StackPanel>
 
-                <!-- Right side (Simple 2D Mode): Quick body-part selection and active effect ID -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" IsVisible="{Binding IsSimpleGridMode}" VerticalAlignment="Center">
+                <!-- Right group (Simple 2D Mode): Quick body-part selection and active effect ID -->
+                <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,2,0,2" IsVisible="{Binding IsSimpleGridMode}" VerticalAlignment="Center">
                     <Button Content="{Binding [simple.btn_select_front], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectAllFrontMotorsCommand}" ToolTip.Tip="tip.simple_select_front" IsVisible="{Binding HasFrontMotors}" Background="#252932" Padding="7,4" FontSize="11"/>
                     <Button Content="{Binding [simple.btn_select_back], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectAllBackMotorsCommand}" ToolTip.Tip="tip.simple_select_back" IsVisible="{Binding HasBackMotors}" Background="#252932" Padding="7,4" FontSize="11"/>
                     <Button Content="{Binding [simple.btn_select_head], Source={x:Static loc:LocalizationService.Instance}}" Command="{Binding SelectAllHeadMotorsCommand}" ToolTip.Tip="tip.simple_select_head" IsVisible="{Binding HasHeadMotors}" Background="#252932" Padding="7,4" FontSize="11"/>
@@ -141,45 +140,52 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
-            </Grid>
+            </WrapPanel>
         </Border>
 
         <!-- 1B. Multi-Device Routing Preview Strip (3D Mode) -->
         <Border Grid.Row="1" Background="#161920" Padding="8,4" BorderBrush="#262A35" BorderThickness="0,0,0,1" IsVisible="{Binding Is3DMode}">
-            <Grid ColumnDefinitions="Auto,*,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding [viewport.secondary_overlay_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center"/>
-                    <ComboBox ItemsSource="{Binding AvailableSecondaryOverlays}" SelectedItem="{Binding SelectedSecondaryOverlayId}" ToolTip.Tip="tip.viewport_secondary_overlay" Width="190" Height="23" FontSize="10.5" Padding="6,1">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Converter={StaticResource OverlayIdToLabel}}" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
+            <Grid ColumnDefinitions="*,Auto">
+                <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,1,8,1" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding [viewport.secondary_overlay_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center"/>
+                        <ComboBox ItemsSource="{Binding AvailableSecondaryOverlays}" SelectedItem="{Binding SelectedSecondaryOverlayId}" ToolTip.Tip="tip.viewport_secondary_overlay" Width="180" Height="23" FontSize="10.5" Padding="6,1">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource OverlayIdToLabel}}" FontSize="10.5" TextTrimming="CharacterEllipsis"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
 
-                    <Border Classes="toolbarDivider" IsVisible="{Binding HasSecondaryOverlay}"/>
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,1,8,1" IsVisible="{Binding HasSecondaryOverlay}" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding [viewport.zone_fallback_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center"/>
+                        <ComboBox ItemsSource="{Binding AvailableZoneFallbackModes}" SelectedItem="{Binding ZoneFallbackMode}" ToolTip.Tip="tip.viewport_zone_fallback" Width="118" Height="23" FontSize="10.5" Padding="6,1">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource ZoneFallbackModeToLabel}}" FontSize="10.5"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
 
-                    <TextBlock Text="{Binding [viewport.zone_fallback_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center" IsVisible="{Binding HasSecondaryOverlay}"/>
-                    <ComboBox ItemsSource="{Binding AvailableZoneFallbackModes}" SelectedItem="{Binding ZoneFallbackMode}" ToolTip.Tip="tip.viewport_zone_fallback" IsVisible="{Binding HasSecondaryOverlay}" Width="120" Height="23" FontSize="10.5" Padding="6,1">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Converter={StaticResource ZoneFallbackModeToLabel}}" FontSize="10.5"/>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
+                    <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,1,8,1" IsVisible="{Binding HasHybridModality}" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding [viewport.hybrid_modality_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center"/>
+                        <ComboBox ItemsSource="{Binding AvailableHybridModalityModes}" SelectedItem="{Binding HybridModalityMode}" ToolTip.Tip="tip.viewport_hybrid_modality" Width="128" Height="23" FontSize="10.5" Padding="6,1">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Converter={StaticResource HybridModalityModeToLabel}}" FontSize="10.5"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <TextBlock Text="{Binding [viewport.vibro_ducking_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        <Slider Minimum="0.0" Maximum="1.0" SmallChange="0.05" Value="{Binding VibroDuckingUnderEms}" Width="64" ToolTip.Tip="tip.viewport_vibro_ducking" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding VibroDuckingPercentLabel}" Foreground="#D470FF" FontFamily="Consolas, monospace" FontSize="10" Width="32" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </WrapPanel>
 
-                    <TextBlock Text="{Binding [viewport.hybrid_modality_label], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8E95A5" FontSize="10.5" VerticalAlignment="Center" IsVisible="{Binding HasSecondaryOverlay}"/>
-                    <ComboBox ItemsSource="{Binding AvailableHybridModalityModes}" SelectedItem="{Binding HybridModalityMode}" ToolTip.Tip="tip.viewport_hybrid_modality" IsVisible="{Binding HasSecondaryOverlay}" Width="136" Height="23" FontSize="10.5" Padding="6,1">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Converter={StaticResource HybridModalityModeToLabel}}" FontSize="10.5"/>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                </StackPanel>
-
-                <Border Grid.Column="2" Background="#102530" BorderBrush="#264C62" BorderThickness="1" CornerRadius="4" Padding="7,2" ToolTip.Tip="tip.viewport_routing_summary" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding RoutingSummary}" Foreground="#00E5FF" FontSize="10" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+                <Border Grid.Column="1" Background="#102530" BorderBrush="#264C62" BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="6,0,0,0" ToolTip.Tip="tip.viewport_routing_summary" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding RoutingSummary}" Foreground="#00E5FF" FontSize="10" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="320"/>
                 </Border>
             </Grid>
         </Border>
@@ -382,7 +388,7 @@
                     <Slider Grid.Column="13" Minimum="0.02" Maximum="2.50" Value="{Binding SpreadRadius}" ToolTip.Tip="tip.viewport_spread"/>
                     <TextBlock Grid.Column="14" Text="{Binding SpreadRadius, StringFormat={}{0:F2}m}" VerticalAlignment="Center" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11" Width="44" TextAlignment="Right"/>
 
-                    <Button Grid.Column="16" Content="↺" Command="{Binding ResetHitPositionCommand}" ToolTip.Tip="tip.viewport_cam_reset" Background="#252932" Padding="7,2" FontSize="11"/>
+                    <Button Grid.Column="16" Content="↺" Command="{Binding ResetHitPositionCommand}" ToolTip.Tip="tip.viewport_hit_reset" Background="#252932" Padding="7,2" FontSize="11"/>
                 </Grid>
 
                 <!-- 3B. Combined-effect builder bar: step duration and smooth transitions (Simple 2D Mode) -->

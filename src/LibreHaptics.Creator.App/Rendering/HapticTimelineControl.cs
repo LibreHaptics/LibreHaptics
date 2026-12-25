@@ -35,19 +35,72 @@ namespace LibreHaptics.Creator.App.Rendering
 
         // Mouse interaction state
         private bool _isScrubbingRuler;
+        private bool _isPanning;
+        private double _panStartPointerX;
+        private float _panStartScrollOffset;
         private LhfxLayer? _draggedLayer;
         private LhfxLayer? _resizedLayer;
         private double _dragStartPointerX;
         private float _dragStartTimeOffset;
         private float _resizeStartDecayMs;
         private float _resizeStartReleaseMs;
+        private List<SimpleMotorFrame>? _resizeStartFrames;
 
         private static readonly Cursor ResizeCursor = new(StandardCursorType.SizeWestEast);
         private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
 
         // Zoom scale and horizontal pan
-        public float ZoomFactor { get; set; } = 1.0f;
-        public float HorizontalScrollOffset { get; set; } = 0.0f;
+        private float _zoomFactor = 1.0f;
+        private float _horizontalScrollOffset;
+
+        public event EventHandler? ScrollStateChanged;
+
+        public float ZoomFactor
+        {
+            get => _zoomFactor;
+            set
+            {
+                float clamped = Math.Clamp(value, 0.5f, 6.0f);
+                if (MathF.Abs(_zoomFactor - clamped) > 0.0001f)
+                {
+                    _zoomFactor = clamped;
+                    ClampHorizontalScroll();
+                    ScrollStateChanged?.Invoke(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        public float HorizontalScrollOffset
+        {
+            get => _horizontalScrollOffset;
+            set
+            {
+                float maxScroll = MaxHorizontalScrollOffset;
+                float clamped = Math.Clamp(value, 0.0f, maxScroll);
+                if (MathF.Abs(_horizontalScrollOffset - clamped) > 0.01f)
+                {
+                    _horizontalScrollOffset = clamped;
+                    ScrollStateChanged?.Invoke(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        public float MaxHorizontalScrollOffset =>
+            MathF.Max(0.0f, (float)Math.Max(Bounds.Width, 0.0) * (Math.Max(_zoomFactor, 1.0f) - 1.0f));
+
+        private void ClampHorizontalScroll()
+        {
+            float maxScroll = MaxHorizontalScrollOffset;
+            if (_horizontalScrollOffset > maxScroll) _horizontalScrollOffset = maxScroll;
+            if (_horizontalScrollOffset < 0.0f) _horizontalScrollOffset = 0.0f;
+        }
+
+        protected override void OnSizeChanged(SizeChangedEventArgs e)
+        {
+            base.OnSizeChanged(e);
+            ClampHorizontalScroll();
+            ScrollStateChanged?.Invoke(this, EventArgs.Empty);
+        }
 
         // Cached brushes and pens (for 60 FPS rendering)
         private static readonly IBrush BgBrush = new SolidColorBrush(Color.Parse("#13151A"));
@@ -670,7 +723,17 @@ namespace LibreHaptics.Creator.App.Rendering
             if (_vm == null) return;
 
             var pt = e.GetPosition(this);
+            var props = e.GetCurrentPoint(this).Properties;
             e.Pointer.Capture(this);
+
+            if (props.IsMiddleButtonPressed)
+            {
+                _isPanning = true;
+                _panStartPointerX = pt.X;
+                _panStartScrollOffset = HorizontalScrollOffset;
+                e.Handled = true;
+                return;
+            }
 
             float totalDuration = Math.Max(_vm.TotalDurationMs, 100.0f);
             float effectiveWidth = (float)Bounds.Width * ZoomFactor;
@@ -708,11 +771,15 @@ namespace LibreHaptics.Creator.App.Rendering
                     _draggedLayer = null;
                     _resizeStartDecayMs = clickedLayer.Envelope.DecayMs;
                     _resizeStartReleaseMs = clickedLayer.Envelope.ReleaseMs;
+                    _resizeStartFrames = SimpleMotorFrameCodec.TryGetExplicitFrames(clickedLayer, out var startFrames)
+                        ? TimelineViewModel.CloneSimpleMotorFrames(startFrames)
+                        : null;
                 }
                 else
                 {
                     _draggedLayer = clickedLayer;
                     _resizedLayer = null;
+                    _resizeStartFrames = null;
                     _dragStartTimeOffset = clickedLayer.TimeOffsetMs;
                 }
 
@@ -735,6 +802,15 @@ namespace LibreHaptics.Creator.App.Rendering
             var pt = e.GetPosition(this);
             float totalDuration = Math.Max(_vm.TotalDurationMs, 100.0f);
             float effectiveWidth = (float)Bounds.Width * ZoomFactor;
+
+            if (_isPanning)
+            {
+                double deltaX = pt.X - _panStartPointerX;
+                HorizontalScrollOffset = _panStartScrollOffset - (float)deltaX;
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
 
             if (_isScrubbingRuler)
             {
@@ -801,14 +877,39 @@ namespace LibreHaptics.Creator.App.Rendering
         protected override void OnPointerReleased(PointerReleasedEventArgs e)
         {
             base.OnPointerReleased(e);
-            if (_isScrubbingRuler && _vm != null)
+            if (_vm != null)
             {
-                _vm.FlushScrub();
+                if (_isScrubbingRuler)
+                {
+                    _vm.FlushScrub();
+                }
+
+                if (_draggedLayer != null)
+                {
+                    _vm.CommitLayerMoveUndoable(_draggedLayer, _dragStartTimeOffset, _draggedLayer.TimeOffsetMs);
+                }
+
+                if (_resizedLayer != null)
+                {
+                    List<SimpleMotorFrame>? endFrames = SimpleMotorFrameCodec.TryGetExplicitFrames(_resizedLayer, out var curFrames)
+                        ? TimelineViewModel.CloneSimpleMotorFrames(curFrames)
+                        : null;
+                    _vm.CommitLayerResizeUndoable(
+                        _resizedLayer,
+                        _resizeStartDecayMs,
+                        _resizeStartReleaseMs,
+                        _resizedLayer.Envelope.DecayMs,
+                        _resizedLayer.Envelope.ReleaseMs,
+                        _resizeStartFrames,
+                        endFrames);
+                }
             }
 
+            _isPanning = false;
             _isScrubbingRuler = false;
             _draggedLayer = null;
             _resizedLayer = null;
+            _resizeStartFrames = null;
             e.Pointer.Capture(null);
             e.Handled = true;
         }
@@ -820,6 +921,13 @@ namespace LibreHaptics.Creator.App.Rendering
             {
                 // Ctrl + mouse wheel zoom
                 ZoomFactor = Math.Clamp(ZoomFactor + (float)e.Delta.Y * 0.15f, 0.5f, 6.0f);
+                InvalidateVisual();
+                e.Handled = true;
+            }
+            else if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) || Math.Abs(e.Delta.X) > 0.01)
+            {
+                float scrollDelta = Math.Abs(e.Delta.X) > 0.01 ? -(float)e.Delta.X * 60.0f : -(float)e.Delta.Y * 60.0f;
+                HorizontalScrollOffset += scrollDelta;
                 InvalidateVisual();
                 e.Handled = true;
             }

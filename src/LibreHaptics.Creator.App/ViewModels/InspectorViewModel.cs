@@ -35,6 +35,7 @@ namespace LibreHaptics.Creator.App.ViewModels
     public sealed partial class InspectorViewModel : ViewModelBase, IDisposable
     {
         public event EventHandler? LayerModified;
+        public event EventHandler? AssetMetadataModified;
 
         /// <summary>
         /// Raised after an undoable change to the layer identifier (Id).
@@ -369,6 +370,67 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private string _muscleGroup = "pectoral";
 
+        public float EstimatedEmsChargeUc =>
+            MathF.Round(Math.Clamp(Intensity, 0f, 1.5f) * 100f * Math.Clamp(PulseWidthUs, 20, 500) / 1000f, 1);
+
+        public string EmsChargeLabel => string.Create(CultureInfo.InvariantCulture, $"{EstimatedEmsChargeUc:F1} / 25.0 µC");
+        public bool IsEmsChargeNearLimit => EstimatedEmsChargeUc > 22.0f;
+
+        // Precision NumericUpDown wrappers
+        public decimal? EditableAttackMs
+        {
+            get => (decimal)MathF.Round(AttackMs, 1);
+            set { if (value.HasValue) AttackMs = Math.Clamp((float)value.Value, 0f, 100f); }
+        }
+
+        public decimal? EditableDecayMs
+        {
+            get => (decimal)MathF.Round(DecayMs, 1);
+            set { if (value.HasValue) DecayMs = Math.Clamp((float)value.Value, 1f, 5000f); }
+        }
+
+        public decimal? EditableSustainLevel
+        {
+            get => (decimal)MathF.Round(SustainLevel, 2);
+            set { if (value.HasValue) SustainLevel = Math.Clamp((float)value.Value, 0f, 1f); }
+        }
+
+        public decimal? EditableReleaseMs
+        {
+            get => (decimal)MathF.Round(ReleaseMs, 1);
+            set { if (value.HasValue) ReleaseMs = Math.Clamp((float)value.Value, 0f, 5000f); }
+        }
+
+        public decimal? EditableBaseFreqHz
+        {
+            get => (decimal)MathF.Round(BaseFreqHz, 0);
+            set { if (value.HasValue) BaseFreqHz = Math.Clamp((float)value.Value, 10f, 400f); }
+        }
+
+        public decimal? EditableSharpness
+        {
+            get => (decimal)MathF.Round(Sharpness, 2);
+            set { if (value.HasValue) Sharpness = Math.Clamp((float)value.Value, 0f, 1f); }
+        }
+
+        public decimal? EditableIntensity
+        {
+            get => (decimal)MathF.Round(Intensity, 2);
+            set { if (value.HasValue) Intensity = Math.Clamp((float)value.Value, 0f, 1.5f); }
+        }
+
+        public decimal? EditableFreqGlideHz
+        {
+            get => (decimal)MathF.Round(FreqGlideHz, 0);
+            set { if (value.HasValue) FreqGlideHz = Math.Clamp((float)value.Value, -200f, 200f); }
+        }
+
+        public decimal? EditablePulseWidthUs
+        {
+            get => PulseWidthUs;
+            set { if (value.HasValue) PulseWidthUs = Math.Clamp((int)Math.Round(value.Value), 20, 500); }
+        }
+
         // Thermal Parameters
         [ObservableProperty]
         private float _temperatureBias = 0.0f;
@@ -469,6 +531,10 @@ namespace LibreHaptics.Creator.App.ViewModels
                 {
                     Intensity = fInt;
                 }
+                else if (TryGetFloat(p, "energy", out float fEnergy))
+                {
+                    Intensity = fEnergy;
+                }
 
                 if (IsStringFormulaParam(p, "decay_ms", out string? decExpr))
                     DecayMsFormula = decExpr!;
@@ -477,6 +543,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
                 if (TryGetFloat(p, "sharpness", out float fSh)) Sharpness = fSh;
                 if (TryGetFloat(p, "base_freq_hz", out float fFreq)) BaseFreqHz = fFreq;
+                else if (TryGetFloat(p, "frequency_hz", out float fEmsFreq)) BaseFreqHz = fEmsFreq;
                 if (TryGetFloat(p, "freq_glide_hz", out float fGlide)) FreqGlideHz = fGlide;
                 if (TryGetString(p, "wave_shape", out string? sWave) && !string.IsNullOrWhiteSpace(sWave))
                     WaveShape = NormalizeWaveShape(sWave);
@@ -574,26 +641,54 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             value = 0f;
             if (!p.TryGetValue(key, out var obj) || obj == null) return false;
-            if (obj is float f) { value = f; return true; }
-            if (obj is double d) { value = (float)d; return true; }
+            if (obj is System.Text.Json.JsonElement je)
+            {
+                if (je.ValueKind == System.Text.Json.JsonValueKind.Number && je.TryGetSingle(out value)) return float.IsFinite(value);
+                if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return float.TryParse(je.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
+                return false;
+            }
+            if (obj is float f) { value = f; return float.IsFinite(f); }
+            if (obj is double d) { value = (float)d; return double.IsFinite(d); }
             if (obj is int i) { value = i; return true; }
-            return float.TryParse(obj.ToString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+            if (obj is long l) { value = l; return true; }
+            return float.TryParse(obj.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && float.IsFinite(value);
         }
 
         private static bool TryGetInt(System.Collections.Generic.Dictionary<string, object> p, string key, out int value)
         {
             value = 0;
             if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is System.Text.Json.JsonElement je)
+            {
+                if (je.ValueKind == System.Text.Json.JsonValueKind.Number)
+                {
+                    if (je.TryGetInt32(out value)) return true;
+                    if (je.TryGetDouble(out double jd) && double.IsFinite(jd)) { value = (int)Math.Round(jd); return true; }
+                }
+                if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return int.TryParse(je.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+                return false;
+            }
             if (obj is int i) { value = i; return true; }
-            if (obj is float f) { value = (int)f; return true; }
-            if (obj is double d) { value = (int)d; return true; }
-            return int.TryParse(obj.ToString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out value);
+            if (obj is long l) { value = (int)l; return true; }
+            if (obj is float f) { value = (int)MathF.Round(f); return true; }
+            if (obj is double d) { value = (int)Math.Round(d); return true; }
+            return int.TryParse(obj.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
         }
 
         private static bool TryGetBool(System.Collections.Generic.Dictionary<string, object> p, string key, out bool value)
         {
             value = false;
             if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is System.Text.Json.JsonElement je)
+            {
+                if (je.ValueKind == System.Text.Json.JsonValueKind.True) { value = true; return true; }
+                if (je.ValueKind == System.Text.Json.JsonValueKind.False) { value = false; return true; }
+                if (je.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return bool.TryParse(je.GetString(), out value);
+                return false;
+            }
             if (obj is bool b) { value = b; return true; }
             return bool.TryParse(obj.ToString(), out value);
         }
@@ -602,6 +697,11 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             value = null;
             if (!p.TryGetValue(key, out var obj) || obj == null) return false;
+            if (obj is System.Text.Json.JsonElement je)
+            {
+                value = je.ValueKind == System.Text.Json.JsonValueKind.String ? je.GetString() : je.ToString();
+                return value != null;
+            }
             value = obj.ToString();
             return value != null;
         }
@@ -613,6 +713,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 _boundAsset.Metadata ??= new LhfxMetadata();
                 _boundAsset.Metadata.Id = string.IsNullOrWhiteSpace(value) ? "new_effect" : value.Trim();
+                AssetMetadataModified?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -622,6 +723,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 _boundAsset.Metadata ??= new LhfxMetadata();
                 _boundAsset.Metadata.TargetBus = value.Trim();
+                AssetMetadataModified?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -632,6 +734,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 _boundAsset.Metadata ??= new LhfxMetadata();
                 _boundAsset.Metadata.Priority = clamped;
+                AssetMetadataModified?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -643,6 +746,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 _boundAsset.Spatial.DefaultPosition = value
                     ? null
                     : (_boundAsset.Spatial.DefaultPosition ?? new LhfxPosition(0f, 0.4f, 1f));
+                AssetMetadataModified?.Invoke(this, EventArgs.Empty);
             }
         }
 
@@ -662,7 +766,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             OnPropertyChanged(nameof(IsPressureModality));
         }
         partial void OnCurveTypeChanged(string value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
-        partial void OnFreqGlideHzChanged(float value) => SyncToBoundLayer();
+        partial void OnFreqGlideHzChanged(float value) { OnPropertyChanged(nameof(EditableFreqGlideHz)); SyncToBoundLayer(); }
         partial void OnWaveShapeChanged(string value) => SyncToBoundLayer();
         partial void OnPenetrationDepthChanged(float value)
         {
@@ -675,19 +779,33 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnIntensityFormulaChanged(string value) => SyncToBoundLayer();
         partial void OnDecayMsFormulaChanged(string value) => SyncToBoundLayer();
         partial void OnDurationScaleFormulaChanged(string value) => SyncToBoundLayer();
-        partial void OnPulseWidthUsChanged(int value) => SyncToBoundLayer();
+        partial void OnPulseWidthUsChanged(int value)
+        {
+            OnPropertyChanged(nameof(EditablePulseWidthUs));
+            OnPropertyChanged(nameof(EstimatedEmsChargeUc));
+            OnPropertyChanged(nameof(EmsChargeLabel));
+            OnPropertyChanged(nameof(IsEmsChargeNearLimit));
+            SyncToBoundLayer();
+        }
         partial void OnMuscleGroupChanged(string value) => SyncToBoundLayer();
         partial void OnTemperatureBiasChanged(float value) => SyncToBoundLayer();
         partial void OnHeatingRateChanged(float value) => SyncToBoundLayer();
         partial void OnPressureLevelChanged(float value) => SyncToBoundLayer();
         partial void OnHoldMsChanged(float value) => SyncToBoundLayer();
-        partial void OnAttackMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
-        partial void OnDecayMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
-        partial void OnSustainLevelChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
-        partial void OnReleaseMsChanged(float value) { UpdateAdsrPreview(); SyncToBoundLayer(); }
-        partial void OnBaseFreqHzChanged(float value) => SyncToBoundLayer();
-        partial void OnIntensityChanged(float value) => SyncToBoundLayer();
-        partial void OnSharpnessChanged(float value) => SyncToBoundLayer();
+        partial void OnAttackMsChanged(float value) { OnPropertyChanged(nameof(EditableAttackMs)); UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnDecayMsChanged(float value) { OnPropertyChanged(nameof(EditableDecayMs)); UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnSustainLevelChanged(float value) { OnPropertyChanged(nameof(EditableSustainLevel)); UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnReleaseMsChanged(float value) { OnPropertyChanged(nameof(EditableReleaseMs)); UpdateAdsrPreview(); SyncToBoundLayer(); }
+        partial void OnBaseFreqHzChanged(float value) { OnPropertyChanged(nameof(EditableBaseFreqHz)); SyncToBoundLayer(); }
+        partial void OnIntensityChanged(float value)
+        {
+            OnPropertyChanged(nameof(EditableIntensity));
+            OnPropertyChanged(nameof(EstimatedEmsChargeUc));
+            OnPropertyChanged(nameof(EmsChargeLabel));
+            OnPropertyChanged(nameof(IsEmsChargeNearLimit));
+            SyncToBoundLayer();
+        }
+        partial void OnSharpnessChanged(float value) { OnPropertyChanged(nameof(EditableSharpness)); SyncToBoundLayer(); }
         partial void OnActiveBrakingChanged(bool value) => SyncToBoundLayer();
 
         [RelayCommand]
@@ -817,6 +935,10 @@ namespace LibreHaptics.Creator.App.ViewModels
 
             CaptureLayerChange(layer, "sharpness", GetParameter(layer, "sharpness"), Sharpness);
             CaptureLayerChange(layer, "base_freq_hz", GetParameter(layer, "base_freq_hz"), BaseFreqHz);
+            if (IsEmsModality)
+            {
+                CaptureLayerChange(layer, "frequency_hz", GetParameter(layer, "frequency_hz"), BaseFreqHz);
+            }
             CaptureLayerChange(layer, "freq_glide_hz", GetParameter(layer, "freq_glide_hz"), FreqGlideHz);
             string normalizedWave = NormalizeWaveShape(WaveShape);
             if (layer.Parameters.ContainsKey("wave_shape") || !string.Equals(normalizedWave, "sine", StringComparison.OrdinalIgnoreCase))
@@ -954,6 +1076,13 @@ namespace LibreHaptics.Creator.App.ViewModels
                         IntensityFormula = intExpr!;
                     else if (TryGetFloat(layer.Parameters, "intensity", out float fInt))
                         Intensity = fInt;
+                    else if (TryGetFloat(layer.Parameters, "energy", out float fEnergy))
+                        Intensity = fEnergy;
+
+                    if (TryGetFloat(layer.Parameters, "base_freq_hz", out float fFreq))
+                        BaseFreqHz = fFreq;
+                    else if (TryGetFloat(layer.Parameters, "frequency_hz", out float fEmsFreq))
+                        BaseFreqHz = fEmsFreq;
 
                     if (IsStringFormulaParam(layer.Parameters, "decay_ms", out string? decExpr))
                         DecayMsFormula = decExpr!;

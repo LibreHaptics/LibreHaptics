@@ -502,6 +502,19 @@ namespace LibreHaptics.Creator.App.ViewModels
             !string.IsNullOrWhiteSpace(SelectedSecondaryOverlayId) &&
             !string.Equals(SelectedSecondaryOverlayId, "none", StringComparison.OrdinalIgnoreCase);
 
+        public bool HasHybridModality
+        {
+            get
+            {
+                if (HasSecondaryOverlay) return true;
+                var cov = MultiDevicePreviewRouter.ComputeTopologyCoverage(
+                    HardwareOverlayDefinitions.CreateById(SelectedOverlayId));
+                return cov.VibroZones != HapticZoneMask.None && cov.EmsZones != HapticZoneMask.None;
+            }
+        }
+
+        public string VibroDuckingPercentLabel => $"{(int)MathF.Round(Math.Clamp(VibroDuckingUnderEms, 0f, 1f) * 100f)}%";
+
         public LH_Flags PreviewPacketFlags { get; set; } = LH_Flags.None;
         public float PreviewSharpness { get; set; } = 0.8f;
 
@@ -647,6 +660,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                 SelectedSecondaryOverlayId = "none";
             }
             RebuildSimpleMotorGrid();
+            OnPropertyChanged(nameof(HasHybridModality));
             RefreshRoutingSummary();
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -654,6 +668,7 @@ namespace LibreHaptics.Creator.App.ViewModels
         partial void OnSelectedSecondaryOverlayIdChanged(string value)
         {
             OnPropertyChanged(nameof(HasSecondaryOverlay));
+            OnPropertyChanged(nameof(HasHybridModality));
             RefreshRoutingSummary();
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -672,6 +687,7 @@ namespace LibreHaptics.Creator.App.ViewModels
 
         partial void OnVibroDuckingUnderEmsChanged(float value)
         {
+            OnPropertyChanged(nameof(VibroDuckingPercentLabel));
             RefreshRoutingSummary();
             ViewportParametersChanged?.Invoke(this, EventArgs.Empty);
         }

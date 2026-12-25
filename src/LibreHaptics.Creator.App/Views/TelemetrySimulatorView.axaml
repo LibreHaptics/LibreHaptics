@@ -71,9 +71,21 @@
 
                     <!-- Formula editor + AST validation status -->
                     <StackPanel Spacing="3" Margin="0,2,0,0">
-                        <TextBlock Text="{Binding [telemetry.formula_editor], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0" Text="{Binding [telemetry.formula_editor], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5" VerticalAlignment="Center"/>
+                            <Border Grid.Column="1" Background="#1B2230" BorderBrush="#2D3C54" BorderThickness="1" CornerRadius="3" Padding="5,1" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding DynamicEnergyBindingBadge}" Foreground="{Binding HasDynamicEnergyBinding, Converter={StaticResource BoolToValidationBrush}}" FontSize="9.5" FontWeight="SemiBold"/>
+                            </Border>
+                        </Grid>
                         <TextBox Text="{Binding CustomFormulaInput}" ToolTip.Tip="tip.telemetry_formula" FontFamily="Consolas, monospace" FontSize="11" Background="#101218" Foreground="#00E5FF"/>
-                        <TextBlock Text="{Binding FormulaValidationMessage}" ToolTip.Tip="tip.telemetry_validation" Foreground="{Binding IsFormulaValid, Converter={StaticResource BoolToValidationBrush}}" FontSize="10.5" TextWrapping="Wrap"/>
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,1,0,0">
+                            <TextBlock Grid.Column="0" Text="{Binding FormulaValidationMessage}" ToolTip.Tip="tip.telemetry_validation" Foreground="{Binding IsFormulaValid, Converter={StaticResource BoolToValidationBrush}}" FontSize="10" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <Button Grid.Column="1" Content="{Binding [telemetry.bind_energy], Source={x:Static loc:LocalizationService.Instance}}"
+                                    Command="{Binding BindCustomFormulaAsDynamicEnergyCommand}"
+                                    ToolTip.Tip="tip.telemetry_bind_energy"
+                                    Background="#102530" BorderBrush="#264C62" Foreground="#00E5FF"
+                                    FontSize="10" Padding="7,2"/>
+                        </Grid>
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -83,9 +95,9 @@
                 <StackPanel Spacing="5">
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Grid.Column="0" Text="player_hp" Foreground="#A0A8B8" FontSize="11"/>
-                        <TextBlock Grid.Column="1" Text="{Binding PlayerHp, StringFormat={}{0:F0} / 100}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Column="1" Text="{Binding PlayerHpDisplay}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11" FontWeight="SemiBold"/>
                     </Grid>
-                    <Slider Minimum="0" Maximum="100" Value="{Binding PlayerHp}" ToolTip.Tip="tip.telemetry_player_hp"/>
+                    <Slider Minimum="0" Maximum="{Binding MaxHp}" Value="{Binding PlayerHp}" ToolTip.Tip="tip.telemetry_player_hp"/>
 
                     <Grid ColumnDefinitions="*,Auto">
                         <TextBlock Grid.Column="0" Text="max_hp" Foreground="#A0A8B8" FontSize="11"/>
@@ -101,7 +113,7 @@
 
                     <Grid ColumnDefinitions="Auto,*" Margin="0,2">
                         <TextBlock Grid.Column="0" Text="damage_type:" Foreground="#A0A8B8" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <ComboBox Grid.Column="1" ItemsSource="{Binding DamageTypes}" SelectedValue="{Binding DamageType}" ToolTip.Tip="tip.telemetry_damage_type" Height="26" FontSize="11" HorizontalAlignment="Stretch"/>
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding DamageTypes}" SelectedIndex="{Binding DamageType}" ToolTip.Tip="tip.telemetry_damage_type" Height="26" FontSize="11" HorizontalAlignment="Stretch"/>
                     </Grid>
 
                     <Grid ColumnDefinitions="*,Auto">

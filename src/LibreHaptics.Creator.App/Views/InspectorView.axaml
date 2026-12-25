@@ -11,14 +11,14 @@
     <ScrollViewer Background="#1A1C21" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Spacing="8" Margin="10">
 
-            <!-- 1. Section: Identity & Routing (compact 2-column grid) -->
+            <!-- 1a. Section: Effect Metadata (Global .lhfx) -->
             <Expander IsExpanded="True">
                 <Expander.Header>
-                    <TextBlock Text="{Binding [inspector.section_identity], Source={x:Static loc:LocalizationService.Instance}}"
+                    <TextBlock Text="{Binding [inspector.section_effect_meta], Source={x:Static loc:LocalizationService.Instance}}"
                                Foreground="#00E5FF" FontWeight="SemiBold" FontSize="11.5"/>
                 </Expander.Header>
                 <StackPanel Spacing="6" Margin="0,4,0,0">
-                    <!-- Row 0: Effect ID (.lhfx) + FNV-1a Hash (ABI v1.1) -->
+                    <!-- Effect ID (.lhfx) + FNV-1a Hash (ABI v1.1) -->
                     <Grid ColumnDefinitions="*,8,Auto">
                         <StackPanel Grid.Column="0" Spacing="2">
                             <TextBlock Text="{Binding [inspector.effect_id], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
@@ -32,24 +32,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <CheckBox IsChecked="{Binding InheritIncomingPosition}"
-                              ToolTip.Tip="tip.inspector_inherit_position"
-                              Content="{Binding [inspector.inherit_position], Source={x:Static loc:LocalizationService.Instance}}"
-                              Foreground="#C5CCD9" FontSize="10.5"/>
-
-                    <!-- Row 1: Layer Name + Modality -->
-                    <Grid ColumnDefinitions="*,8,108">
-                        <StackPanel Grid.Column="0" Spacing="2">
-                            <TextBlock Text="{Binding [inspector.layer_id], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
-                            <TextBox Text="{Binding LayerId}" PlaceholderText="{Binding [inspector.layer_id], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.inspector_layer_id" FontSize="11.5"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2" Spacing="2">
-                            <TextBlock Text="{Binding [inspector.modality], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
-                            <ComboBox ItemsSource="{Binding AvailableModalities}" ToolTip.Tip="tip.inspector_modality" SelectedItem="{Binding Modality}" HorizontalAlignment="Stretch" FontSize="11"/>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Row 2: Mixer Bus + Priority -->
+                    <!-- Mixer Bus + Priority -->
                     <Grid ColumnDefinitions="*,8,92">
                         <StackPanel Grid.Column="0" Spacing="2">
                             <TextBlock Text="{Binding [inspector.target_bus], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
@@ -61,7 +44,33 @@
                         </StackPanel>
                     </Grid>
 
-                    <!-- Row 3: Anatomical Zone -->
+                    <CheckBox IsChecked="{Binding InheritIncomingPosition}"
+                              ToolTip.Tip="tip.inspector_inherit_position"
+                              Content="{Binding [inspector.inherit_position], Source={x:Static loc:LocalizationService.Instance}}"
+                              Foreground="#C5CCD9" FontSize="10.5"/>
+                </StackPanel>
+            </Expander>
+
+            <!-- 1b. Section: Selected Layer -->
+            <Expander IsExpanded="True">
+                <Expander.Header>
+                    <TextBlock Text="{Binding [inspector.section_selected_layer], Source={x:Static loc:LocalizationService.Instance}}"
+                               Foreground="#FFD600" FontWeight="SemiBold" FontSize="11.5"/>
+                </Expander.Header>
+                <StackPanel Spacing="6" Margin="0,4,0,0">
+                    <!-- Layer Name + Modality -->
+                    <Grid ColumnDefinitions="*,8,108">
+                        <StackPanel Grid.Column="0" Spacing="2">
+                            <TextBlock Text="{Binding [inspector.layer_id], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                            <TextBox Text="{Binding LayerId}" PlaceholderText="{Binding [inspector.layer_id], Source={x:Static loc:LocalizationService.Instance}}" ToolTip.Tip="tip.inspector_layer_id" FontSize="11.5"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Spacing="2">
+                            <TextBlock Text="{Binding [inspector.modality], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
+                            <ComboBox ItemsSource="{Binding AvailableModalities}" ToolTip.Tip="tip.inspector_modality" SelectedItem="{Binding Modality}" HorizontalAlignment="Stretch" FontSize="11"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Anatomical Zone -->
                     <StackPanel Spacing="2">
                         <TextBlock Text="{Binding [inspector.zone_hint], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="10.5"/>
                         <ComboBox ItemsSource="{Binding AvailableZoneHints}" ToolTip.Tip="tip.inspector_zone_hint" SelectedItem="{Binding ZoneHint}" HorizontalAlignment="Stretch">
@@ -127,27 +136,27 @@
                         </Canvas>
                     </Border>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.attack], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding AttackMs, StringFormat={}{0:F1} ms}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableAttackMs}" Minimum="0" Maximum="100" Increment="1" FormatString="0.0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#00E5FF" ToolTip.Tip="tip.inspector_attack"/>
                     </Grid>
                     <Slider Minimum="0" Maximum="100" Value="{Binding AttackMs}" ToolTip.Tip="tip.inspector_attack"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.decay], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding DecayMs, StringFormat={}{0:F1} ms}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableDecayMs}" Minimum="1" Maximum="5000" Increment="10" FormatString="0.0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#00E5FF" ToolTip.Tip="tip.inspector_decay"/>
                     </Grid>
                     <Slider Minimum="1" Maximum="5000" Value="{Binding DecayMs}" ToolTip.Tip="tip.inspector_decay"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.sustain], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding SustainLevel, StringFormat={}{0:F2}}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableSustainLevel}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.00" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#00E5FF" ToolTip.Tip="tip.inspector_sustain"/>
                     </Grid>
                     <Slider Minimum="0" Maximum="1.0" Value="{Binding SustainLevel}" ToolTip.Tip="tip.inspector_sustain"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.release], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding ReleaseMs, StringFormat={}{0:F1} ms}" Foreground="#00E5FF" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableReleaseMs}" Minimum="0" Maximum="5000" Increment="10" FormatString="0.0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#00E5FF" ToolTip.Tip="tip.inspector_release"/>
                     </Grid>
                     <Slider Minimum="0" Maximum="5000" Value="{Binding ReleaseMs}" ToolTip.Tip="tip.inspector_release"/>
 
@@ -165,27 +174,27 @@
                                Foreground="#FFD600" FontWeight="SemiBold" FontSize="11.5"/>
                 </Expander.Header>
                 <StackPanel Spacing="4" Margin="0,4,0,0">
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.base_freq], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding BaseFreqHz, StringFormat={}{0:F0} Hz}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableBaseFreqHz}" Minimum="10" Maximum="400" Increment="5" FormatString="0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#FFD600" ToolTip.Tip="tip.inspector_base_freq"/>
                     </Grid>
                     <Slider Minimum="10" Maximum="400" Value="{Binding BaseFreqHz}" ToolTip.Tip="tip.inspector_base_freq"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.sharpness], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding Sharpness, StringFormat={}{0:F2}}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableSharpness}" Minimum="0" Maximum="1" Increment="0.05" FormatString="0.00" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#FFD600" ToolTip.Tip="tip.inspector_sharpness"/>
                     </Grid>
                     <Slider Minimum="0.0" Maximum="1.0" Value="{Binding Sharpness}" ToolTip.Tip="tip.inspector_sharpness"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.intensity], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding Intensity, StringFormat={}{0:F2}}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableIntensity}" Minimum="0" Maximum="1.5" Increment="0.05" FormatString="0.00" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#FFD600" ToolTip.Tip="tip.inspector_intensity"/>
                     </Grid>
                     <Slider Minimum="0.0" Maximum="1.5" Value="{Binding Intensity}" ToolTip.Tip="tip.inspector_intensity"/>
 
-                    <Grid ColumnDefinitions="*,Auto">
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.glide], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding FreqGlideHz, StringFormat={}{0:F0} Hz}" Foreground="#FFD600" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableFreqGlideHz}" Minimum="-200" Maximum="200" Increment="5" FormatString="0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#FFD600" ToolTip.Tip="tip.inspector_glide"/>
                     </Grid>
                     <Slider Minimum="-200" Maximum="200" Value="{Binding FreqGlideHz}" ToolTip.Tip="tip.inspector_glide"/>
 
@@ -234,18 +243,37 @@
                 </StackPanel>
             </Expander>
 
-            <!-- 4b. Section: EMS Electrostimulation (OWO) -->
+            <!-- 4b. Section: EMS Electrostimulation (TrueGear / OWO) -->
             <Expander IsExpanded="True" IsVisible="{Binding IsEmsModality}">
                 <Expander.Header>
                     <TextBlock Text="{Binding [inspector.section_ems], Source={x:Static loc:LocalizationService.Instance}}"
                                Foreground="#D470FF" FontWeight="SemiBold" FontSize="11.5"/>
                 </Expander.Header>
-                <StackPanel Spacing="6" Margin="0,4,0,0">
-                    <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Spacing="5" Margin="0,4,0,0">
+                    <Grid ColumnDefinitions="*,8,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding [inspector.intensity], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableIntensity}" Minimum="0" Maximum="1.0" Increment="0.05" FormatString="0.00" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#D470FF" ToolTip.Tip="tip.inspector_intensity"/>
+                    </Grid>
+                    <Slider Minimum="0.0" Maximum="1.0" SmallChange="0.05" Value="{Binding Intensity}" ToolTip.Tip="tip.inspector_intensity"/>
+
+                    <Grid ColumnDefinitions="*,8,Auto">
+                        <TextBlock Grid.Column="0" Text="{Binding [inspector.base_freq], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditableBaseFreqHz}" Minimum="10" Maximum="150" Increment="5" FormatString="0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#D470FF" ToolTip.Tip="tip.inspector_base_freq"/>
+                    </Grid>
+                    <Slider Minimum="10" Maximum="150" SmallChange="5" Value="{Binding BaseFreqHz}" ToolTip.Tip="tip.inspector_base_freq"/>
+
+                    <Grid ColumnDefinitions="*,8,Auto">
                         <TextBlock Grid.Column="0" Text="{Binding [inspector.pulse_width], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#A0A5B5" FontSize="11" VerticalAlignment="Center"/>
-                        <TextBlock Grid.Column="1" Text="{Binding PulseWidthUs, StringFormat={}{0} µs}" Foreground="#D470FF" FontFamily="Consolas, monospace" FontSize="11"/>
+                        <NumericUpDown Grid.Column="2" Value="{Binding EditablePulseWidthUs}" Minimum="50" Maximum="450" Increment="10" FormatString="0" ShowButtonSpinner="False" ClipValueToMinMax="True" Width="64" MinHeight="22" Padding="4,1" FontSize="10.5" FontFamily="Consolas, monospace" Foreground="#D470FF" ToolTip.Tip="tip.inspector_pulse"/>
                     </Grid>
                     <Slider Minimum="50" Maximum="450" Value="{Binding PulseWidthUs}" ToolTip.Tip="tip.inspector_pulse"/>
+
+                    <Border Background="#1B1526" BorderBrush="#4E3170" BorderThickness="1" CornerRadius="4" Padding="7,4" ToolTip.Tip="tip.inspector_ems_charge">
+                        <Grid ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Column="0" Text="{Binding [inspector.ems_charge], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#C5B3D9" FontSize="10.5" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="1" Text="{Binding EmsChargeLabel}" Foreground="#D470FF" FontFamily="Consolas, monospace" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
 
                     <TextBlock Text="{Binding [inspector.muscle_group], Source={x:Static loc:LocalizationService.Instance}}" Foreground="#8B92A2" FontSize="11"/>
                     <TextBox Text="{Binding MuscleGroup}" ToolTip.Tip="tip.inspector_muscle" FontSize="11.5"/>

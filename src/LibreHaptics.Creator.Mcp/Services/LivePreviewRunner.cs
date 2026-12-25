@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -66,7 +67,8 @@ public sealed class LivePreviewRunner
         int maxDurationMs = 2000,
         Vector3? incomingPosition = null,
         IReadOnlyDictionary<string, float>? telemetryOverrides = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        LH_EventPacket? incomingPacket = null)
     {
         ArgumentNullException.ThrowIfNull(asset);
 
@@ -76,8 +78,8 @@ public sealed class LivePreviewRunner
         using var dispatcher = _dispatcherFactory(mode, udpHost, udpPort, customShmFilePath);
         dispatcher.TryConnect();
 
-        var telemetryCtx = HapticSimulationEngine.BuildTelemetryContext(telemetryOverrides);
-        var (evalCtx, compiled, _) = HapticSimulationEngine.EvaluateBindingsSequential(asset, telemetryCtx);
+        var telemetryCtx = HapticSimulationEngine.BuildTelemetryContext(telemetryOverrides, incomingPacket);
+        var (evalCtx, compiled, failedBindings) = HapticSimulationEngine.EvaluateBindingsSequential(asset, telemetryCtx);
         float dynamicEnergy = compiled.TryGetValue("dynamic_energy", out float de) ? Math.Clamp(de, 0f, 2f) : 1.0f;
         float? dynamicSharpness = compiled.TryGetValue("dynamic_sharpness", out float ds) ? Math.Clamp(ds, 0f, 1f) : null;
         float? dynamicFreq = compiled.TryGetValue("dynamic_freq", out float df) ? Math.Clamp(df, 10f, 400f) : null;
@@ -90,12 +92,13 @@ public sealed class LivePreviewRunner
         LH_Flags lastFlags = LH_Flags.None;
         uint lastHash = SafeHapticIpcClient.CreatorPreviewEffectHash;
         var activeHashes = new HashSet<uint>();
+        var activeZoneByHash = new Dictionary<uint, LH_ZoneHint>();
         LH_BusID bus = MapBus(asset.Metadata?.TargetBus);
 
         float tMs = 0f;
         while (tMs <= totalDurationMs && !ct.IsCancellationRequested)
         {
-            var frameEntries = new List<(uint Hash, LhfxLayer Layer, float Gain, bool IsEms, bool ActiveBraking, Vector3 Pos, float Spread, float Freq, float Glide, float Sharpness, LH_WaveShape WaveShape)>();
+            var frameEntries = new List<(uint Hash, LhfxLayer Layer, float Gain, bool IsEms, bool ActiveBraking, bool AllowEms, Vector3 Pos, float Spread, LH_ZoneHint Zone, float Freq, float Glide, float Sharpness, LH_WaveShape WaveShape)>();
             float frameVibroEnergy = 0f;
             float frameEmsEnergy = 0f;
 
@@ -107,6 +110,11 @@ public sealed class LivePreviewRunner
 
                 bool isEms = HapticSimulationEngine.IsEmsLayer(layer);
                 float gain = 0f;
+                Vector3 layerPos = HapticSimulationEngine.ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, incomingPosition, evalCtx, compiled, failedBindings);
+                float layerSpread = HapticSimulationEngine.GetNullableParamFloat(layer.Parameters, "spread_radius")
+                    ?? asset.Spatial?.SpreadRadius
+                    ?? 0.08f;
+                LH_ZoneHint? motorClusterZone = null;
 
                 if (SimpleMotorFrameCodec.TryGetExplicitFrames(layer, out var frames))
                 {
@@ -121,20 +129,59 @@ public sealed class LivePreviewRunner
                             if (mv > maxM) maxM = mv;
                         }
                         gain = Math.Clamp(maxM * dynamicEnergy, 0f, 1f);
+
+                        string matchOverlay = layer.DeviceFilter?.FirstOrDefault() ?? "bhaptics_x40";
+                        var topology = HardwareTopologyPresets.CreateById(matchOverlay);
+                        var byIdx = topology.ToDictionary(a => a.Index);
+                        Vector3 sum = Vector3.Zero;
+                        float wSum = 0f;
+                        var matched = new List<ActuatorDefinition>(motors.Count);
+                        foreach (var kv in motors)
+                        {
+                            if (kv.Value > 0.005f && byIdx.TryGetValue(kv.Key, out var act))
+                            {
+                                sum += act.PositionTcs * kv.Value;
+                                wSum += kv.Value;
+                                matched.Add(act);
+                            }
+                        }
+                        if (wSum > 0f)
+                        {
+                            layerPos = sum / wSum;
+                            float maxDist = 0.12f;
+                            foreach (var act in matched)
+                            {
+                                float d = Vector3.Distance(layerPos, act.PositionTcs);
+                                if (d > maxDist) maxDist = d;
+                            }
+                            if (HapticSimulationEngine.GetNullableParamFloat(layer.Parameters, "spread_radius") == null)
+                            {
+                                layerSpread = Math.Clamp(maxDist, 0.08f, 0.50f);
+                            }
+                            if (matched.Select(a => a.Zone).Distinct().Count() == 1)
+                            {
+                                motorClusterZone = matched[0].Zone;
+                            }
+                        }
                     }
                 }
                 else
                 {
                     var env = layer.Envelope ?? new LhfxEnvelope();
-                    float envDur = Math.Max(1f, env.AttackMs + env.DecayMs + env.ReleaseMs);
+                    float durScale = Math.Clamp(ResolveLayerFloat(layer, "duration_scale", null, 1.0f, evalCtx, compiled), 0.05f, 10.0f);
+                    float rawDecay = ResolveLayerFloat(layer, "decay_ms", null, Math.Max(1f, env.DecayMs), evalCtx, compiled);
+                    float scaledAttackMs = Math.Max(0f, env.AttackMs * durScale);
+                    float scaledDecayMs = Math.Max(1f, rawDecay * durScale);
+                    float scaledReleaseMs = Math.Max(0f, env.ReleaseMs * durScale);
+                    float envDur = Math.Max(1f, scaledAttackMs + scaledDecayMs + scaledReleaseMs);
                     if (localMs <= envDur)
                     {
                         float adsr = EnvelopeCalculator.CalculateAdsrGain(
                             localMs,
-                            env.AttackMs,
-                            env.DecayMs,
+                            scaledAttackMs,
+                            scaledDecayMs,
                             env.SustainLevel,
-                            env.ReleaseMs,
+                            scaledReleaseMs,
                             EnvelopeCalculator.ParseCurveType(env.CurveType));
                         float baseInt = ResolveLayerFloat(layer, "intensity", "energy", 0.8f, evalCtx, compiled);
                         gain = Math.Clamp(baseInt * adsr * dynamicEnergy, 0f, 1f);
@@ -144,6 +191,7 @@ public sealed class LivePreviewRunner
                 if (gain <= 0.001f) continue;
 
                 bool activeBraking = false;
+                bool allowEms = false;
                 if (isEms)
                 {
                     int pw = Math.Clamp((int)MathF.Round(ResolveLayerFloat(layer, "pulse_width_us", null, 180f, evalCtx, compiled)), 20, 500);
@@ -156,18 +204,18 @@ public sealed class LivePreviewRunner
                 {
                     frameVibroEnergy = Math.Max(frameVibroEnergy, gain);
                     activeBraking = HapticSimulationEngine.GetParamBool(layer.Parameters, "active_braking", true);
+                    allowEms = HapticSimulationEngine.GetParamBool(layer.Parameters, "allow_ems", false);
                 }
 
-                Vector3 layerPos = HapticSimulationEngine.ResolveSpatialPosition(asset, layer, tMs, totalDurationMs, incomingPosition);
-                float layerSpread = HapticSimulationEngine.GetNullableParamFloat(layer.Parameters, "spread_radius")
-                    ?? asset.Spatial?.SpreadRadius
-                    ?? 0.08f;
+                LH_ZoneHint layerZone = !string.IsNullOrWhiteSpace(layer.ZoneHint)
+                    ? HapticSimulationEngine.ResolveLayerZone(layer, layerPos)
+                    : (motorClusterZone ?? HapticSimulationEngine.ResolveLayerZone(layer, layerPos));
                 float layerFreq = dynamicFreq ?? ResolveLayerFloat(layer, "base_freq_hz", "frequency_hz", isEms ? 60f : 180f, evalCtx, compiled);
                 float layerGlide = ResolveLayerFloat(layer, "freq_glide_hz", "glide_hz", 0f, evalCtx, compiled);
                 float layerSharpness = dynamicSharpness ?? ResolveLayerFloat(layer, "sharpness", null, 0.8f, evalCtx, compiled);
                 LH_WaveShape layerWave = HapticSimulationEngine.ParseWaveShape(layer.Parameters);
 
-                frameEntries.Add((SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id), layer, gain, isEms, activeBraking, layerPos, layerSpread, layerFreq, layerGlide, layerSharpness, layerWave));
+                frameEntries.Add((SafeHapticIpcClient.ComputePreviewLayerHash(layer.Id), layer, gain, isEms, activeBraking, allowEms, layerPos, Math.Clamp(layerSpread, 0.01f, 2.50f), layerZone, layerFreq, layerGlide, layerSharpness, layerWave));
             }
 
             float combinedEnergy = Math.Max(frameVibroEnergy, frameEmsEnergy);
@@ -185,12 +233,27 @@ public sealed class LivePreviewRunner
                 continue;
             }
 
-            if (frameEntries.Count == 1)
+            bool singleLayerMode = frameEntries.Count == 1;
+            foreach (var e in frameEntries)
             {
-                var e = frameEntries[0];
-                LH_Flags flags = e.IsEms
-                    ? LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | LH_Flags.PreferEms | LH_Flags.SuppressVibro
-                    : LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | (e.ActiveBraking ? LH_Flags.ActiveBraking : LH_Flags.None) | LH_Flags.SuppressEms;
+                uint packetHash = singleLayerMode ? SafeHapticIpcClient.CreatorPreviewEffectHash : e.Hash;
+                LH_Flags flags = LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash;
+                if (e.Zone == LH_ZoneHint.Head) flags |= LH_Flags.Headshot;
+                if (e.IsEms)
+                {
+                    flags |= LH_Flags.PreferEms | LH_Flags.SuppressVibro;
+                }
+                else
+                {
+                    if (e.ActiveBraking) flags |= LH_Flags.ActiveBraking;
+                    flags |= e.AllowEms ? LH_Flags.PreferEms : LH_Flags.SuppressEms;
+                }
+
+                if (activeZoneByHash.TryGetValue(packetHash, out var prevZone) && prevZone != e.Zone)
+                {
+                    var stopPrev = LH_EventPacket.CreateStopByHash(packetHash, asControlPacket: false);
+                    dispatcher.SendPacket(in stopPrev);
+                }
 
                 var packet = LH_EventPacket.CreateKinetic(
                     position: e.Pos,
@@ -200,9 +263,9 @@ public sealed class LivePreviewRunner
                     decayMs: tickMs * 1.5f,
                     spreadRadius: e.Spread,
                     bus: bus,
-                    zone: MapZoneHint(e.Pos),
+                    zone: e.Zone,
                     flags: flags,
-                    effectHash: SafeHapticIpcClient.CreatorPreviewEffectHash);
+                    effectHash: packetHash);
                 packet.freq_glide_hz = Math.Clamp(e.Glide, -300f, 300f);
                 packet.wave_shape = e.WaveShape;
 
@@ -210,39 +273,9 @@ public sealed class LivePreviewRunner
                 {
                     packetsSent++;
                     lastFlags = flags;
-                    lastHash = SafeHapticIpcClient.CreatorPreviewEffectHash;
-                    activeHashes.Add(lastHash);
-                }
-            }
-            else
-            {
-                foreach (var e in frameEntries)
-                {
-                    LH_Flags flags = e.IsEms
-                        ? LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | LH_Flags.PreferEms | LH_Flags.SuppressVibro
-                        : LH_Flags.BypassLimiter | LH_Flags.ReplaceByHash | (e.ActiveBraking ? LH_Flags.ActiveBraking : LH_Flags.None) | LH_Flags.SuppressEms;
-
-                    var packet = LH_EventPacket.CreateKinetic(
-                        position: e.Pos,
-                        energy: e.Gain,
-                        sharpness: e.Sharpness,
-                        baseFreqHz: e.Freq,
-                        decayMs: tickMs * 1.5f,
-                        spreadRadius: e.Spread,
-                        bus: bus,
-                        zone: MapZoneHint(e.Pos),
-                        flags: flags,
-                        effectHash: e.Hash);
-                    packet.freq_glide_hz = Math.Clamp(e.Glide, -300f, 300f);
-                    packet.wave_shape = e.WaveShape;
-
-                    if (dispatcher.SendPacket(in packet))
-                    {
-                        packetsSent++;
-                        lastFlags = flags;
-                        lastHash = e.Hash;
-                        activeHashes.Add(e.Hash);
-                    }
+                    lastHash = packetHash;
+                    activeHashes.Add(packetHash);
+                    activeZoneByHash[packetHash] = e.Zone;
                 }
             }
 
@@ -375,15 +408,4 @@ public sealed class LivePreviewRunner
             "UI_FEEDBACK" => LH_BusID.UiFeedback,
             _ => LH_BusID.CriticalImpact
         };
-
-    private static LH_ZoneHint MapZoneHint(Vector3 pos)
-    {
-        if (pos.Y > 1.0f) return LH_ZoneHint.Head;
-        if (pos.Y < -1.0f) return LH_ZoneHint.Feet;
-        if (pos.X > 1.45f) return LH_ZoneHint.HandRight;
-        if (pos.X < -1.45f) return LH_ZoneHint.HandLeft;
-        if (pos.X > 0.90f) return LH_ZoneHint.ArmRight;
-        if (pos.X < -0.90f) return LH_ZoneHint.ArmLeft;
-        return LH_ZoneHint.Torso;
-    }
 }

@@ -138,6 +138,34 @@ namespace LibreHaptics.Creator.App.ViewModels
         [ObservableProperty]
         private bool _isAutoSweepRunning;
 
+        public string PlayerHpDisplay => $"{PlayerHp:F0} / {MaxHp:F0}";
+
+        public bool HasDynamicEnergyBinding
+        {
+            get
+            {
+                foreach (var entry in TelemetryBindings)
+                {
+                    if (entry.IsValid &&
+                        string.Equals(entry.Key?.Trim().TrimStart('$'), "dynamic_energy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        public string DynamicEnergyBindingBadge => HasDynamicEnergyBinding
+            ? L10n.Get("telemetry.binding_active")
+            : L10n.Get("telemetry.binding_preview_only");
+
+        private void NotifyDynamicEnergyBindingState()
+        {
+            OnPropertyChanged(nameof(HasDynamicEnergyBinding));
+            OnPropertyChanged(nameof(DynamicEnergyBindingBadge));
+        }
+
         /// <summary>Live telemetry context containing both game variables and packet-driven variables.</summary>
         public TelemetryContext CurrentContext => _context;
 
@@ -182,6 +210,8 @@ namespace LibreHaptics.Creator.App.ViewModels
         {
             RegisterFormulas();
             FormulaValidationMessage = L10n.Get("telemetry.formula_ok");
+            TelemetryBindings.CollectionChanged += (_, _) => NotifyDynamicEnergyBindingState();
+            L10n.PropertyChanged += (_, _) => NotifyDynamicEnergyBindingState();
             EvaluateAll();
 
             _sweepTimer = new DispatcherTimer
@@ -209,8 +239,32 @@ namespace LibreHaptics.Creator.App.ViewModels
             LastDamage = MathF.Abs(MathF.Sin(_sweepPhase * 0.7f)) * 90.0f;
         }
 
-        partial void OnPlayerHpChanged(float value) => EvaluateAll();
-        partial void OnMaxHpChanged(float value) => EvaluateAll();
+        partial void OnPlayerHpChanged(float value)
+        {
+            float clamped = Math.Clamp(value, 0f, Math.Max(1f, MaxHp));
+            if (MathF.Abs(clamped - value) > 0.001f)
+            {
+                _playerHp = clamped;
+            }
+            OnPropertyChanged(nameof(PlayerHpDisplay));
+            EvaluateAll();
+        }
+
+        partial void OnMaxHpChanged(float value)
+        {
+            float safeMax = Math.Max(1f, value);
+            if (MathF.Abs(safeMax - value) > 0.001f)
+            {
+                _maxHp = safeMax;
+            }
+            if (PlayerHp > safeMax)
+            {
+                PlayerHp = safeMax;
+                return;
+            }
+            OnPropertyChanged(nameof(PlayerHpDisplay));
+            EvaluateAll();
+        }
         partial void OnLastDamageChanged(float value) => EvaluateAll();
         partial void OnDamageTypeChanged(int value) => EvaluateAll();
         partial void OnVehicleRpmChanged(float value) => EvaluateAll();
@@ -323,6 +377,7 @@ namespace LibreHaptics.Creator.App.ViewModels
                         CustomFormulaInput = expr;
                     }
                     EvaluateAll();
+                    NotifyDynamicEnergyBindingState();
                     TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
                 }
                 else
@@ -433,7 +488,38 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
 
             EvaluateAll();
+            NotifyDynamicEnergyBindingState();
             TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        [RelayCommand]
+        public void BindCustomFormulaAsDynamicEnergy()
+        {
+            string expr = CustomFormulaInput?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(expr))
+            {
+                IsFormulaValid = false;
+                FormulaValidationMessage = L10n.Get("telemetry.binding_expr_required");
+                return;
+            }
+
+            try
+            {
+                var compiled = _compiler.Compile(expr);
+                _compiledFormulas["energy"] = compiled;
+                IsFormulaValid = true;
+                FormulaValidationMessage = L10n.Get("telemetry.formula_ok");
+            }
+            catch (Exception ex)
+            {
+                IsFormulaValid = false;
+                FormulaValidationMessage = ex.Message;
+                return;
+            }
+
+            NewBindingKey = "dynamic_energy";
+            NewBindingExpression = expr;
+            AddOrUpdateBinding();
         }
 
         [RelayCommand]
@@ -444,6 +530,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             {
                 RebuildCompiledBindingsMap();
                 EvaluateAll();
+                NotifyDynamicEnergyBindingState();
                 if (!_isLoadingBindings)
                 {
                     TelemetryBindingsChanged?.Invoke(this, EventArgs.Empty);
@@ -483,6 +570,7 @@ namespace LibreHaptics.Creator.App.ViewModels
             }
 
             EvaluateAll();
+            NotifyDynamicEnergyBindingState();
         }
 
         public void SyncBindingsToAsset(LhfxAsset? asset)
