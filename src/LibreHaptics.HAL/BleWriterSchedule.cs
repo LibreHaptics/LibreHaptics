@@ -22,7 +22,7 @@ public static class BleWriterSchedule
     /// <summary>Default Flow Control interval for TrueGear BLE (ms).</summary>
     public const double DefaultTrueGearFlowControlMs = 35.0;
     /// <summary>Default vibration refresh / watchdog keepalive interval for TrueGear BLE (ms).</summary>
-    public const double DefaultTrueGearRefreshIntervalMs = 115.0;
+    public const double DefaultTrueGearRefreshIntervalMs = 80.0;
     /// <summary>Minimum ERM motor spin-up hold duration before sending a zero frame on TrueGear (ms).</summary>
     public const double DefaultTrueGearMinErmHoldMs = 55.0;
     /// <summary>Shortened ERM hold duration used when <see cref="VibroFrameHints.ActiveBraking"/> is set on TrueGear (ms).</summary>
@@ -92,7 +92,7 @@ public static class BleWriterSchedule
     /// <summary>
     /// Computes the effective refresh interval for the currently active TrueGear vibration packet
     /// so short kickstart/decay frames (75-110 ms) hand off before expiry while bounded steady frames
-    /// (150 ms) avoid unnecessary packet restarts.
+    /// (120 ms) avoid unnecessary packet restarts.
     /// </summary>
     public static double ComputeTrueGearEffectiveRefreshMs(
         ushort lastSentDurationMs,

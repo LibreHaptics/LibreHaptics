@@ -30,25 +30,25 @@ public enum TrueGearBleEmsType : byte
 
 /// <summary>
 /// Pure, testable 20-byte BLE packet encoder and 0x81 telemetry parser for TrueGear (ME02 / NUS).
-/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 150 ms steady window, 35 ms flow control,
-/// 115 ms refresh, 0..100 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
+/// Implements torso vibration frames (0x01, G1..G4 bitmasks, 120 ms window, 35 ms flow control,
+/// 80 ms refresh, 0..100 hardware scaling), arm EMS frames (0x10/0x11/0x12), and TX Notify telemetry.
 /// </summary>
 public sealed class TrueGearBlePacketEncoder
 {
     public const string DeviceNamePrefix = "Truegear";
     public const int PacketLength = 20;
     public const int MinFlowControlIntervalMs = 35;
-    public const int VibroRefreshIntervalMs = 115;
+    public const int VibroRefreshIntervalMs = 80;
     public const int MinErmHoldMs = 55;
     public const int ActiveBrakingMinErmHoldMs = 35;
-    public const ushort DefaultVibroDurationMs = 150;
+    public const ushort DefaultVibroDurationMs = 120;
     public const int MaxVibroHardwareScale = 100;
     public const int MinKickHardwareScale = 10;
     public const float VibroGamma = 0.90f;
     public const float DefaultActivationFloorRatio = 0.40f;
     public const float MinActiveGainThreshold = 0.05f;
-    public const float MinDecayDropThreshold = 0.06f;
-    public const int DefaultVibroIntensityDeadband = 5;
+    public const float MinDecayDropThreshold = 0.02f;
+    public const int DefaultVibroIntensityDeadband = 1;
 
     public const byte HeaderByte = 0x68;
     public const byte TailByte = 0x16;
@@ -191,7 +191,8 @@ public sealed class TrueGearBlePacketEncoder
 
     /// <summary>
     /// Determines whether a candidate 0x01 vibration frame represents a meaningful change
-    /// relative to the last transmitted packet, suppressing small intensity wobbles on steady holds.
+    /// relative to the last transmitted packet by checking the encoded motor mask, intensity
+    /// difference (&gt;= <paramref name="intensityDeadband"/>, default 1), and downward decay ramps.
     /// </summary>
     public static bool ShouldEmitVibroUpdate(
         bool hasActiveLastSent,

@@ -277,7 +277,7 @@ public sealed class TrueGearTests
             isConnected: true, hasPendingDataOrEms: false, hasActiveLastSentMotors: true, elapsedSinceSendMs: 80.5, refreshIntervalMs: 80.0));
 
         // 6b. Packet-duration effective refresh & independent vibro timer (EMS write must not reset vibro refresh)
-        Assert.Equal(115.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(
+        Assert.Equal(80.0, BleWriterSchedule.ComputeTrueGearEffectiveRefreshMs(
             TrueGearBlePacketEncoder.DefaultVibroDurationMs,
             TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
             35.0), 3);
@@ -359,7 +359,7 @@ public sealed class TrueGearTests
     }
 
     [Fact]
-    public void TrueGearEncoder_ShouldEmitVibroUpdate_SuppressesSmallSteadyWobbles_AndAllowsMaskOrLargeChanges()
+    public void TrueGearEncoder_ShouldEmitVibroUpdate_UsesDefaultDeadband1_AndSupportsCustomDeadband()
     {
         float[] baseGains = new float[40];
         baseGains[0] = 0.50f;
@@ -370,42 +370,55 @@ public sealed class TrueGearTests
         // First active frame must always emit
         Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(false, 0, 0, baseline));
 
-        // Tiny wobble within deadband (default 5) on same mask must be suppressed
-        byte[] wobble = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 3), (byte)(baseEnd + 3));
-        Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, wobble));
+        // Default deadband is 1: identical frame suppressed, 1-unit changes and downward decays emit
+        Assert.Equal(1, TrueGearBlePacketEncoder.DefaultVibroIntensityDeadband);
+        byte[] identical = TrueGearBlePacketEncoder.EncodeShakeFrame([0], baseEnd, baseEnd);
+        Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, identical));
 
-        // Intensity jump >= deadband must emit
-        byte[] largeJump = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 5), (byte)(baseEnd + 5));
-        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, largeJump));
+        byte[] oneUnitStep = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 1), (byte)(baseEnd + 1));
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, oneUnitStep));
+
+        byte[] oneUnitDecay = TrueGearBlePacketEncoder.EncodeShakeFrame([0], baseEnd, (byte)Math.Max(0, baseEnd - 1));
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, oneUnitDecay));
 
         // Motor bitmask change must always emit even at identical intensity
         byte[] maskChange = TrueGearBlePacketEncoder.EncodeShakeFrame([0, 4], baseEnd, baseEnd);
         Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, maskChange));
 
-        // Downward decay ramp >= deadband must emit even when startIntensity matches lastSentEndIntensity
-        byte[] decayRamp = TrueGearBlePacketEncoder.EncodeShakeFrame([0], baseEnd, (byte)Math.Max(0, baseEnd - 6));
-        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, decayRamp));
-
         // Zero candidate only emits when motors are currently active
         byte[] zeroFrame = TrueGearBlePacketEncoder.EncodeZeroShakeFrame();
         Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, zeroFrame));
         Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(false, 0, 0, zeroFrame));
+
+        // Explicit custom deadband (5) suppresses smaller wobbles and allows >= 5 jumps
+        byte[] wobble = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 3), (byte)(baseEnd + 3));
+        Assert.False(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, wobble, intensityDeadband: 5));
+
+        byte[] largeJump = TrueGearBlePacketEncoder.EncodeShakeFrame([0], (byte)(baseEnd + 5), (byte)(baseEnd + 5));
+        Assert.True(TrueGearBlePacketEncoder.ShouldEmitVibroUpdate(true, baseMask, baseEnd, largeJump, intensityDeadband: 5));
     }
 
     [Fact]
-    public void TrueGearEncoder_EncodeSingleVibroFrame_SteadyUsesLongDuration_AndTinyWobbleStaysSteady()
+    public void TrueGearEncoder_EncodeSingleVibroFrame_Uses120msSteady_AndResponsiveDecayThreshold()
     {
+        Assert.Equal((ushort)120, TrueGearBlePacketEncoder.DefaultVibroDurationMs);
+
         float[] peak = new float[40];
         float[] latest = new float[40];
         peak[0] = 0.50f;
-        latest[0] = 0.46f; // drop = 0.04 < MinDecayDropThreshold (0.06)
+        latest[0] = 0.49f; // drop = 0.01 < MinDecayDropThreshold (0.02)
 
         byte[] steadyFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(peak, latest, vestIntensityPct: 80);
         Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(steadyFrame));
         Assert.Equal(steadyFrame[9], steadyFrame[10]);
         Assert.True(steadyFrame[9] <= 100);
 
-        latest[0] = 0.20f; // drop = 0.30 >= 0.06 -> distinct decay ramp with shortened duration
+        latest[0] = 0.45f; // drop = 0.05 >= 0.02 -> mild decay ramp with shortened duration
+        byte[] mildDecayFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(peak, latest, vestIntensityPct: 80);
+        Assert.True(mildDecayFrame[9] > mildDecayFrame[10]);
+        Assert.InRange(TrueGearBlePacketEncoder.ExtractDurationMs(mildDecayFrame), (ushort)75, (ushort)100);
+
+        latest[0] = 0.20f; // drop = 0.30 >= 0.02 -> strong decay ramp with shortened duration
         byte[] decayFrame = TrueGearBlePacketEncoder.EncodeSingleVibroFrame(peak, latest, vestIntensityPct: 80);
         Assert.True(decayFrame[9] > decayFrame[10]);
         Assert.InRange(TrueGearBlePacketEncoder.ExtractDurationMs(decayFrame), (ushort)75, (ushort)100);

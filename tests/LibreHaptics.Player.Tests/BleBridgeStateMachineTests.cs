@@ -441,13 +441,13 @@ public sealed class BleBridgeStateMachineTests
             options: new TrueGearBridgeOptions
             {
                 FlowControlMs = 20.0,
-                RefreshIntervalMs = TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
+                RefreshIntervalMs = 200.0,
                 VibroIntensityDeadband = 5,
                 ReconnectDelaysMs = []
             });
 
         Assert.True(await bridge.ConnectAsync("TT:ST:11:22:33:44"));
-        Assert.InRange(TrueGearBlePacketEncoder.DefaultVibroDurationMs, (ushort)100, (ushort)180);
+        Assert.Equal((ushort)120, TrueGearBlePacketEncoder.DefaultVibroDurationMs);
 
         float[] wobbleLevels = [0.30f, 0.28f, 0.32f, 0.29f];
         var softHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.15f, DominantFreqHz: 100f);
@@ -519,13 +519,50 @@ public sealed class BleBridgeStateMachineTests
         Assert.Equal(initial[1].Payload[9], initial[1].Payload[10]);
         Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(initial[1].Payload));
 
-        // Additional 60 ms of identical steady frames must not trigger a 3rd write (well below 115 ms refresh)
-        for (int i = 0; i < 3; i++)
+        // Additional 30 ms of identical steady frames must not trigger a 3rd write (well below 80 ms refresh)
+        for (int i = 0; i < 2; i++)
         {
             bridge.SubmitFrame(steady, null, in sharpHints);
-            await Task.Delay(20);
+            await Task.Delay(15);
         }
         Assert.Equal(2, transport.Writes.Count);
+    }
+
+    [Fact]
+    public async Task TrueGearBridge_DefaultOptions_EmitsSmallDynamicBeatChangesWithoutSwallowing()
+    {
+        var transport = new FakeBleGattTransport();
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.RxCharacteristicUuid);
+        transport.AddCharacteristic(TrueGearBlePacketEncoder.ServiceUuid, TrueGearBlePacketEncoder.TxCharacteristicUuid);
+
+        using var bridge = new TrueGearBleBridge(
+            transport,
+            new FakeBleScanner(),
+            options: new TrueGearBridgeOptions
+            {
+                FlowControlMs = 20.0,
+                ReconnectDelaysMs = []
+            });
+
+        Assert.True(await bridge.ConnectAsync("TT:DB:11:22:33:44"));
+
+        var softHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.15f, DominantFreqHz: 100f);
+        float[] beat1 = new float[42];
+        beat1[0] = 0.50f;
+        bridge.SubmitFrame(beat1, null, in softHints);
+        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 1, 500));
+
+        byte[] first = transport.Writes.First().Payload;
+        Assert.Equal((ushort)120, TrueGearBlePacketEncoder.ExtractDurationMs(first));
+
+        // +3 hardware intensity units on the same motor mask (previously swallowed by deadband = 5)
+        float[] beat2 = new float[42];
+        beat2[0] = 0.54f;
+        bridge.SubmitFrame(beat2, null, in softHints);
+        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 2, 150));
+
+        byte[] second = transport.Writes.Skip(1).First().Payload;
+        Assert.True(second[9] > first[9], $"Expected beat 2 intensity ({second[9]}) > beat 1 intensity ({first[9]})");
     }
 
     [Fact]
