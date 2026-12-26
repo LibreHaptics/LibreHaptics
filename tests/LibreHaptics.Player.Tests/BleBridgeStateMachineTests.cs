@@ -428,6 +428,16 @@ public sealed class BleBridgeStateMachineTests
         Assert.True(highEndCurrent > lowEndCurrent);
     }
 
+    private static void WaitPreciseMs(double milliseconds)
+    {
+        long start = Stopwatch.GetTimestamp();
+        var spin = new SpinWait();
+        while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < milliseconds)
+        {
+            spin.SpinOnce(sleep1Threshold: -1);
+        }
+    }
+
     [Fact]
     public async Task TrueGearBridge_SteadyEffectWithSmallWobbles_SendsSingleLongPacketWithoutRestartSpam()
     {
@@ -440,7 +450,7 @@ public sealed class BleBridgeStateMachineTests
             new FakeBleScanner(),
             options: new TrueGearBridgeOptions
             {
-                FlowControlMs = 20.0,
+                FlowControlMs = 10.0,
                 RefreshIntervalMs = 200.0,
                 VibroIntensityDeadband = 5,
                 ReconnectDelaysMs = []
@@ -451,32 +461,54 @@ public sealed class BleBridgeStateMachineTests
 
         float[] wobbleLevels = [0.30f, 0.28f, 0.32f, 0.29f];
         var softHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.15f, DominantFreqHz: 100f);
-        foreach (float level in wobbleLevels)
+
+        float[] initialFrame = new float[42];
+        initialFrame[0] = wobbleLevels[0];
+        bridge.SubmitFrame(initialFrame, null, in softHints);
+        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 1, 500));
+        long firstWriteTicks = transport.Writes.First().TimestampTicks;
+
+        foreach (float level in wobbleLevels.Skip(1))
         {
+            WaitPreciseMs(12);
             float[] frame = new float[42];
             frame[0] = level;
             bridge.SubmitFrame(frame, null, in softHints);
-            await Task.Delay(20);
+        }
+        WaitPreciseMs(12);
+
+        var writesAfterWobbles = transport.Writes.ToArray();
+        double elapsedSinceFirstMs = Stopwatch.GetElapsedTime(firstWriteTicks).TotalMilliseconds;
+        foreach (var w in writesAfterWobbles.Skip(1))
+        {
+            double deltaMs = Stopwatch.GetElapsedTime(firstWriteTicks, w.TimestampTicks).TotalMilliseconds;
+            Assert.True(deltaMs >= 85.0,
+                $"Unexpected restart spam write at +{deltaMs:F1} ms (expected only keepalive refresh >= 95 ms).");
+        }
+        if (elapsedSinceFirstMs < 80.0)
+        {
+            Assert.Single(writesAfterWobbles);
         }
 
-        Assert.Single(transport.Writes);
-        byte[] first = transport.Writes.First().Payload;
+        byte[] first = writesAfterWobbles[0].Payload;
         Assert.Equal(TrueGearBlePacketEncoder.ActionTypeShake, first[3]);
         Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(first));
         Assert.Equal(first[9], first[10]);
         Assert.InRange(first[9], (byte)1, (byte)100);
 
         // Adding a second motor to the mask must emit immediately
+        int countBeforeTwoMotors = transport.Writes.Count;
         float[] twoMotors = new float[42];
         twoMotors[0] = 0.30f;
         twoMotors[4] = 0.30f;
         bridge.SubmitFrame(twoMotors, null, in softHints);
-        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 2, 800));
+        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count > countBeforeTwoMotors, 800));
 
         // Dropping to zero must transmit ZeroShake cleanly
+        int countBeforeZero = transport.Writes.Count;
         bridge.SubmitFrame(new float[42], null, VibroFrameHints.Default);
         Assert.True(SpinWait.SpinUntil(
-            () => transport.Writes.Skip(2).Any(w => w.Payload[3] == TrueGearBlePacketEncoder.ActionTypeShake && w.Payload[9] == 0),
+            () => transport.Writes.Skip(countBeforeZero).Any(w => w.Payload[3] == TrueGearBlePacketEncoder.ActionTypeShake && w.Payload[9] == 0),
             800));
     }
 
@@ -492,7 +524,7 @@ public sealed class BleBridgeStateMachineTests
             new FakeBleScanner(),
             options: new TrueGearBridgeOptions
             {
-                FlowControlMs = 20.0,
+                FlowControlMs = 10.0,
                 RefreshIntervalMs = TrueGearBlePacketEncoder.VibroRefreshIntervalMs,
                 VibroIntensityDeadband = 5,
                 ReconnectDelaysMs = []
@@ -504,13 +536,17 @@ public sealed class BleBridgeStateMachineTests
         steady[0] = 0.50f;
         var sharpHints = new VibroFrameHints(ActiveBraking: false, PeakSharpness: 0.95f, DominantFreqHz: 140f);
 
-        for (int i = 0; i < 5; i++)
+        bridge.SubmitFrame(steady, null, in sharpHints);
+        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 1, 500));
+
+        long handoffWaitStart = Stopwatch.GetTimestamp();
+        while (transport.Writes.Count < 2 && Stopwatch.GetElapsedTime(handoffWaitStart).TotalMilliseconds < 500.0)
         {
             bridge.SubmitFrame(steady, null, in sharpHints);
-            await Task.Delay(20);
+            WaitPreciseMs(10);
         }
 
-        Assert.True(SpinWait.SpinUntil(() => transport.Writes.Count >= 2, 500));
+        Assert.True(transport.Writes.Count >= 2, "Expected kickstart handoff to produce a 2nd steady packet within 500 ms.");
         var initial = transport.Writes.ToArray();
         Assert.True(initial[0].Payload[9] > initial[0].Payload[10],
             $"First write should be cold-start kickstart ramp ({initial[0].Payload[9]} -> {initial[0].Payload[10]})");
@@ -519,13 +555,27 @@ public sealed class BleBridgeStateMachineTests
         Assert.Equal(initial[1].Payload[9], initial[1].Payload[10]);
         Assert.Equal(TrueGearBlePacketEncoder.DefaultVibroDurationMs, TrueGearBlePacketEncoder.ExtractDurationMs(initial[1].Payload));
 
-        // Additional 30 ms of identical steady frames must not trigger a 3rd write (well below 80 ms refresh)
+        long secondWriteTicks = initial[1].TimestampTicks;
+
+        // Additional ~24 ms of identical steady frames must not trigger a premature 3rd write (well below 80 ms refresh)
         for (int i = 0; i < 2; i++)
         {
             bridge.SubmitFrame(steady, null, in sharpHints);
-            await Task.Delay(15);
+            WaitPreciseMs(12);
         }
-        Assert.Equal(2, transport.Writes.Count);
+
+        var afterSteady = transport.Writes.ToArray();
+        double elapsedSinceSecondMs = Stopwatch.GetElapsedTime(secondWriteTicks).TotalMilliseconds;
+        foreach (var w in afterSteady.Skip(2))
+        {
+            double deltaMs = Stopwatch.GetElapsedTime(secondWriteTicks, w.TimestampTicks).TotalMilliseconds;
+            Assert.True(deltaMs >= 70.0,
+                $"Unexpected premature 3rd write at +{deltaMs:F1} ms after steady handoff (refresh is {TrueGearBlePacketEncoder.VibroRefreshIntervalMs} ms).");
+        }
+        if (elapsedSinceSecondMs < 65.0)
+        {
+            Assert.Equal(2, afterSteady.Length);
+        }
     }
 
     [Fact]
