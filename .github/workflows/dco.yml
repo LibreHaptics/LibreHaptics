@@ -1,0 +1,16 @@
+name: DCO Check
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  dco:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: LibreHaptics/.github/.github/workflows/reusable-dco-check.yml@main

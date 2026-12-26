@@ -24,7 +24,9 @@ This adds a `Signed-off-by: Your Name <your@email.example>` line to your commit 
 The LibreHaptics ecosystem separates the core application from client integrations:
 
 - **This repository (`LibreHaptics`):** `AGPL-3.0-only` + `NOTICE`.
-- **[`LibreHaptics-Docs`](https://github.com/LibreHaptics/LibreHaptics-Docs) (single-file client SDKs) and game mods:** dual-licensed under `MIT OR Apache-2.0`.
+- **[`LibreHaptics-Docs`](https://github.com/LibreHaptics/LibreHaptics-Docs) (single-file client SDKs), [`LibreHaptics-Catalog`](https://github.com/LibreHaptics/LibreHaptics-Catalog), `.github`, `pc-CS2`, and `pc-HL2VR`:** dual-licensed under `MIT OR Apache-2.0`.
+- **Official standalone/multi-platform mods (`mod-BladeAndSorcery`, `mod-Minecraft`, `standalone-BeatSaber`, `standalone-GT2VR`):** `MIT`.
+- **Open-source game ports (`standalone-CSVR`, `standalone-JKXR`, `pcvr-JKXRL`, `standalone-Lambda1VR`, `standalone-Doom3Quest`, `standalone-PreyVR`):** retain their upstream licenses (`GPL-2.0`, `GPL-3.0`, or `GPL-3.0` with id Software additional terms).
 
 Important rule for contributors:
 
