@@ -37,7 +37,7 @@ public sealed class GitHubGameCatalogService
         WriteIndented = true
     };
 
-    public GitHubGameCatalogService(string userAgent = "LibreHapticsPlayer/0.6.0-rc.1", Action<string>? log = null)
+    public GitHubGameCatalogService(string userAgent = "LibreHapticsPlayer/0.6.0", Action<string>? log = null)
     {
         _log = log;
         _http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
@@ -314,6 +314,8 @@ public sealed class GitHubGameCatalogService
             remoteManifest.Id = indexEntry.Id;
         if (string.IsNullOrWhiteSpace(remoteManifest.Name))
             remoteManifest.Name = indexEntry.Name;
+        if (string.IsNullOrWhiteSpace(remoteManifest.Author) && !string.IsNullOrWhiteSpace(indexEntry.Author))
+            remoteManifest.Author = indexEntry.Author;
         if (string.IsNullOrWhiteSpace(remoteManifest.ManifestUrl))
             remoteManifest.ManifestUrl = indexEntry.ManifestUrl;
         if (remoteManifest.Categories.Count == 0 && indexEntry.Categories.Count > 0)

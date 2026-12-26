@@ -66,7 +66,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _packetHistoryFilePath = string.Empty;
     [ObservableProperty] private byte[] _liveVestLevels = new byte[42];
     [ObservableProperty] private string _activeVestChannelsText = "ACTIVE: 0/40";
-    [ObservableProperty] private string _appVersionText = "v0.6.0-rc.1";
+    [ObservableProperty] private string _appVersionText = "v0.6.0";
 
     // --- Debug tab diagnostics ---
     [ObservableProperty] private string _shmStatusText = "SHM: inactive";
@@ -1905,6 +1905,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             seq = seq.Where(g =>
                 g.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                g.Author.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 g.ProtocolsLabel.Contains(query, StringComparison.OrdinalIgnoreCase));
         }
 

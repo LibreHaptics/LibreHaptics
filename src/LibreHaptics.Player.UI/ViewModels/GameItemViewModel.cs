@@ -61,6 +61,9 @@ public sealed partial class GameItemViewModel : ObservableObject
     public string ProtocolsLabel => Entry.Protocols.Count > 0
         ? string.Join("  •  ", Entry.Protocols)
         : "LH Native";
+    public string HeaderSubtitle => string.IsNullOrWhiteSpace(Author)
+        ? ProtocolsLabel
+        : $"by {Author.Trim()}  •  {ProtocolsLabel}";
 
     public bool IsDesktop => _targetPlatform != CatalogTargetPlatform.Standalone;
     public string EffectiveAndroidPackageName => Entry.GetEffectiveAndroidPackageName(_targetPlatform);

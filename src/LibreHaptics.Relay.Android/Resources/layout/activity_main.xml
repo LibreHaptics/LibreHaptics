@@ -38,7 +38,7 @@
             android:id="@+id/txt_version"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Android BLE Bridge · v0.6.0-rc.1"
+            android:text="Android BLE Bridge · v0.6.0"
             android:textColor="@color/text_secondary"
             android:textSize="12sp"
             android:layout_marginTop="2dp" />

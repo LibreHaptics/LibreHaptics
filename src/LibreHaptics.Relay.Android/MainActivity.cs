@@ -854,7 +854,7 @@ public sealed class MainActivity : Activity
         catch
         {
         }
-        return "v0.6.0-rc.1";
+        return "v0.6.0";
     }
 
     private int Dp(int value)

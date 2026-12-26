@@ -118,7 +118,7 @@
                     <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                       <StackPanel Grid.Column="0" Spacing="1" VerticalAlignment="Center">
                         <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource LhTextPrimary}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding ProtocolsLabel}" FontSize="11" Foreground="{StaticResource LhTextMuted}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding HeaderSubtitle}" FontSize="11" Foreground="{StaticResource LhTextMuted}" TextTrimming="CharacterEllipsis" />
                       </StackPanel>
 
                       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
