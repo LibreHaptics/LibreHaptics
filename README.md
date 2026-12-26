@@ -5,7 +5,8 @@
 Open-source haptic app, mod manager, and effect editor suite for **Meta Quest Standalone VR**, **Linux**, and **Windows** that works across different haptic vests and accessories.
 
 - **LibreHaptics Player:** Background haptic app and mod manager for Quest, Linux, and Windows.
-- **LibreHaptics Creator:** Desktop 3D haptic effect editor, `lh-tool` CLI, and `lh-mcp` server for creating, simulating, converting, and bundling `.lhfx` / `.lhfxpack` effect packs.
+- **LibreHaptics Relay (Android Phone):** Lightweight background Bluetooth bridge for Android phones that receives LAN Wi-Fi Relay haptics from PC or Quest and drives paired TrueGear and bHaptics hardware.
+- **LibreHaptics Creator:** Desktop 3D haptic effect editor, `lh-tool` CLI, and `lh-mcp` server for creating, simulating, converting, and bundling `.lhfx` / `.lhfxpack` effect packs (Work in Progress - not yet included in prebuilt releases).
 
 [![Latest Release](https://img.shields.io/github/v/release/LibreHaptics/LibreHaptics?style=for-the-badge&label=Release)](https://github.com/LibreHaptics/LibreHaptics/releases/latest) [![BuyMeACoffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/weavr) [![Discord](https://img.shields.io/badge/Discord-%237289DA.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/kvVzu2A9MP) [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue?style=for-the-badge)](LICENSE)
 
@@ -23,7 +24,7 @@ Open-source haptic app, mod manager, and effect editor suite for **Meta Quest St
 - **Native & PC Game Support:** Works with native LibreHaptics mods across Quest and PC, plus built-in CS2 Game State Integration on Desktop.
 - **Audio-to-Haptics:** Turns game or system audio into haptic feedback for games without a mod, with 6 modes, front/back balance, 4-band EQ, output delay sync, and auto-pause when a mod takes over.
 - **Multi-Device Routing:** Coordinates vests, arm sleeves, and Vibration + EMS hardware automatically so effects land on the right device without overlapping clutter, with automatic timing alignment across mixed hardware.
-- **LAN Wi-Fi Relay (PC to Quest):** Forwards PCVR mods, CS2 GSI, and PC Audio-to-Haptics over local Wi-Fi with pairing PIN authentication so vests paired to Meta Quest work even when the PC is out of Bluetooth range.
+- **LAN Wi-Fi Relay (PC to Quest / Android Phone):** Forwards PCVR mods, CS2 GSI, and PC Audio-to-Haptics over local Wi-Fi with pairing PIN authentication so vests paired to Meta Quest or an Android phone running **LibreHaptics Relay** work even when the PC is out of Bluetooth range.
 - **In-App Game & Mod Library:** Browse, install, verify, and update mods and haptic profiles directly on your headset or PC via [LibreHaptics-Catalog](https://github.com/LibreHaptics/LibreHaptics-Catalog).
 - **EMS Safety Limits (Software):** Built-in software output ceilings, automatic timeout shutoff, anti-tetanus rest timer, and an instant **STOP / START** button (with global `Ctrl+Alt+Shift+Escape` hotkey on PC).
 
@@ -51,10 +52,18 @@ Open-source haptic app, mod manager, and effect editor suite for **Meta Quest St
 1. Download `LibreHaptics-*-win-x64.zip` from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
 2. Extract the archive and run `LibreHaptics.exe`.
 
-### LibreHaptics Creator (Linux & Windows)
-1. Download `LibreHapticsCreator-*-x86_64.AppImage` or `LibreHapticsCreator-*-linux-x64.tar.gz` (Linux) or `LibreHapticsCreator-*-win-x64.zip` (Windows) from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
-2. On Linux, make the AppImage executable and run it (or pass `--lh-tool` / `--lh-mcp` to invoke the bundled CLI or MCP server); on Windows, extract the archive and run `LibreHaptics.Creator.App.exe`.
-3. The same bundle includes the `lh-tool` CLI (`convert`, `validate`, `optimize`, `simulate`, `pack`, `audio`, `hash`, `mcp`) and the standalone `lh-mcp` server. See [`README_MCP.md`](README_MCP.md) for agent setup.
+### Android Phone (LAN Wi-Fi Relay Bridge APK)
+1. Download `LibreHapticsRelay-*-arm64.apk` from **[GitHub Releases](https://github.com/LibreHaptics/LibreHaptics/releases/latest)**.
+2. Verify the checksum against the accompanying `.sha256` file (optional).
+3. Install on your Android phone (via ADB or by opening the APK directly):
+   ```bash
+   adb install -r LibreHapticsRelay-*-arm64.apk
+   ```
+4. Launch **LibreHaptics Relay**, grant Bluetooth / Notification permissions, and disable battery optimization if prompted.
+5. Note the phone's IP:port and pairing PIN shown on screen, then enter them in the **RELAY** tab of LibreHaptics Player on PC (Sender mode) to drive your TrueGear or bHaptics hardware over local Wi-Fi.
+
+### LibreHaptics Creator (Work in Progress)
+LibreHaptics Creator is currently in development and temporarily excluded from prebuilt GitHub Releases. You can still build it from source using `./build-creator-linux.sh` or `./build-creator-windows.ps1`. See [`README_MCP.md`](README_MCP.md) for agent setup.
 
 ## Building from Source
 
@@ -85,13 +94,14 @@ dotnet test LibreHapticsCreator.sln
 # Creator Windows portable .zip (PowerShell on Windows, or ./build-creator-windows.sh cross-build on Linux)
 ./build-creator-windows.ps1 -Configuration Release
 
-# Build all targets locally (add --skip-creator to build Player only)
+# Build all Player & Android Relay targets locally (Creator is currently commented out)
 ./build-all.sh
 ```
 
-### Build Release APK (Meta Quest ARM64)
+### Build Release APKs (Meta Quest & Android Relay ARM64)
 ```bash
 ./build-quest-apk.sh Release
+./build-android-relay-apk.sh Release
 ```
 
 To sign with your own release keystore, pass `LH_KEYSTORE_*` environment variables:
@@ -125,7 +135,8 @@ src/
 ├── LibreHaptics.Player.Core/          # Shared runtime host, config store, catalog, mod installers
 ├── LibreHaptics.Player.UI/            # Shared Avalonia UI views, viewmodels, and live vest matrix
 ├── LibreHaptics.Player.Desktop/       # Linux & Windows Desktop app (--minimized, --headless, --estop)
-└── LibreHaptics.Player.Quest/         # Meta Quest Avalonia app + :loom_service ForegroundService
+├── LibreHaptics.Player.Quest/         # Meta Quest Avalonia app + :loom_service ForegroundService
+└── LibreHaptics.Relay.Android/        # Native Android phone LAN Wi-Fi Relay BLE bridge app
 tests/
 ├── LibreHaptics.Player.Tests/         # Player xUnit test suite
 └── LibreHaptics.Creator.Tests/        # Creator, CLI, and MCP xUnit test suite

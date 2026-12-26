@@ -46,7 +46,7 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve and validate Player & Creator versions
+      - name: Resolve and validate Player & Android Relay versions
         id: meta
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
@@ -54,11 +54,13 @@ jobs:
         run: |
           QUEST_CSPROJ="src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
           DESKTOP_CSPROJ="src/LibreHaptics.Player.Desktop/LibreHaptics.Player.Desktop.csproj"
-          CREATOR_APP_CSPROJ="src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
-          CREATOR_TOOL_CSPROJ="src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
-          CREATOR_MCP_CSPROJ="src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
+          RELAY_ANDROID_CSPROJ="src/LibreHaptics.Relay.Android/LibreHaptics.Relay.Android.csproj"
+          # Creator builds are temporarily commented out until LibreHaptics Creator is finished.
+          # CREATOR_APP_CSPROJ="src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
+          # CREATOR_TOOL_CSPROJ="src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
+          # CREATOR_MCP_CSPROJ="src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
 
-          VERSIONS="$(python3 - "${QUEST_CSPROJ}" "${DESKTOP_CSPROJ}" "${CREATOR_APP_CSPROJ}" "${CREATOR_TOOL_CSPROJ}" "${CREATOR_MCP_CSPROJ}" <<'PY'
+          VERSIONS="$(python3 - "${QUEST_CSPROJ}" "${DESKTOP_CSPROJ}" "${RELAY_ANDROID_CSPROJ}" <<'PY'
           import sys, xml.etree.ElementTree as ET
 
           def read_tag(path, tag):
@@ -68,16 +70,15 @@ jobs:
 
           q_ver = read_tag(sys.argv[1], "ApplicationDisplayVersion")
           d_ver = read_tag(sys.argv[2], "Version")
-          ca_ver = read_tag(sys.argv[3], "Version")
-          ct_ver = read_tag(sys.argv[4], "Version")
-          cm_ver = read_tag(sys.argv[5], "Version")
+          r_ver = read_tag(sys.argv[3], "ApplicationDisplayVersion")
           checks = [
               ("Quest ApplicationDisplayVersion", q_ver),
               ("Desktop Version", d_ver),
-              ("Creator.App Version", ca_ver),
-              ("Creator.Tool Version", ct_ver),
-              ("Creator.Mcp Version", cm_ver),
+              ("AndroidRelay ApplicationDisplayVersion", r_ver),
           ]
+          # ("Creator.App Version", ca_ver),
+          # ("Creator.Tool Version", ct_ver),
+          # ("Creator.Mcp Version", cm_ver),
           for label, val in checks:
               if not val:
                   sys.exit(f"::error::Missing {label}")
@@ -123,14 +124,16 @@ jobs:
         run: |
           bash -n \
             build-quest-apk.sh \
+            build-android-relay-apk.sh \
             build-linux.sh \
             build-windows.sh \
-            build-creator-linux.sh \
-            build-creator-windows.sh \
             build-all.sh \
             packaging/linux/AppRun \
-            packaging/linux/AppRun-creator \
             packaging/linux/install-desktop-entry.sh
+          # Creator scripts are temporarily commented out until LibreHaptics Creator is finished.
+          # build-creator-linux.sh
+          # build-creator-windows.sh
+          # packaging/linux/AppRun-creator
 
       - name: Setup .NET 8 SDK
         uses: actions/setup-dotnet@v6
@@ -143,9 +146,10 @@ jobs:
             -c Release \
             -p:ProduceReferenceAssembly=false \
             --verbosity normal
-          dotnet test LibreHapticsCreator.sln \
-            -c Release \
-            --verbosity normal
+          # Creator unit tests are temporarily commented out until LibreHaptics Creator is finished.
+          # dotnet test LibreHapticsCreator.sln \
+          #   -c Release \
+          #   --verbosity normal
 
   test-windows:
     runs-on: windows-latest
@@ -165,9 +169,10 @@ jobs:
             -c Release `
             -p:ProduceReferenceAssembly=false `
             --verbosity normal
-          dotnet test LibreHapticsCreator.sln `
-            -c Release `
-            --verbosity normal
+          # Creator unit tests are temporarily commented out until LibreHaptics Creator is finished.
+          # dotnet test LibreHapticsCreator.sln `
+          #   -c Release `
+          #   --verbosity normal
 
   build-apk:
     needs: test-and-validate
@@ -232,7 +237,7 @@ jobs:
           printf '%s' "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/librehaptics-release.keystore"
           chmod 600 "${RUNNER_TEMP}/librehaptics-release.keystore"
 
-      - name: Build Release ARM64 APK
+      - name: Build Release ARM64 APKs (Quest & Android Relay)
         env:
           HAS_SECRETS: ${{ steps.signing.outputs.has_secrets }}
           LH_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -252,56 +257,74 @@ jobs:
             -p:AndroidSdkDirectory="${ANDROID_HOME}" \
             -p:JavaSdkDirectory="${JAVA_HOME}" \
             "${EXTRA_ARGS[@]}"
+          dotnet build src/LibreHaptics.Relay.Android/LibreHaptics.Relay.Android.csproj \
+            -c Release \
+            -p:ProduceReferenceAssembly=false \
+            -p:AndroidPackageFormat=apk \
+            -p:CheckEolWorkloads=false \
+            -p:CheckEolTargetFramework=false \
+            -p:AndroidSdkDirectory="${ANDROID_HOME}" \
+            -p:JavaSdkDirectory="${JAVA_HOME}" \
+            "${EXTRA_ARGS[@]}"
 
-      - name: Stage APK, verify manifest & signature, generate SHA-256
+      - name: Stage APKs, verify manifest & signature, generate SHA-256
         id: stage
         env:
           VERSION: ${{ needs.test-and-validate.outputs.version }}
           HAS_SECRETS: ${{ steps.signing.outputs.has_secrets }}
         run: |
-          SRC_APK="$(find src/LibreHaptics.Player.Quest/bin/Release/net8.0-android -maxdepth 2 -name '*-Signed.apk' | head -n 1)"
-          if [[ -z "${SRC_APK}" || ! -f "${SRC_APK}" ]]; then
-            echo "::error::Built *-Signed.apk not found!"
-            exit 1
-          fi
-          echo "Found APK: ${SRC_APK}"
-
           AAPT2="${ANDROID_HOME}/build-tools/34.0.0/aapt2"
           APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          OUT_DIR="${RUNNER_TEMP}/release_android"
+          mkdir -p "${OUT_DIR}"
 
-          APK_VER="$("${AAPT2}" dump badging "${SRC_APK}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
-          echo "APK versionName=${APK_VER}, expected=${VERSION}"
-          if [[ "${APK_VER}" != "${VERSION}" ]]; then
-            echo "::error::APK versionName ('${APK_VER}') does not match expected version ('${VERSION}')."
-            exit 1
-          fi
-
-          "${APKSIGNER}" verify --print-certs "${SRC_APK}"
-          if [[ "${HAS_SECRETS}" == "true" ]]; then
-            if "${APKSIGNER}" verify --print-certs "${SRC_APK}" | grep -qi "Android Debug"; then
-              echo "::error::APK is signed with Android Debug certificate instead of release keystore!"
+          stage_and_verify() {
+            local proj_bin="$1"
+            local out_name="$2"
+            local src_apk
+            src_apk="$(find "${proj_bin}" -maxdepth 2 -name '*-Signed.apk' | head -n 1)"
+            if [[ -z "${src_apk}" || ! -f "${src_apk}" ]]; then
+              echo "::error::Built *-Signed.apk not found in ${proj_bin}!"
               exit 1
             fi
-          fi
+            echo "Found APK: ${src_apk}"
 
-          OUT_DIR="${RUNNER_TEMP}/release_quest"
-          mkdir -p "${OUT_DIR}"
-          OUT_APK="${OUT_DIR}/LibreHapticsPlayerLite-${VERSION}-arm64.apk"
-          cp -f "${SRC_APK}" "${OUT_APK}"
-          (cd "${OUT_DIR}" && sha256sum "$(basename "${OUT_APK}")" > "$(basename "${OUT_APK}").sha256")
+            local apk_ver
+            apk_ver="$("${AAPT2}" dump badging "${src_apk}" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)"
+            echo "APK versionName=${apk_ver}, expected=${VERSION}"
+            if [[ "${apk_ver}" != "${VERSION}" ]]; then
+              echo "::error::APK versionName ('${apk_ver}') does not match expected version ('${VERSION}')."
+              exit 1
+            fi
+
+            "${APKSIGNER}" verify --print-certs "${src_apk}"
+            if [[ "${HAS_SECRETS}" == "true" ]]; then
+              if "${APKSIGNER}" verify --print-certs "${src_apk}" | grep -qi "Android Debug"; then
+                echo "::error::APK is signed with Android Debug certificate instead of release keystore!"
+                exit 1
+              fi
+            fi
+
+            local out_apk="${OUT_DIR}/${out_name}"
+            cp -f "${src_apk}" "${out_apk}"
+            (cd "${OUT_DIR}" && sha256sum "${out_name}" > "${out_name}.sha256")
+            cat "${out_apk}.sha256"
+          }
+
+          stage_and_verify "src/LibreHaptics.Player.Quest/bin/Release/net8.0-android" "LibreHapticsPlayerLite-${VERSION}-arm64.apk"
+          stage_and_verify "src/LibreHaptics.Relay.Android/bin/Release/net8.0-android" "LibreHapticsRelay-${VERSION}-arm64.apk"
 
           ls -lh "${OUT_DIR}"
-          cat "${OUT_APK}.sha256"
           echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
 
       - name: Clean up keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/librehaptics-release.keystore"
 
-      - name: Upload Quest APK workflow artifact
+      - name: Upload Android APK workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: release-quest-arm64
+          name: release-android-arm64
           path: ${{ steps.stage.outputs.out_dir }}/*
           retention-days: 7
           if-no-files-found: error
@@ -393,93 +416,94 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  build-creator-linux:
-    needs: test-and-validate
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Build Creator Linux tar.gz & AppImage and run CLI smoke test
-        env:
-          VERSION: ${{ needs.test-and-validate.outputs.version }}
-        run: |
-          OUT_DIR="${RUNNER_TEMP}/release_creator_linux"
-          bash ./build-creator-linux.sh \
-            --configuration Release \
-            --runtime linux-x64 \
-            --output-dir "${OUT_DIR}" \
-            --download-appimagetool \
-            --require-appimage \
-            --smoke-test
-
-          (
-            cd "${OUT_DIR}"
-            sha256sum -c "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz.sha256"
-            sha256sum -c "LibreHapticsCreator-${VERSION}-x86_64.AppImage.sha256"
-          )
-
-          APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --check-runtime
-          APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --lh-tool --help
-          ls -lh "${OUT_DIR}"
-
-      - name: Upload Creator Linux release artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-creator-linux-x64
-          path: ${{ runner.temp }}/release_creator_linux/*
-          retention-days: 7
-          if-no-files-found: error
-
-  build-creator-windows:
-    needs: [ test-and-validate, test-windows ]
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup .NET 8 SDK
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Build Creator Windows portable zip
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.test-and-validate.outputs.version }}
-        run: |
-          $OutDir = Join-Path $env:RUNNER_TEMP "release_creator_windows"
-          pwsh -NoProfile -ExecutionPolicy Bypass -File .\build-creator-windows.ps1 `
-            -Configuration Release `
-            -Runtime win-x64 `
-            -OutputDir $OutDir
-
-          $ZipName = "LibreHapticsCreator-$env:VERSION-win-x64.zip"
-          $ZipPath = Join-Path $OutDir $ZipName
-          $ShaPath = "$ZipPath.sha256"
-          if (-not (Test-Path $ZipPath) -or -not (Test-Path $ShaPath)) {
-            throw "Expected Creator Windows release files missing in $OutDir"
-          }
-
-          $Expected = ((Get-Content -Path $ShaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
-          $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($Expected -ne $Actual) {
-            throw "Creator Windows SHA-256 verification failed: expected $Expected, got $Actual"
-          }
-          Write-Host "Verified $ZipName ($Actual)"
-
-      - name: Upload Creator Windows release artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-creator-win-x64
-          path: ${{ runner.temp }}/release_creator_windows/*
-          retention-days: 7
-          if-no-files-found: error
+  # Creator release build jobs are temporarily commented out until LibreHaptics Creator is finished.
+  # build-creator-linux:
+  #   needs: test-and-validate
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - name: Checkout repository
+  #       uses: actions/checkout@v7
+  #
+  #     - name: Setup .NET 8 SDK
+  #       uses: actions/setup-dotnet@v6
+  #       with:
+  #         dotnet-version: '8.0.x'
+  #
+  #     - name: Build Creator Linux tar.gz & AppImage and run CLI smoke test
+  #       env:
+  #         VERSION: ${{ needs.test-and-validate.outputs.version }}
+  #       run: |
+  #         OUT_DIR="${RUNNER_TEMP}/release_creator_linux"
+  #         bash ./build-creator-linux.sh \
+  #           --configuration Release \
+  #           --runtime linux-x64 \
+  #           --output-dir "${OUT_DIR}" \
+  #           --download-appimagetool \
+  #           --require-appimage \
+  #           --smoke-test
+  #
+  #         (
+  #           cd "${OUT_DIR}"
+  #           sha256sum -c "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz.sha256"
+  #           sha256sum -c "LibreHapticsCreator-${VERSION}-x86_64.AppImage.sha256"
+  #         )
+  #
+  #         APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --check-runtime
+  #         APPIMAGE_EXTRACT_AND_RUN=1 "${OUT_DIR}/LibreHapticsCreator-${VERSION}-x86_64.AppImage" --lh-tool --help
+  #         ls -lh "${OUT_DIR}"
+  #
+  #     - name: Upload Creator Linux release artifacts
+  #       uses: actions/upload-artifact@v7
+  #       with:
+  #         name: release-creator-linux-x64
+  #         path: ${{ runner.temp }}/release_creator_linux/*
+  #         retention-days: 7
+  #         if-no-files-found: error
+  #
+  # build-creator-windows:
+  #   needs: [ test-and-validate, test-windows ]
+  #   runs-on: windows-latest
+  #   steps:
+  #     - name: Checkout repository
+  #       uses: actions/checkout@v7
+  #
+  #     - name: Setup .NET 8 SDK
+  #       uses: actions/setup-dotnet@v6
+  #       with:
+  #         dotnet-version: '8.0.x'
+  #
+  #     - name: Build Creator Windows portable zip
+  #       shell: pwsh
+  #       env:
+  #         VERSION: ${{ needs.test-and-validate.outputs.version }}
+  #       run: |
+  #         $OutDir = Join-Path $env:RUNNER_TEMP "release_creator_windows"
+  #         pwsh -NoProfile -ExecutionPolicy Bypass -File .\build-creator-windows.ps1 `
+  #           -Configuration Release `
+  #           -Runtime win-x64 `
+  #           -OutputDir $OutDir
+  #
+  #         $ZipName = "LibreHapticsCreator-$env:VERSION-win-x64.zip"
+  #         $ZipPath = Join-Path $OutDir $ZipName
+  #         $ShaPath = "$ZipPath.sha256"
+  #         if (-not (Test-Path $ZipPath) -or -not (Test-Path $ShaPath)) {
+  #           throw "Expected Creator Windows release files missing in $OutDir"
+  #         }
+  #
+  #         $Expected = ((Get-Content -Path $ShaPath -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+  #         $Actual = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  #         if ($Expected -ne $Actual) {
+  #           throw "Creator Windows SHA-256 verification failed: expected $Expected, got $Actual"
+  #         }
+  #         Write-Host "Verified $ZipName ($Actual)"
+  #
+  #     - name: Upload Creator Windows release artifacts
+  #       uses: actions/upload-artifact@v7
+  #       with:
+  #         name: release-creator-win-x64
+  #         path: ${{ runner.temp }}/release_creator_windows/*
+  #         retention-days: 7
+  #         if-no-files-found: error
 
   changelog:
     needs: test-and-validate
@@ -490,8 +514,9 @@ jobs:
     secrets: inherit
 
   publish-release:
-    needs: [ test-and-validate, test-windows, build-apk, build-linux, build-windows, build-creator-linux, build-creator-windows, changelog ]
-    if: ${{ always() && needs.test-and-validate.result == 'success' && needs.test-windows.result == 'success' && needs.build-apk.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.build-creator-linux.result == 'success' && needs.build-creator-windows.result == 'success' && needs.test-and-validate.outputs.should_publish == 'true' }}
+    # Creator jobs are temporarily disabled until LibreHaptics Creator is finished.
+    needs: [ test-and-validate, test-windows, build-apk, build-linux, build-windows, changelog ]
+    if: ${{ always() && needs.test-and-validate.result == 'success' && needs.test-windows.result == 'success' && needs.build-apk.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && needs.test-and-validate.outputs.should_publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all platform release artifacts
@@ -517,12 +542,14 @@ jobs:
 
           EXPECTED_FILES=(
             "LibreHapticsPlayerLite-${VERSION}-arm64.apk"
+            "LibreHapticsRelay-${VERSION}-arm64.apk"
             "LibreHaptics-${VERSION}-x86_64.AppImage"
             "LibreHaptics-${VERSION}-linux-x64.tar.gz"
             "LibreHaptics-${VERSION}-win-x64.zip"
-            "LibreHapticsCreator-${VERSION}-x86_64.AppImage"
-            "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz"
-            "LibreHapticsCreator-${VERSION}-win-x64.zip"
+            # Creator artifacts temporarily commented out until LibreHaptics Creator is finished.
+            # "LibreHapticsCreator-${VERSION}-x86_64.AppImage"
+            # "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz"
+            # "LibreHapticsCreator-${VERSION}-win-x64.zip"
           )
 
           for f in "${EXPECTED_FILES[@]}"; do
@@ -545,7 +572,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.test-and-validate.outputs.tag }}
-          name: "LibreHaptics Player ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && ' (Beta)' || '' }}"
+          name: "LibreHaptics Player ${{ needs.test-and-validate.outputs.tag }}${{ needs.test-and-validate.outputs.is_prerelease == 'true' && !contains(needs.test-and-validate.outputs.tag, '-rc') && ' (Beta)' || '' }}"
           prerelease: ${{ needs.test-and-validate.outputs.is_prerelease == 'true' }}
           body_path: ${{ needs.changelog.result == 'success' && needs.changelog.outputs.generated == 'true' && format('{0}/release_notes/RELEASE_NOTES.md', runner.temp) || '' }}
           generate_release_notes: ${{ !(needs.changelog.result == 'success' && needs.changelog.outputs.generated == 'true') }}

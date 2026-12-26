@@ -1,0 +1,737 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+            android:id="@+id/scroll_root"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg_root"
+            android:fillViewport="true">
+
+  <LinearLayout
+      android:layout_width="match_parent"
+      android:layout_height="wrap_content"
+      android:orientation="vertical"
+      android:padding="16dp">
+
+    <!-- Header bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:layout_marginBottom="14dp">
+
+      <LinearLayout
+          android:layout_width="0dp"
+          android:layout_height="wrap_content"
+          android:layout_weight="1"
+          android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="LibreHaptics Relay"
+            android:textColor="@color/text_primary"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txt_version"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Android BLE Bridge · v0.6.0-rc.1"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:layout_marginTop="2dp" />
+      </LinearLayout>
+
+      <TextView
+          android:id="@+id/pill_relay_state"
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:background="@drawable/bg_pill"
+          android:paddingLeft="12dp"
+          android:paddingRight="12dp"
+          android:paddingTop="5dp"
+          android:paddingBottom="5dp"
+          android:text="STARTING"
+          android:textColor="@color/text_primary"
+          android:textSize="11sp"
+          android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Hero Emergency Stop / Resume button -->
+    <Button
+        android:id="@+id/btn_estop"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:background="@drawable/bg_btn_danger"
+        android:text="EMERGENCY STOP"
+        android:textAllCaps="false"
+        android:textColor="@color/text_primary"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="12dp" />
+
+    <!-- Alert / Permission / Error banner -->
+    <LinearLayout
+        android:id="@+id/banner_alert"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_banner_warn"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:padding="12dp"
+        android:visibility="gone"
+        android:layout_marginBottom="12dp">
+
+      <TextView
+          android:id="@+id/txt_banner_message"
+          android:layout_width="0dp"
+          android:layout_height="wrap_content"
+          android:layout_weight="1"
+          android:textColor="@color/text_primary"
+          android:textSize="12sp"
+          android:layout_marginEnd="10dp" />
+
+      <Button
+          android:id="@+id/btn_banner_action"
+          android:layout_width="wrap_content"
+          android:layout_height="36dp"
+          android:background="@drawable/bg_btn_secondary"
+          android:paddingLeft="12dp"
+          android:paddingRight="12dp"
+          android:text="Grant"
+          android:textAllCaps="false"
+          android:textColor="@color/text_primary"
+          android:textSize="12sp"
+          android:visibility="gone" />
+    </LinearLayout>
+
+    <!-- Card 1: LAN Wi-Fi Relay Receiver -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:layout_marginBottom="12dp">
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginBottom="10dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="LAN Wi-Fi Relay Receiver"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <Switch
+            android:id="@+id/switch_relay_enabled"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:checked="true" />
+      </LinearLayout>
+
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="Phone endpoint (enter on PC/Quest sender)"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginTop="6dp"
+          android:layout_marginBottom="12dp">
+
+        <TextView
+            android:id="@+id/txt_local_endpoint"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:fontFamily="monospace"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            android:text="127.0.0.1:19801"
+            android:textColor="@color/accent_cyan"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:layout_marginEnd="8dp" />
+
+        <Button
+            android:id="@+id/btn_refresh_ip"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:text="Refresh"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+      </LinearLayout>
+
+      <!-- Pairing PIN row -->
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="Pairing PIN"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginTop="4dp"
+          android:layout_marginBottom="10dp">
+
+        <EditText
+            android:id="@+id/edit_pin"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:fontFamily="monospace"
+            android:hint="4-16 char PIN"
+            android:textColorHint="@color/text_secondary"
+            android:inputType="textVisiblePassword|textNoSuggestions"
+            android:maxLength="16"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="16sp"
+            android:layout_marginEnd="8dp" />
+
+        <Button
+            android:id="@+id/btn_regen_pin"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:text="New PIN"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+      </LinearLayout>
+
+      <!-- Listen Port row -->
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="UDP Listen Port"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginTop="4dp"
+          android:layout_marginBottom="12dp">
+
+        <EditText
+            android:id="@+id/edit_port"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:fontFamily="monospace"
+            android:hint="19801"
+            android:textColorHint="@color/text_secondary"
+            android:inputType="number"
+            android:maxLength="5"
+            android:paddingLeft="12dp"
+            android:paddingRight="12dp"
+            android:singleLine="true"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:layout_marginEnd="8dp" />
+
+        <Button
+            android:id="@+id/btn_apply_relay"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_btn_primary"
+            android:paddingLeft="18dp"
+            android:paddingRight="18dp"
+            android:text="Apply"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+      </LinearLayout>
+
+      <TextView
+          android:id="@+id/txt_relay_status"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="Initializing relay receiver..."
+          android:textColor="@color/text_primary"
+          android:textSize="13sp" />
+
+      <TextView
+          android:id="@+id/txt_relay_stats"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="RX: 0 · Voices: 0 · Game: * · Bad PIN: 0"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp"
+          android:layout_marginTop="4dp"
+          android:layout_marginBottom="10dp" />
+
+      <Button
+          android:id="@+id/btn_test_pulse"
+          android:layout_width="match_parent"
+          android:layout_height="40dp"
+          android:background="@drawable/bg_btn_secondary"
+          android:text="Send Test Pulse"
+          android:textAllCaps="false"
+          android:textColor="@color/text_primary"
+          android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Card 2: TrueGear Vest & Arm EMS (BLE) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:layout_marginBottom="12dp">
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginBottom="6dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="TrueGear Vest &amp; Arm EMS (BLE)"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <Switch
+            android:id="@+id/switch_truegear_enabled"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:checked="true" />
+      </LinearLayout>
+
+      <TextView
+          android:id="@+id/txt_truegear_status"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="Disconnected"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp"
+          android:layout_marginBottom="10dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:layout_marginBottom="10dp">
+
+        <Button
+            android:id="@+id/btn_tg_scan"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1.3"
+            android:background="@drawable/bg_btn_primary"
+            android:text="Scan &amp; Connect"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:layout_marginEnd="6dp" />
+
+        <Button
+            android:id="@+id/btn_tg_test_vibro"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="Test Vibro"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:layout_marginEnd="6dp" />
+
+        <Button
+            android:id="@+id/btn_tg_test_ems"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="Test EMS"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Vest Vibration"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/txt_tg_vest_pct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="80%"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <SeekBar
+          android:id="@+id/seek_tg_vest"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:max="100"
+          android:progress="80"
+          android:layout_marginBottom="8dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Arm EMS Intensity"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/txt_tg_ems_pct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="30%"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <SeekBar
+          android:id="@+id/seek_tg_ems"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:max="100"
+          android:progress="30"
+          android:layout_marginBottom="8dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="EMS Safety Ceiling"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/txt_ems_max_ma"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="45 mA"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <SeekBar
+          android:id="@+id/seek_ems_max_ma"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:max="95"
+          android:progress="40" />
+    </LinearLayout>
+
+    <!-- Card 3: bHaptics TactSuit & Tactosy Arms (BLE) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:layout_marginBottom="12dp">
+
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="bHaptics TactSuit &amp; Tactosy Arms (BLE)"
+          android:textColor="@color/text_primary"
+          android:textSize="15sp"
+          android:textStyle="bold"
+          android:layout_marginBottom="8dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginBottom="6dp">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Enable TactSuit Vest"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+        <Switch
+            android:id="@+id/switch_bhaptics_vest"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
+      </LinearLayout>
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginBottom="8dp">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Enable Tactosy Arms (L/R)"
+            android:textColor="@color/text_primary"
+            android:textSize="13sp" />
+        <Switch
+            android:id="@+id/switch_bhaptics_tactosy"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
+      </LinearLayout>
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:gravity="center_vertical"
+          android:layout_marginBottom="8dp">
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Vest Model"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp"
+            android:layout_marginEnd="12dp" />
+        <Spinner
+            android:id="@+id/spinner_bhaptics_model"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_input"
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp" />
+      </LinearLayout>
+
+      <TextView
+          android:id="@+id/txt_bhaptics_vest_status"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="Vest: Disabled"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp" />
+
+      <TextView
+          android:id="@+id/txt_bhaptics_arms_status"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="Arms: Disabled"
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp"
+          android:layout_marginTop="2dp"
+          android:layout_marginBottom="10dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal"
+          android:layout_marginBottom="10dp">
+
+        <Button
+            android:id="@+id/btn_bhaptics_scan"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1.1"
+            android:background="@drawable/bg_btn_primary"
+            android:text="Scan BLE"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:layout_marginEnd="6dp" />
+
+        <Button
+            android:id="@+id/btn_bhaptics_test_vest"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="Test Vest"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp"
+            android:layout_marginEnd="6dp" />
+
+        <Button
+            android:id="@+id/btn_bhaptics_test_arms"
+            android:layout_width="0dp"
+            android:layout_height="40dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="Test Arms"
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <!-- Discovered BLE device list populated dynamically -->
+      <LinearLayout
+          android:id="@+id/container_discovered_ble"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="vertical"
+          android:layout_marginBottom="8dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="TactSuit Intensity"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/txt_bhaptics_vest_pct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="80%"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <SeekBar
+          android:id="@+id/seek_bhaptics_vest"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:max="100"
+          android:progress="80"
+          android:layout_marginBottom="8dp" />
+
+      <LinearLayout
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:orientation="horizontal">
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Tactosy Arms Intensity"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+        <TextView
+            android:id="@+id/txt_bhaptics_tactosy_pct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="80%"
+            android:textColor="@color/text_primary"
+            android:textSize="12sp" />
+      </LinearLayout>
+
+      <SeekBar
+          android:id="@+id/seek_bhaptics_tactosy"
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:max="100"
+          android:progress="80" />
+    </LinearLayout>
+
+    <!-- Card 4: Background Service -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:layout_marginBottom="16dp">
+
+      <TextView
+          android:layout_width="wrap_content"
+          android:layout_height="wrap_content"
+          android:text="Background Service"
+          android:textColor="@color/text_primary"
+          android:textSize="15sp"
+          android:textStyle="bold"
+          android:layout_marginBottom="4dp" />
+
+      <TextView
+          android:layout_width="match_parent"
+          android:layout_height="wrap_content"
+          android:text="Keeps Wi-Fi Relay and Bluetooth active when the screen is locked. Disabling battery optimization prevents Android from throttling packets."
+          android:textColor="@color/text_secondary"
+          android:textSize="12sp"
+          android:layout_marginBottom="10dp" />
+
+      <Button
+          android:id="@+id/btn_battery_opt"
+          android:layout_width="match_parent"
+          android:layout_height="42dp"
+          android:background="@drawable/bg_btn_secondary"
+          android:text="Disable Battery Optimization"
+          android:textAllCaps="false"
+          android:textColor="@color/text_primary"
+          android:textSize="13sp"
+          android:layout_marginBottom="8dp" />
+
+      <Button
+          android:id="@+id/btn_stop_service"
+          android:layout_width="match_parent"
+          android:layout_height="42dp"
+          android:background="@drawable/bg_btn_secondary"
+          android:text="Stop Background Service &amp; Exit"
+          android:textAllCaps="false"
+          android:textColor="@color/status_danger"
+          android:textSize="13sp" />
+    </LinearLayout>
+
+  </LinearLayout>
+</ScrollView>

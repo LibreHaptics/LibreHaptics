@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>29</SupportedOSPlatformVersion>
+    <CheckEolWorkloads>false</CheckEolWorkloads>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <ApplicationId>org.librehaptics.relay.android</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.6.0-rc.1</ApplicationDisplayVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+  </PropertyGroup>
+
+  <!-- Optional Release APK signing via MSBuild properties or LH_KEYSTORE_* environment variables -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' And ('$(AndroidSigningKeyStore)' != '' Or '$(LH_KEYSTORE_PATH)' != '')">
+    <AndroidKeyStore>true</AndroidKeyStore>
+    <AndroidSigningKeyStore Condition="'$(AndroidSigningKeyStore)' == ''">$(LH_KEYSTORE_PATH)</AndroidSigningKeyStore>
+    <AndroidSigningStorePass Condition="'$(AndroidSigningStorePass)' == ''">$(LH_KEYSTORE_PASS)</AndroidSigningStorePass>
+    <AndroidSigningKeyAlias Condition="'$(AndroidSigningKeyAlias)' == '' And '$(LH_KEY_ALIAS)' != ''">$(LH_KEY_ALIAS)</AndroidSigningKeyAlias>
+    <AndroidSigningKeyAlias Condition="'$(AndroidSigningKeyAlias)' == ''">librehaptics</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass Condition="'$(AndroidSigningKeyPass)' == ''">$(LH_KEY_PASS)</AndroidSigningKeyPass>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreHaptics.Common\LibreHaptics.Common.csproj" />
+    <ProjectReference Include="..\LibreHaptics.HAL\LibreHaptics.HAL.csproj" />
+    <ProjectReference Include="..\LibreHaptics.HAL.Android\LibreHaptics.HAL.Android.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Loom.Lite\LibreHaptics.Loom.Lite.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Ingress.Lite\LibreHaptics.Ingress.Lite.csproj" />
+    <ProjectReference Include="..\LibreHaptics.Player.Core\LibreHaptics.Player.Core.csproj" />
+  </ItemGroup>
+
+</Project>

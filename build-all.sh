@@ -4,11 +4,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 DESKTOP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Player.Desktop/LibreHaptics.Player.Desktop.csproj"
 QUEST_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Player.Quest/LibreHaptics.Player.Quest.csproj"
-CREATOR_APP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
-CREATOR_TOOL_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
-CREATOR_MCP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
+RELAY_ANDROID_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Relay.Android/LibreHaptics.Relay.Android.csproj"
+# Creator builds are temporarily commented out until LibreHaptics Creator is finished.
+# CREATOR_APP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.App/LibreHaptics.Creator.App.csproj"
+# CREATOR_TOOL_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Tool/LibreHaptics.Creator.Tool.csproj"
+# CREATOR_MCP_CSPROJ="$SCRIPT_DIR/src/LibreHaptics.Creator.Mcp/LibreHaptics.Creator.Mcp.csproj"
 TESTS_CSPROJ="$SCRIPT_DIR/tests/LibreHaptics.Player.Tests/LibreHaptics.Player.Tests.csproj"
-CREATOR_SLN="$SCRIPT_DIR/LibreHapticsCreator.sln"
+# CREATOR_SLN="$SCRIPT_DIR/LibreHapticsCreator.sln"
 
 CONFIGURATION="Release"
 OUT_DIR="$SCRIPT_DIR/dist"
@@ -16,7 +18,8 @@ SKIP_TESTS=false
 SKIP_LINUX=false
 SKIP_WINDOWS=false
 SKIP_QUEST=false
-SKIP_CREATOR=false
+SKIP_ANDROID_RELAY=false
+# SKIP_CREATOR=true
 SKIP_APPIMAGE=false
 DOWNLOAD_APPIMAGETOOL=false
 REQUIRE_APPIMAGE=false
@@ -24,7 +27,7 @@ SMOKE_TEST=false
 
 usage() {
   cat <<'EOF'
-Build and test all LibreHaptics Player deliverables locally (Linux, Windows, Meta Quest APK).
+Build and test all LibreHaptics Player deliverables locally (Linux, Windows, Meta Quest APK, Android Relay APK).
 
 Usage:
   ./build-all.sh [options]
@@ -36,7 +39,8 @@ Options:
       --skip-linux              Skip Linux .tar.gz / .AppImage build
       --skip-windows            Skip Windows portable .zip cross-build
       --skip-quest              Skip Meta Quest ARM64 APK build
-      --skip-creator            Skip LibreHaptics Creator build and tests
+      --skip-android-relay      Skip Android phone Relay Bridge ARM64 APK build
+      --skip-creator            No-op (Creator builds are currently commented out)
       --skip-appimage           Pass --skip-appimage to build-linux.sh
       --download-appimagetool   Pass --download-appimagetool to build-linux.sh
       --require-appimage        Pass --require-appimage to build-linux.sh
@@ -71,8 +75,12 @@ while [[ $# -gt 0 ]]; do
       SKIP_QUEST=true
       shift
       ;;
+    --skip-android-relay)
+      SKIP_ANDROID_RELAY=true
+      shift
+      ;;
     --skip-creator)
-      SKIP_CREATOR=true
+      # No-op: Creator builds are currently commented out until Creator is finished.
       shift
       ;;
     --skip-appimage)
@@ -103,7 +111,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-VERSIONS_OUT="$(python3 - "$DESKTOP_CSPROJ" "$QUEST_CSPROJ" "$CREATOR_APP_CSPROJ" "$CREATOR_TOOL_CSPROJ" "$CREATOR_MCP_CSPROJ" <<'PY'
+# Creator version checks are temporarily commented out until LibreHaptics Creator is finished.
+VERSIONS_OUT="$(python3 - "$DESKTOP_CSPROJ" "$QUEST_CSPROJ" "$RELAY_ANDROID_CSPROJ" <<'PY'
 import sys, xml.etree.ElementTree as ET
 def read_tag(path, tag):
     root = ET.parse(path).getroot()
@@ -111,13 +120,14 @@ def read_tag(path, tag):
     return el.text.strip() if el is not None and el.text else ""
 d_ver = read_tag(sys.argv[1], "Version")
 q_ver = read_tag(sys.argv[2], "ApplicationDisplayVersion")
-ca_ver = read_tag(sys.argv[3], "Version")
-ct_ver = read_tag(sys.argv[4], "Version")
-cm_ver = read_tag(sys.argv[5], "Version")
-if not all((d_ver, q_ver, ca_ver, ct_ver, cm_ver)):
-    sys.exit(f"Missing version tag (Desktop='{d_ver}', Quest='{q_ver}', CreatorApp='{ca_ver}', Tool='{ct_ver}', Mcp='{cm_ver}')")
-if not (d_ver == q_ver == ca_ver == ct_ver == cm_ver):
-    sys.exit(f"Version mismatch (Desktop='{d_ver}', Quest='{q_ver}', CreatorApp='{ca_ver}', Tool='{ct_ver}', Mcp='{cm_ver}')")
+r_ver = read_tag(sys.argv[3], "ApplicationDisplayVersion")
+# ca_ver = read_tag(creator_app_csproj, "Version")
+# ct_ver = read_tag(creator_tool_csproj, "Version")
+# cm_ver = read_tag(creator_mcp_csproj, "Version")
+if not all((d_ver, q_ver, r_ver)):
+    sys.exit(f"Missing version tag (Desktop='{d_ver}', Quest='{q_ver}', AndroidRelay='{r_ver}')")
+if not (d_ver == q_ver == r_ver):
+    sys.exit(f"Version mismatch (Desktop='{d_ver}', Quest='{q_ver}', AndroidRelay='{r_ver}')")
 print(d_ver)
 PY
 )"
@@ -135,10 +145,11 @@ echo ""
 if [[ "$SKIP_TESTS" == "false" ]]; then
   echo ">>> Running Player unit tests..."
   dotnet test "$TESTS_CSPROJ" -c "$CONFIGURATION" -p:ProduceReferenceAssembly=false --nologo
-  if [[ "$SKIP_CREATOR" == "false" ]]; then
-    echo ">>> Running Creator unit tests..."
-    dotnet test "$CREATOR_SLN" -c "$CONFIGURATION" --nologo
-  fi
+  # Creator unit tests are temporarily commented out until LibreHaptics Creator is finished.
+  # if [[ "$SKIP_CREATOR" == "false" ]]; then
+  #   echo ">>> Running Creator unit tests..."
+  #   dotnet test "$CREATOR_SLN" -c "$CONFIGURATION" --nologo
+  # fi
   echo ""
 fi
 
@@ -159,23 +170,24 @@ if [[ "$SKIP_WINDOWS" == "false" ]]; then
   echo ""
 fi
 
-if [[ "$SKIP_CREATOR" == "false" ]]; then
-  if [[ "$SKIP_LINUX" == "false" ]]; then
-    echo ">>> Building LibreHaptics Creator Linux package..."
-    CREATOR_LINUX_ARGS=(-c "$CONFIGURATION" -r linux-x64 -o "$OUT_DIR")
-    [[ "$SKIP_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--skip-appimage)
-    [[ "$DOWNLOAD_APPIMAGETOOL" == "true" ]] && CREATOR_LINUX_ARGS+=(--download-appimagetool)
-    [[ "$REQUIRE_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--require-appimage)
-    [[ "$SMOKE_TEST" == "true" ]] && CREATOR_LINUX_ARGS+=(--smoke-test)
-    bash "$SCRIPT_DIR/build-creator-linux.sh" "${CREATOR_LINUX_ARGS[@]}"
-    echo ""
-  fi
-  if [[ "$SKIP_WINDOWS" == "false" ]]; then
-    echo ">>> Building LibreHaptics Creator Windows portable zip..."
-    bash "$SCRIPT_DIR/build-creator-windows.sh" -c "$CONFIGURATION" -r win-x64 -o "$OUT_DIR"
-    echo ""
-  fi
-fi
+# Creator builds are temporarily commented out until LibreHaptics Creator is finished.
+# if [[ "$SKIP_CREATOR" == "false" ]]; then
+#   if [[ "$SKIP_LINUX" == "false" ]]; then
+#     echo ">>> Building LibreHaptics Creator Linux package..."
+#     CREATOR_LINUX_ARGS=(-c "$CONFIGURATION" -r linux-x64 -o "$OUT_DIR")
+#     [[ "$SKIP_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--skip-appimage)
+#     [[ "$DOWNLOAD_APPIMAGETOOL" == "true" ]] && CREATOR_LINUX_ARGS+=(--download-appimagetool)
+#     [[ "$REQUIRE_APPIMAGE" == "true" ]] && CREATOR_LINUX_ARGS+=(--require-appimage)
+#     [[ "$SMOKE_TEST" == "true" ]] && CREATOR_LINUX_ARGS+=(--smoke-test)
+#     bash "$SCRIPT_DIR/build-creator-linux.sh" "${CREATOR_LINUX_ARGS[@]}"
+#     echo ""
+#   fi
+#   if [[ "$SKIP_WINDOWS" == "false" ]]; then
+#     echo ">>> Building LibreHaptics Creator Windows portable zip..."
+#     bash "$SCRIPT_DIR/build-creator-windows.sh" -c "$CONFIGURATION" -r win-x64 -o "$OUT_DIR"
+#     echo ""
+#   fi
+# fi
 
 if [[ "$SKIP_QUEST" == "false" ]]; then
   echo ">>> Building Meta Quest APK..."
@@ -194,17 +206,36 @@ if [[ "$SKIP_QUEST" == "false" ]]; then
   echo ""
 fi
 
+if [[ "$SKIP_ANDROID_RELAY" == "false" ]]; then
+  echo ">>> Building Android Relay Bridge APK..."
+  bash "$SCRIPT_DIR/build-android-relay-apk.sh" "$CONFIGURATION"
+  RELAY_APK_DIR="$SCRIPT_DIR/src/LibreHaptics.Relay.Android/bin/$CONFIGURATION/net8.0-android"
+  SIGNED_RELAY_APK="$(find "$RELAY_APK_DIR" -maxdepth 2 -name '*-Signed.apk' | head -n 1)"
+  if [[ -z "${SIGNED_RELAY_APK:-}" || ! -f "$SIGNED_RELAY_APK" ]]; then
+    echo "Signed Android Relay APK not found in $RELAY_APK_DIR" >&2
+    exit 1
+  fi
+  OUT_RELAY_APK_NAME="LibreHapticsRelay-${VERSION}-arm64.apk"
+  OUT_RELAY_APK="$OUT_DIR/$OUT_RELAY_APK_NAME"
+  cp -f "$SIGNED_RELAY_APK" "$OUT_RELAY_APK"
+  (cd "$OUT_DIR" && sha256sum "$OUT_RELAY_APK_NAME" > "$OUT_RELAY_APK_NAME.sha256")
+  echo "Staged Android Relay APK: $OUT_RELAY_APK"
+  echo ""
+fi
+
 (
   cd "$OUT_DIR"
   ARTIFACTS=()
   for f in \
     "LibreHapticsPlayerLite-${VERSION}-arm64.apk" \
+    "LibreHapticsRelay-${VERSION}-arm64.apk" \
     "LibreHaptics-${VERSION}-x86_64.AppImage" \
     "LibreHaptics-${VERSION}-linux-x64.tar.gz" \
-    "LibreHaptics-${VERSION}-win-x64.zip" \
-    "LibreHapticsCreator-${VERSION}-x86_64.AppImage" \
-    "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz" \
-    "LibreHapticsCreator-${VERSION}-win-x64.zip"; do
+    "LibreHaptics-${VERSION}-win-x64.zip"; do
+    # Creator artifacts temporarily commented out until LibreHaptics Creator is finished.
+    # "LibreHapticsCreator-${VERSION}-x86_64.AppImage"
+    # "LibreHapticsCreator-${VERSION}-linux-x64.tar.gz"
+    # "LibreHapticsCreator-${VERSION}-win-x64.zip"
     [[ -f "$f" ]] && ARTIFACTS+=("$f")
   done
   if [[ ${#ARTIFACTS[@]} -gt 0 ]]; then
