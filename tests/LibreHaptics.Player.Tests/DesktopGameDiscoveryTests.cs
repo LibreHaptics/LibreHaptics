@@ -328,4 +328,181 @@ public sealed class DesktopGameDiscoveryTests : IDisposable
         Assert.True(ProcessExecutableMatcher.TryMatchCmdlineBytes(wineCmdline, matcherMap, out string? g3, out _));
         Assert.Equal("mod-BladeAndSorcery", g3);
     }
+
+    [Fact]
+    public void MinecraftInstanceLocator_Supports26xVersions_VariantSelection_AndMultiRangeNotes()
+    {
+        // 26.x and 1.x extraction from mod JAR filenames
+        Assert.Equal("26.3", MinecraftInstanceLocator.ExtractMinecraftVersionFromModFileName("librehaptics-minecraft-1.1.3+mc26.3.jar"));
+        Assert.Equal("26.1.2", MinecraftInstanceLocator.ExtractMinecraftVersionFromModFileName("librehaptics-minecraft-1.1.3+mc26.1.2.jar"));
+        Assert.Equal("26.4.1", MinecraftInstanceLocator.ExtractMinecraftVersionFromModFileName("librehaptics-minecraft-1.1.3+mc26.4.1.jar"));
+        Assert.Equal("1.21.4", MinecraftInstanceLocator.ExtractMinecraftVersionFromModFileName("librehaptics-minecraft-1.1.3+mc1.21.4.jar"));
+        Assert.Equal("1.20.1", MinecraftInstanceLocator.ExtractMinecraftVersionFromModFileName("librehaptics-minecraft-1.0.0+1.20.1.jar"));
+
+        // Vanilla launcher_profiles.json with 0.20.1 loader and 26.3 MC must parse 26.3 (not 20.1)
+        string home = Path.Combine(_tempRoot, "mc26_home");
+        string vanillaDir = Path.Combine(home, ".minecraft");
+        Directory.CreateDirectory(Path.Combine(vanillaDir, "mods"));
+        File.WriteAllText(
+            Path.Combine(vanillaDir, "launcher_profiles.json"),
+            """
+            {
+              "profiles": {
+                "fabric": { "lastVersionId": "fabric-loader-0.20.1-26.3" }
+              }
+            }
+            """);
+
+        // Prism Flatpak 26.3 instance
+        string prismFlatpakInst = Path.Combine(home, ".var", "app", "org.prismlauncher.PrismLauncher", "data", "PrismLauncher", "instances", "26.3 Fabric");
+        Directory.CreateDirectory(Path.Combine(prismFlatpakInst, "minecraft", "mods"));
+        File.WriteAllText(Path.Combine(prismFlatpakInst, "instance.cfg"), "name=26.3 Fabric\n");
+        File.WriteAllText(
+            Path.Combine(prismFlatpakInst, "mmc-pack.json"),
+            """
+            {
+              "components": [
+                { "uid": "net.minecraft", "version": "26.3" },
+                { "uid": "net.fabricmc.fabric-loader", "version": "0.20.1" }
+              ]
+            }
+            """);
+
+        var instances = MinecraftInstanceLocator.DiscoverInstances(new MinecraftDiscoveryOptions(
+            HomeDirectory: home,
+            OverrideIsLinux: true,
+            OverrideIsWindows: false));
+
+        var vanilla = Assert.Single(instances, i => i.Kind == MinecraftInstanceKind.Vanilla);
+        Assert.Equal("26.3", vanilla.MinecraftVersion);
+        Assert.Equal("fabric", vanilla.ModLoader);
+
+        var prism = Assert.Single(instances, i => i.Kind == MinecraftInstanceKind.PrismLauncher);
+        Assert.Equal("26.3", prism.MinecraftVersion);
+        Assert.Equal("PRISM FLATPAK · FABRIC", prism.RuntimeBadge);
+
+        var customPrism = MinecraftInstanceLocator.InspectCustomFolder(Path.Combine(prismFlatpakInst, "minecraft", "mods"));
+        Assert.NotNull(customPrism);
+        Assert.Equal("26.3", customPrism!.MinecraftVersion);
+        Assert.Equal("PRISM FLATPAK · FABRIC", customPrism.RuntimeBadge);
+
+        // Catalog entry with variants + relative URL resolution
+        var entries = GameCatalogEnvelope.ParseCatalogJson("""
+            {
+              "schemaVersion": 3,
+              "games": [
+                {
+                  "id": "mod-Minecraft",
+                  "name": "Minecraft",
+                  "categories": ["pc", "pcvr"],
+                  "targets": {
+                    "pc": {
+                      "modLoader": "fabric",
+                      "install": {
+                        "steps": [
+                          {
+                            "kind": "mod_file",
+                            "fileName": "librehaptics-minecraft-1.1.3+mc1.21.4.jar",
+                            "downloadUrl": "releases/download/v1.1.3/librehaptics-minecraft-1.1.3+mc1.21.4.jar",
+                            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "targetPath": "mods",
+                            "replacePrefix": "librehaptics-minecraft-",
+                            "writeVersionMarker": true,
+                            "variants": [
+                              {
+                                "gameVersions": ["1.21.4"],
+                                "fileName": "librehaptics-minecraft-1.1.3+mc1.21.4.jar",
+                                "downloadUrl": "releases/download/v1.1.3/librehaptics-minecraft-1.1.3+mc1.21.4.jar",
+                                "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+                              },
+                              {
+                                "gameVersions": ["26.1", "26.1.1", "26.1.2"],
+                                "fileName": "librehaptics-minecraft-1.1.3+mc26.1.2.jar",
+                                "downloadUrl": "releases/download/v1.1.3/librehaptics-minecraft-1.1.3+mc26.1.2.jar",
+                                "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+                              },
+                              {
+                                "gameVersions": ["26.3"],
+                                "fileName": "librehaptics-minecraft-1.1.3+mc26.3.jar",
+                                "downloadUrl": "releases/download/v1.1.3/librehaptics-minecraft-1.1.3+mc26.3.jar",
+                                "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """, sourceUrl: "https://github.com/LibreHaptics/mod-Minecraft/");
+
+        var mcEntry = Assert.Single(entries);
+        var baseStep = mcEntry.GetEffectiveArtifacts(CatalogTargetPlatform.Pc)[0];
+        Assert.Equal("https://github.com/LibreHaptics/mod-Minecraft/releases/download/v1.1.3/librehaptics-minecraft-1.1.3+mc26.3.jar", baseStep.Variants[2].DownloadUrl);
+
+        // 26.3 picks +mc26.3.jar without mutating parent step
+        var resolved263 = MinecraftInstanceLocator.ResolveArtifactsForInstance(mcEntry, CatalogTargetPlatform.Pc, prism, out string? err263);
+        Assert.Null(err263);
+        Assert.Single(resolved263);
+        Assert.Equal("librehaptics-minecraft-1.1.3+mc26.3.jar", resolved263[0].FileName);
+        Assert.Equal("3333333333333333333333333333333333333333333333333333333333333333", resolved263[0].Sha256);
+        Assert.Equal("mods", resolved263[0].TargetPath);
+        Assert.Equal("librehaptics-minecraft-1.1.3+mc1.21.4.jar", baseStep.FileName);
+
+        // 26.1 picks +mc26.1.2.jar via gameVersions and evaluates as compatible
+        var inst261 = prism with { Name = "26.1 Fabric", MinecraftVersion = "26.1" };
+        var resolved261 = MinecraftInstanceLocator.ResolveArtifactsForInstance(mcEntry, CatalogTargetPlatform.Pc, inst261, out string? err261);
+        Assert.Null(err261);
+        Assert.Equal("librehaptics-minecraft-1.1.3+mc26.1.2.jar", resolved261[0].FileName);
+        Assert.Null(MinecraftInstanceLocator.EvaluateVersionCompatibility(
+            mcEntry,
+            CatalogTargetPlatform.Pc,
+            inst261,
+            "librehaptics-minecraft-1.1.3+mc26.1.2.jar"));
+
+        // Mismatch warning on 26.3 with 1.21.4 JAR suggests clicking Reinstall
+        string? mismatchWarn = MinecraftInstanceLocator.EvaluateVersionCompatibility(
+            mcEntry,
+            CatalogTargetPlatform.Pc,
+            prism,
+            "librehaptics-minecraft-1.1.3+mc1.21.4.jar");
+        Assert.NotNull(mismatchWarn);
+        Assert.Contains("1.21.4", mismatchWarn);
+        Assert.Contains("26.3", mismatchWarn);
+        Assert.Contains("Reinstall", mismatchWarn);
+
+        // Unsupported 1.19.2 refuses install with actionable error
+        var inst119 = prism with { Name = "Old 1.19.2", MinecraftVersion = "1.19.2" };
+        var resolved119 = MinecraftInstanceLocator.ResolveArtifactsForInstance(mcEntry, CatalogTargetPlatform.Pc, inst119, out string? err119);
+        Assert.Empty(resolved119);
+        Assert.NotNull(err119);
+        Assert.Contains("1.19.2", err119);
+
+        // Unknown MC version falls back to parent default step
+        var instUnknown = prism with { MinecraftVersion = null };
+        var resolvedFallback = MinecraftInstanceLocator.ResolveArtifactsForInstance(mcEntry, CatalogTargetPlatform.Pc, instUnknown, out string? errFallback);
+        Assert.Null(errFallback);
+        Assert.Equal("librehaptics-minecraft-1.1.3+mc1.21.4.jar", resolvedFallback[0].FileName);
+
+        // Multi-range note without variants accepts 26.3 and warns for 1.19.2
+        var noteOnlyEntry = new GameCatalogEntry
+        {
+            Id = "mod-Minecraft",
+            Name = "Minecraft",
+            Targets = new GamePlatformTargets
+            {
+                Pc = new GamePlatformTargetSpec
+                {
+                    ModLoader = "fabric",
+                    Note = "Fabric JARs for 1.20.1-1.21.11 and 26.1-26.4.1 are published on Releases."
+                }
+            }
+        };
+        Assert.Null(MinecraftInstanceLocator.EvaluateVersionCompatibility(noteOnlyEntry, CatalogTargetPlatform.Pc, prism));
+        string? noteWarn = MinecraftInstanceLocator.EvaluateVersionCompatibility(noteOnlyEntry, CatalogTargetPlatform.Pc, inst119);
+        Assert.NotNull(noteWarn);
+        Assert.Contains("1.19.2", noteWarn);
+    }
 }

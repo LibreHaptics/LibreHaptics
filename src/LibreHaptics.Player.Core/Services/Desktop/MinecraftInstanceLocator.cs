@@ -42,10 +42,10 @@ public static partial class MinecraftInstanceLocator
 {
     public const int MaxMetadataFileBytes = 64 * 1024;
 
-    [GeneratedRegex(@"(?<![0-9])(1\.\d+(?:\.\d+)?)(?![0-9])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![0-9])(?<![0-9]\.)((?:1|[2-9]\d)\.\d+(?:\.\d+)?)(?![0-9])(?!\.[0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex McVersionTokenRegex();
 
-    [GeneratedRegex(@"1\.\d+(?:\.\d+)?\s*(?:\.\.|-|to)\s*1\.\d+(?:\.\d+)?", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?<![0-9])(?<![0-9]\.)(?:1|[2-9]\d)\.\d+(?:\.\d+)?\s*(?:\.\.|-|to)\s*(?:1|[2-9]\d)\.\d+(?:\.\d+)?(?![0-9])(?!\.[0-9])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase)]
     private static partial Regex McVersionRangeRegex();
 
     public static IReadOnlyList<MinecraftInstanceInfo> DiscoverInstances(MinecraftDiscoveryOptions? options = null)
@@ -124,10 +124,15 @@ public static partial class MinecraftInstanceLocator
                 ? p.FullName
                 : null);
         if (prismRoot != null)
-            return InspectPrismOrMultiMcInstance(prismRoot, MinecraftInstanceKind.PrismLauncher, isFlatpak: false);
+            return InspectPrismOrMultiMcInstance(
+                prismRoot,
+                MinecraftInstanceKind.PrismLauncher,
+                isFlatpak: prismRoot.Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
 
         if (File.Exists(Path.Combine(probeRoot, "profile.json")))
-            return InspectModrinthProfile(probeRoot, isFlatpak: false);
+            return InspectModrinthProfile(
+                probeRoot,
+                isFlatpak: probeRoot.Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
 
         if (File.Exists(Path.Combine(probeRoot, "minecraftinstance.json")))
             return InspectCurseForgeInstance(probeRoot);
@@ -158,6 +163,101 @@ public static partial class MinecraftInstanceLocator
             .FirstOrDefault();
     }
 
+    public static GameInstallArtifactVariant? SelectMatchingVariant(
+        GameInstallArtifact artifact,
+        MinecraftInstanceInfo? instance)
+    {
+        if (artifact?.Variants == null || artifact.Variants.Count == 0 ||
+            instance == null || string.IsNullOrWhiteSpace(instance.MinecraftVersion))
+        {
+            return null;
+        }
+
+        string instanceMc = NormalizeMajorMinorPatch(instance.MinecraftVersion);
+        string? instanceLoader = string.IsNullOrWhiteSpace(instance.ModLoader)
+            ? null
+            : instance.ModLoader.Trim();
+
+        GameInstallArtifactVariant? loaderlessMatch = null;
+        GameInstallArtifactVariant? anyLoaderMatch = null;
+
+        foreach (var variant in artifact.Variants)
+        {
+            if (variant == null || !VariantMatchesVersion(variant, instanceMc))
+                continue;
+
+            string? variantLoader = string.IsNullOrWhiteSpace(variant.ModLoader)
+                ? null
+                : variant.ModLoader.Trim();
+
+            if (variantLoader != null && instanceLoader != null &&
+                string.Equals(variantLoader, instanceLoader, StringComparison.OrdinalIgnoreCase))
+            {
+                return variant;
+            }
+
+            if (variantLoader == null)
+            {
+                loaderlessMatch ??= variant;
+            }
+
+            anyLoaderMatch ??= variant;
+        }
+
+        if (loaderlessMatch != null)
+            return loaderlessMatch;
+
+        return instanceLoader == null ? anyLoaderMatch : null;
+    }
+
+    public static IReadOnlyList<GameInstallArtifact> ResolveArtifactsForInstance(
+        GameCatalogEntry entry,
+        CatalogTargetPlatform platform,
+        MinecraftInstanceInfo? instance,
+        out string? errorMessage)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        errorMessage = null;
+
+        var baseArtifacts = entry.GetEffectiveArtifacts(platform);
+        if (!DesktopKnownGameHints.IsMinecraftEntry(entry, platform) ||
+            !baseArtifacts.Any(a => a.Variants is { Count: > 0 }))
+        {
+            return baseArtifacts;
+        }
+
+        if (instance == null || string.IsNullOrWhiteSpace(instance.MinecraftVersion))
+        {
+            return baseArtifacts;
+        }
+
+        string instanceMc = NormalizeMajorMinorPatch(instance.MinecraftVersion);
+        var resolved = new List<GameInstallArtifact>(baseArtifacts.Count);
+
+        foreach (var artifact in baseArtifacts)
+        {
+            if (artifact.Variants is not { Count: > 0 })
+            {
+                resolved.Add(artifact);
+                continue;
+            }
+
+            var matched = SelectMatchingVariant(artifact, instance);
+            if (matched != null)
+            {
+                resolved.Add(artifact.WithVariant(matched));
+                continue;
+            }
+
+            var supported = CollectSupportedVersions(artifact);
+            string supportedList = supported.Count > 0 ? string.Join(", ", supported) : "none declared";
+            errorMessage = $"No compatible Minecraft build found for instance '{instance.Name}' (MC {instanceMc}). Supported versions: {supportedList}. Check Releases for other builds.";
+            return Array.Empty<GameInstallArtifact>();
+        }
+
+        return resolved;
+    }
+
     public static string? EvaluateVersionCompatibility(
         GameCatalogEntry entry,
         CatalogTargetPlatform platform,
@@ -180,34 +280,130 @@ public static partial class MinecraftInstanceLocator
             return null;
 
         string instanceMc = NormalizeMajorMinorPatch(instance.MinecraftVersion);
+        var variantArtifacts = entry.GetEffectiveArtifacts(platform)
+            .Where(a => a.Variants is { Count: > 0 })
+            .ToList();
 
-        // If an installed JAR embeds an explicit MC version token (e.g. mc1.20.1 or +1.20.1), compare against instance
+        // If an installed JAR embeds an explicit MC version token (e.g. mc26.3, mc1.20.1, or +1.20.1), compare against instance
         if (!string.IsNullOrWhiteSpace(installedModFileName))
         {
-            string? jarMc = ExtractMinecraftVersionFromModFileName(installedModFileName);
-            if (!string.IsNullOrWhiteSpace(jarMc) &&
-                !VersionsCompatible(jarMc, instanceMc))
+            string installedBaseName = Path.GetFileName(installedModFileName);
+            string? jarMc = ExtractMinecraftVersionFromModFileName(installedBaseName);
+            bool compatible = !string.IsNullOrWhiteSpace(jarMc) && VersionsCompatible(jarMc, instanceMc);
+
+            if (!compatible && variantArtifacts.Count > 0)
             {
+                compatible = variantArtifacts
+                    .SelectMany(a => a.Variants)
+                    .Any(v => v != null &&
+                              VariantMatchesInstalledJar(v, installedBaseName, jarMc) &&
+                              VariantMatchesVersion(v, instanceMc));
+            }
+
+            if (!string.IsNullOrWhiteSpace(jarMc) && !compatible)
+            {
+                bool hasMatchingVariant = variantArtifacts.Any(a => SelectMatchingVariant(a, instance) != null);
+                if (hasMatchingVariant)
+                {
+                    return $"Minecraft version mismatch: installed JAR targets MC {jarMc}, while instance '{instance.Name}' runs MC {instanceMc}. Click Reinstall to install the MC {instanceMc} build.";
+                }
+
                 return $"Minecraft version mismatch: installed JAR targets MC {jarMc}, while instance '{instance.Name}' runs MC {instanceMc}. Check Releases for a matching build.";
             }
+        }
+
+        if (variantArtifacts.Count > 0)
+        {
+            if (variantArtifacts.All(a => SelectMatchingVariant(a, instance) == null))
+            {
+                var supported = variantArtifacts
+                    .SelectMany(CollectSupportedVersions)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                string supportedList = supported.Count > 0 ? string.Join(", ", supported) : "none declared";
+                return $"Instance '{instance.Name}' runs MC {instanceMc}, which is not in the supported builds ({supportedList}). Check Releases for a compatible {ToDisplayLoader(expectedLoader)} JAR.";
+            }
+
+            return null;
         }
 
         string note = entry.GetEffectiveNote(platform);
         if (!string.IsNullOrWhiteSpace(note))
         {
-            var rangeMatch = McVersionRangeRegex().Match(note);
-            if (rangeMatch.Success)
+            var rangeMatches = McVersionRangeRegex().Matches(note);
+            var validRanges = new List<(string Min, string Max, string Raw)>();
+            foreach (Match rangeMatch in rangeMatches)
             {
                 var tokens = McVersionTokenRegex().Matches(rangeMatch.Value);
-                if (tokens.Count >= 2 &&
-                    IsVersionOutsideRange(instanceMc, tokens[0].Groups[1].Value, tokens[1].Groups[1].Value))
+                if (tokens.Count >= 2)
                 {
-                    return $"Instance '{instance.Name}' runs MC {instanceMc}; check Releases for a compatible {ToDisplayLoader(expectedLoader)} JAR ({rangeMatch.Value}).";
+                    validRanges.Add((tokens[0].Groups[1].Value, tokens[1].Groups[1].Value, rangeMatch.Value));
                 }
+            }
+
+            if (validRanges.Count > 0 && validRanges.All(r => IsVersionOutsideRange(instanceMc, r.Min, r.Max)))
+            {
+                string rangesText = string.Join(", ", validRanges.Select(r => r.Raw));
+                return $"Instance '{instance.Name}' runs MC {instanceMc}; check Releases for a compatible {ToDisplayLoader(expectedLoader)} JAR ({rangesText}).";
             }
         }
 
         return null;
+    }
+
+    private static bool VariantMatchesVersion(GameInstallArtifactVariant variant, string targetMc)
+    {
+        if (variant.GameVersions == null || variant.GameVersions.Count == 0)
+            return false;
+
+        foreach (string raw in variant.GameVersions)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                continue;
+            string trimmed = raw.Trim();
+            if (string.Equals(trimmed, targetMc, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(NormalizeMajorMinorPatch(trimmed), targetMc, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool VariantMatchesInstalledJar(
+        GameInstallArtifactVariant variant,
+        string installedBaseName,
+        string? jarMc)
+    {
+        if (!string.IsNullOrWhiteSpace(variant.FileName) &&
+            string.Equals(installedBaseName, Path.GetFileName(variant.FileName), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(jarMc) && !string.IsNullOrWhiteSpace(variant.FileName))
+        {
+            string? variantMc = ExtractMinecraftVersionFromModFileName(variant.FileName);
+            if (!string.IsNullOrWhiteSpace(variantMc) &&
+                string.Equals(variantMc, jarMc, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> CollectSupportedVersions(GameInstallArtifact artifact)
+    {
+        return artifact.Variants
+            .Where(v => v?.GameVersions != null)
+            .SelectMany(v => v.GameVersions)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static MinecraftInstanceInfo? InspectVanillaDirectory(string path)

@@ -95,9 +95,36 @@ public enum DetectionRuleType
 }
 
 /// <summary>
+/// Per-game-version / per-loader artifact variant override on a Schema v3 install step.
+/// </summary>
+public sealed class GameInstallArtifactVariant
+{
+    [JsonPropertyName("gameVersions")]
+    public List<string> GameVersions { get; set; } = new();
+
+    [JsonPropertyName("modLoader")]
+    public string ModLoader { get; set; } = string.Empty;
+
+    [JsonPropertyName("fileName")]
+    public string FileName { get; set; } = string.Empty;
+
+    [JsonPropertyName("assetPattern")]
+    public string AssetPattern { get; set; } = string.Empty;
+
+    [JsonPropertyName("downloadUrl")]
+    public string DownloadUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("sha256")]
+    public string Sha256 { get; set; } = string.Empty;
+
+    [JsonPropertyName("version")]
+    public string Version { get; set; } = string.Empty;
+}
+
+/// <summary>
 /// Single install step / artifact entry (.lhfxpack, APK, mod_file, or mod_zip archive).
 /// Supports Schema v2 (targetPathTemplate) and Schema v3 (targetPath, assetPattern,
-/// requiresUninstallOnSignatureMismatch, writeVersionMarker, autoActivate).
+/// requiresUninstallOnSignatureMismatch, writeVersionMarker, autoActivate, variants).
 /// </summary>
 public sealed class GameInstallArtifact
 {
@@ -145,6 +172,33 @@ public sealed class GameInstallArtifact
 
     [JsonPropertyName("stripTopDirectory")]
     public bool StripTopDirectory { get; set; }
+
+    [JsonPropertyName("variants")]
+    public List<GameInstallArtifactVariant> Variants { get; set; } = new();
+
+    public GameInstallArtifact WithVariant(GameInstallArtifactVariant variant)
+    {
+        ArgumentNullException.ThrowIfNull(variant);
+        return new GameInstallArtifact
+        {
+            Kind = Kind,
+            FileName = !string.IsNullOrWhiteSpace(variant.FileName) ? variant.FileName : FileName,
+            AssetPattern = !string.IsNullOrWhiteSpace(variant.AssetPattern) ? variant.AssetPattern : AssetPattern,
+            DownloadUrl = !string.IsNullOrWhiteSpace(variant.DownloadUrl) ? variant.DownloadUrl : DownloadUrl,
+            Sha256 = !string.IsNullOrWhiteSpace(variant.Sha256) ? variant.Sha256 : Sha256,
+            Version = !string.IsNullOrWhiteSpace(variant.Version) ? variant.Version : Version,
+            TargetPath = TargetPath,
+            TargetPathTemplate = TargetPathTemplate,
+            SafRelativeSubPath = SafRelativeSubPath,
+            RequiresSaf = RequiresSaf,
+            ReplacePrefix = ReplacePrefix,
+            WriteVersionMarker = WriteVersionMarker,
+            AutoActivate = AutoActivate,
+            RequiresUninstallOnSignatureMismatch = RequiresUninstallOnSignatureMismatch,
+            StripTopDirectory = StripTopDirectory,
+            Variants = Variants
+        };
+    }
 
     public string GetEffectiveTargetPath()
         => !string.IsNullOrWhiteSpace(TargetPath) ? TargetPath.Trim() : (TargetPathTemplate?.Trim() ?? string.Empty);
@@ -1093,6 +1147,14 @@ public sealed class GameCatalogEntry
             foreach (var a in list)
             {
                 a.DownloadUrl = ResolveSingleUrl(b, a.DownloadUrl);
+                if (a.Variants != null)
+                {
+                    foreach (var v in a.Variants)
+                    {
+                        if (v != null)
+                            v.DownloadUrl = ResolveSingleUrl(b, v.DownloadUrl);
+                    }
+                }
             }
         }
 

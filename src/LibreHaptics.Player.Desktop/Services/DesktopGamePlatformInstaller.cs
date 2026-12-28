@@ -97,6 +97,26 @@ public sealed class DesktopGamePlatformInstaller : IGamePlatformInstaller
                 _processWatcherProvider()));
     }
 
+    public IReadOnlyList<GameInstallArtifact> ResolveInstallArtifacts(
+        GameCatalogEntry entry,
+        string? configuredFolder,
+        CatalogTargetPlatform platform,
+        out string? errorMessage)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (!DesktopKnownGameHints.IsMinecraftEntry(entry, platform))
+        {
+            errorMessage = null;
+            return entry.GetEffectiveArtifacts(platform);
+        }
+
+        var effectiveMc = !string.IsNullOrWhiteSpace(configuredFolder)
+            ? MinecraftInstanceLocator.InspectCustomFolder(configuredFolder)
+            : ResolveDiscoveryForEntry(entry, platform).MinecraftInstance;
+
+        return MinecraftInstanceLocator.ResolveArtifactsForInstance(entry, platform, effectiveMc, out errorMessage);
+    }
+
     public Task<ModInstallResult> InstallModArtifactAsync(
         GameCatalogEntry entry,
         GameInstallArtifact artifact,

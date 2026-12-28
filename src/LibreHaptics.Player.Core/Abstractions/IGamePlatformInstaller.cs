@@ -58,6 +58,16 @@ public interface IGamePlatformInstaller
         CatalogTargetPlatform platform)
         => InspectGameDetection(packsStorageDir, entry, meta, configuredFolder, systemAppVersion);
 
+    IReadOnlyList<GameInstallArtifact> ResolveInstallArtifacts(
+        GameCatalogEntry entry,
+        string? configuredFolder,
+        CatalogTargetPlatform platform,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        return entry.GetEffectiveArtifacts(platform);
+    }
+
     Task<ModInstallResult> InstallModArtifactAsync(
         GameCatalogEntry entry,
         GameInstallArtifact artifact,

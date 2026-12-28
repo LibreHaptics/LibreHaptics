@@ -1202,7 +1202,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ErrorBanner = string.Empty;
             var cfg = PlayerConfigStore.Load(_appPaths.ConfigDirectory, _platformHost.Capabilities, _appPaths.DefaultPacksDirectory);
             var itemPlatform = item.TargetPlatform;
-            var artifacts = item.Entry.GetEffectiveArtifacts(itemPlatform);
+            cfg.GameTargetFolders.TryGetValue(item.Id, out string? initialConfiguredFolder);
+            var artifacts = _installer.ResolveInstallArtifacts(item.Entry, initialConfiguredFolder, itemPlatform, out string? resolveError);
+            if (!string.IsNullOrWhiteSpace(resolveError))
+            {
+                throw new InvalidOperationException(resolveError);
+            }
             string packsStorage = GitHubGameCatalogService.GetPacksStorageDir(_appPaths.ConfigDirectory, PacksDirectory);
             string tempDir = GitHubGameCatalogService.GetTempDownloadDir(_appPaths.CacheDirectory);
             string effectivePkg = item.Entry.GetEffectiveAndroidPackageName(itemPlatform);
@@ -1265,6 +1270,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 else if (kind is GameArtifactKind.ModFile or GameArtifactKind.ModZip)
                 {
                     string tempModPath = Path.Combine(tempDir, $"{GameCatalogEntry.SanitizeFileName(item.Id)}_{artifactFile}");
+                    string effectiveTempPath = tempModPath;
                     await _catalogService.DownloadFileStreamingAsync(artifact.DownloadUrl, tempModPath, artifact.Sha256, progress);
 
                     try
@@ -1301,6 +1307,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                             cfg.GameTargetFolders[item.Id] = pickedUri;
                             PlayerConfigStore.Save(_appPaths.ConfigDirectory, cfg);
 
+                            var pickedArtifacts = _installer.ResolveInstallArtifacts(item.Entry, pickedUri, itemPlatform, out string? pickedResolveError);
+                            if (!string.IsNullOrWhiteSpace(pickedResolveError))
+                            {
+                                throw new InvalidOperationException(pickedResolveError);
+                            }
+
+                            var effectiveArtifact = idx < pickedArtifacts.Count ? pickedArtifacts[idx] : artifact;
+                            if (!string.Equals(effectiveArtifact.DownloadUrl, artifact.DownloadUrl, StringComparison.Ordinal))
+                            {
+                                if (string.IsNullOrWhiteSpace(effectiveArtifact.DownloadUrl) ||
+                                    !Uri.TryCreate(effectiveArtifact.DownloadUrl, UriKind.Absolute, out _))
+                                {
+                                    throw new InvalidOperationException(
+                                        $"Missing GitHub Releases downloadUrl for artifact '{effectiveArtifact.FileName}'.");
+                                }
+
+                                string pickedFile = GameCatalogEntry.SanitizeSingleFileName(
+                                    effectiveArtifact.FileName,
+                                    $"{GameCatalogEntry.SanitizeFileName(item.Id)}_{idx}");
+                                effectiveTempPath = Path.Combine(tempDir, $"{GameCatalogEntry.SanitizeFileName(item.Id)}_{pickedFile}");
+                                await _catalogService.DownloadFileStreamingAsync(
+                                    effectiveArtifact.DownloadUrl,
+                                    effectiveTempPath,
+                                    effectiveArtifact.Sha256,
+                                    progress);
+                            }
+
                             await Dispatcher.UIThread.InvokeAsync(() =>
                             {
                                 item.ProgressStepText = "Writing mod files to selected folder...";
@@ -1308,8 +1341,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
                             modResult = await _installer.InstallModArtifactAsync(
                                 item.Entry,
-                                artifact,
-                                tempModPath,
+                                effectiveArtifact,
+                                effectiveTempPath,
                                 pickedUri,
                                 itemPlatform);
                         }
@@ -1344,6 +1377,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     finally
                     {
                         try { if (File.Exists(tempModPath)) File.Delete(tempModPath); } catch { }
+                        if (!string.Equals(effectiveTempPath, tempModPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { if (File.Exists(effectiveTempPath)) File.Delete(effectiveTempPath); } catch { }
+                        }
                     }
                 }
                 else if (kind == GameArtifactKind.Apk && _installer.SupportsApkWorkflow)
