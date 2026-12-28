@@ -127,12 +127,12 @@ public static partial class MinecraftInstanceLocator
             return InspectPrismOrMultiMcInstance(
                 prismRoot,
                 MinecraftInstanceKind.PrismLauncher,
-                isFlatpak: prismRoot.Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
+                isFlatpak: prismRoot.Replace('\\', '/').Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
 
         if (File.Exists(Path.Combine(probeRoot, "profile.json")))
             return InspectModrinthProfile(
                 probeRoot,
-                isFlatpak: probeRoot.Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
+                isFlatpak: probeRoot.Replace('\\', '/').Contains("/.var/app/", StringComparison.OrdinalIgnoreCase));
 
         if (File.Exists(Path.Combine(probeRoot, "minecraftinstance.json")))
             return InspectCurseForgeInstance(probeRoot);
